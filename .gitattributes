@@ -2,6 +2,11 @@
 
 # Preserve the exact bytes verified by the SQL patch runner.
 /sql/144_project_parent_department.sql -text !eol
+/sql/181_commerce_pricing_document_notes.sql -text !eol whitespace=cr-at-eol
+/sql/186_crm_order_customer_criteria.sql -text !eol whitespace=cr-at-eol
+/sql/187_commerce_sales_gifts.sql -text !eol whitespace=cr-at-eol,-blank-at-eof
+/sql/188_commerce_category_gifts.sql -text !eol whitespace=cr-at-eol
+/sql/189_commerce_gift_equal_priorities.sql -text !eol whitespace=cr-at-eol
 
 *.blade.php diff=html
 *.css diff=css

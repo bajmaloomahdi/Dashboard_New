@@ -53,10 +53,11 @@ class CrmContactNumberFormatTest extends TestCase
         return $n;
     }
 
-    private function save(string $type, string $value)
+    private function save(string $type, string $value, bool $confirmDuplicate = false)
     {
         return $this->as(self::USER_FULL)->postJson('/crm/contacts', [
             'partyId' => $this->party(), 'contactTypeId' => $this->typeId($type), 'contactValue' => $value,
+            'allowDuplicateLandline' => $confirmDuplicate,
         ]);
     }
 
@@ -95,10 +96,10 @@ class CrmContactNumberFormatTest extends TestCase
 
     public function test_landline_and_fax_accept_3_digit_area_code_plus_8_digits(): void
     {
-        $this->save('تلفن', '02155955160')->assertOk()->assertJson(['success' => true]);
-        $this->save('تلفن', '03132334455')->assertOk()->assertJson(['success' => true]);
-        $this->save('فکس', '02112345678')->assertOk()->assertJson(['success' => true]);
-        $this->save('فکس', '04488776655')->assertOk()->assertJson(['success' => true]);
+        $this->save('تلفن', '02155955160', true)->assertOk()->assertJson(['success' => true]);
+        $this->save('تلفن', '03132334455', true)->assertOk()->assertJson(['success' => true]);
+        $this->save('فکس', '02112345678', true)->assertOk()->assertJson(['success' => true]);
+        $this->save('فکس', '04488776655', true)->assertOk()->assertJson(['success' => true]);
     }
 
     /** پچِ ۱۳۳: بدونِ پیش‌شماره، پیش‌شمارهٔ 00 (بین‌المللی) یا شمارهٔ ۸ رقمیِ شروع‌شده با ۰ پذیرفته نمی‌شود */

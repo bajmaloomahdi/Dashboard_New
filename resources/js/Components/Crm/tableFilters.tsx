@@ -63,12 +63,14 @@ export function useColumnFilters<T>(rows: T[], specs: Record<string, ColumnFilte
     return { values, setValue, selections, setSelection, clear, hasAny, filtered };
 }
 
-export function MultiSelectFilterInput({ label, value, onChange, options }: {
+export function MultiSelectFilterInput({ label, value, onChange, options, onSearch }: {
     label: string; value?: string[]; onChange: (values: string[]) => void; options: { value: string; label: string }[];
+    onSearch?: (input: string) => void;
 }) {
     return <Select size="small" mode="multiple" allowClear aria-label={label} placeholder="همه"
         maxTagCount={1} style={{ width: '100%' }} value={value ?? []} onChange={onChange} options={options}
-        showSearch={{ filterOption: (input, option) => normalizeForFilter(option?.label).includes(normalizeForFilter(input)) }}
+        showSearch={onSearch ? { onSearch, filterOption: false } :
+            { filterOption: (input, option) => normalizeForFilter(option?.label).includes(normalizeForFilter(input)) }}
         popupMatchSelectWidth={false} />;
 }
 

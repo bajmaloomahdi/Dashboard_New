@@ -12,6 +12,25 @@ use Illuminate\Validation\ValidationException;
 class GridColumnPreferenceController extends CrmApiController
 {
     private const GRIDS = [
+        'commerce.pricing.documents' => [
+            'permission' => 'COMMERCE_PRICING_VIEW',
+            'menu' => 'commerce/pricing',
+            'required' => ['description'],
+            'columns' => [
+                'created' => 'تاریخ ثبت', 'effective' => 'تاریخ اجرا', 'description' => 'شرح سند',
+                'products' => 'تعداد کالاها', 'items' => 'تعداد ردیف‌ها', 'status' => 'وضعیت', 'creator' => 'ایجادکننده',
+                'approver' => 'تأییدکننده', 'actions' => 'عملیات',
+            ],
+        ],
+        'commerce.products.list' => [
+            'permission' => null,
+            'menu' => 'commerce/products',
+            'required' => ['name'],
+            'columns' => [
+                'row' => 'ردیف', 'code' => 'کد کالا', 'name' => 'نام کالا', 'supplier' => 'تأمین‌کننده',
+                'brand' => 'برند', 'category' => 'گروه', 'active' => 'وضعیت', 'actions' => 'عملیات',
+            ],
+        ],
         'crm.parties.list' => [
             'permission' => 'CRM_VIEW',
             'required' => ['name'],
@@ -310,6 +329,10 @@ class GridColumnPreferenceController extends CrmApiController
         abort_unless($userId > 0, 403);
         if ($grid['permission'] !== null) {
             $this->authorizeCrm($grid['permission']);
+        }
+        if (isset($grid['menu'])) {
+            $menus = DB::select('EXEC dbo.sp_GetUserMenus @UserID=?', [$userId]);
+            abort_unless(collect($menus)->contains(fn ($menu) => trim((string) ($menu->Url ?? ''), '/') === $grid['menu']), 403);
         }
 
         try {

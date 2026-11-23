@@ -1,0 +1,516 @@
+import { GiftOutlined, PlusOutlined } from '@ant-design/icons';
+import { Head } from '@inertiajs/react';
+import { Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Steps, Switch, Table, Tabs, Tag, TreeSelect, message } from 'antd';
+import type { TableProps } from 'antd';
+import axios from 'axios';
+import { useEffect, useState } from 'react';
+import DatePicker from 'react-multi-date-picker';
+import persian from 'react-date-object/calendars/persian';
+import persianFa from 'react-date-object/locales/persian_fa';
+import { FilterHeader, MultiSelectFilterInput, TextFilterInput } from '../../Components/Crm/tableFilters';
+import PageHeader from '../../Components/PageHeader';
+import MainLayout from '../../Layouts/MainLayout';
+import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali';
+import { toBool } from '../../Utils/bool';
+
+const api = axios.create({ baseURL: '/commerce/gifts', headers: { Accept: 'application/json' } });
+const statuses = { DRAFT: 'پیش‌نویس', APPROVED: 'تأییدشده', CANCELLED: 'ابطال‌شده' };
+const methods = { TIERED: 'پلکانی', MULTIPLE: 'ضریبی' };
+type Status = keyof typeof statuses;
+type Method = keyof typeof methods;
+type Option = { value: number; label: string };
+type Model = { ModelID: number; Title: string; IsActive: boolean; ModelVersionID: number; VersionNumber: number; Method: Method;
+    Tiers: { MinQuantity: number; GiftQuantity: number }[] };
+type GiftDocument = { DocumentID: number; Description: string; StartsOn: string; EndsOn: string | null; Notes?: string; Status: Status };
+type Rule = { RuleID: number; ModelVersionID: number; ModelTitle: string; VersionNumber: number; Scope: 'SINGLE' | 'BASKET' | 'GROUP'; ProductCategoryID?: number; CategoryName?: string;
+    BrandID?: number; PurchaseUnitID: number; GiftProductID: number | null; GiftProductName: string; GiftUnitID: number;
+    PurchaseUnit: string; GiftUnit: string; Priority: number; IsActive: boolean;
+    Products: { ProductID: number; Name: string }[]; Types: { PartyTypeID: number }[]; Activities: { ActivityID: number }[] };
+type Detail = { document: GiftDocument; rules: Rule[] };
+type Lookups = {
+    products: { ProductID: number; ProductCode: string; Name: string }[];
+    brands: { BrandID: number; Name: string }[];
+    types: { PartyTypeID: number; DisplayName: string }[];
+    activities: { ActivityID: number; DisplayName: string }[];
+    categories: { ProductCategoryID: number; ParentCategoryID: number | null; DisplayName: string }[];
+    units: { ProductID: number; PackagingTypeID: number; Name: string; IsBase: boolean }[];
+};
+type HeaderInput = { description: string; startsOn: string; endsOn?: string; notes?: string };
+type ModelInput = { model?: number; title: string; method: Method; tiers: { min: number; gift: number }[] };
+type RuleInput = { version?: number; scope: Rule['Scope']; category?: number; giftSource?: 'SAME' | 'FIXED'; brand?: number; products: Option[]; giftProduct?: Option;
+    purchaseUnit?: number; giftUnit?: number; priority: number; active: boolean; types: number[]; activities: number[] };
+const emptyLookups: Lookups = { products: [], categories: [], brands: [], types: [], activities: [], units: [] };
+const required = [{ required: true, message: 'این فیلد الزامی است.' }];
+const number = new Intl.NumberFormat('fa-IR');
+const dateLabel = (value?: string | null) => value ? gregorianToJalaliDisplay(value.slice(0, 10)) : '—';
+
+function errorText(error: unknown) {
+    if (axios.isAxiosError(error)) {
+        const status = error.response?.status;
+        if (status === 403) return 'مجوز انجام این عملیات را ندارید.';
+        if (error.response?.data?.errors) return 'فیلدهای فرم را بررسی کنید.';
+        if (error.response?.data?.message) return error.response.data.message;
+    }
+    return 'عملیات انجام نشد. دوباره تلاش کنید.';
+}
+
+function PersianDate({ value, onChange, label, optional }: {
+    value?: string; onChange?: (value?: string) => void; label: string; optional?: boolean;
+}) {
+    return <DatePicker calendar={persian} locale={persianFa} format="YYYY/MM/DD"
+        value={value ? new Date(value.slice(0, 10) + 'T12:00:00') : null}
+        onChange={(date) => onChange?.(dateToGregorianISO(date?.toDate() ?? null) ?? '')}
+        calendarPosition="bottom-right" zIndex={1200}
+        render={(display: string, open: () => void) => <Input readOnly value={display}
+            aria-label={label} aria-required={!optional} placeholder="انتخاب تاریخ" onClick={open}
+            onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    open();
+                }
+            }}
+            suffix={optional && value ? <Button type="text" size="small" aria-label="پاک‌کردن تاریخ پایان"
+                onClick={(event) => { event.stopPropagation(); onChange?.(''); }}>×</Button> : undefined} />} />;
+}
+
+export default function Gifts({ permissions }: { permissions: string[] }) {
+    const canEdit = permissions.includes('COMMERCE_GIFT_EDIT');
+    const [documents, setDocuments] = useState<GiftDocument[]>([]);
+    const [models, setModels] = useState<Model[]>([]);
+    const [detail, setDetail] = useState<Detail>();
+    const [editor, setEditor] = useState<'header' | 'model' | 'rule'>();
+    const [ruleId, setRuleId] = useState<number>();
+    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], sort: 'id', direction: 'descend' });
+    const [total, setTotal] = useState(0);
+    const [refresh, setRefresh] = useState(0);
+    const [loading, setLoading] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [search, setSearch] = useState('');
+    const [category, setCategory] = useState<number>();
+    const [lookups, setLookups] = useState(emptyLookups);
+    const [header] = Form.useForm<HeaderInput>();
+    const [model] = Form.useForm<ModelInput>();
+    const [rule] = Form.useForm<RuleInput>();
+    const scope = Form.useWatch('scope', rule);
+    const giftSource = Form.useWatch('giftSource', rule);
+    const method = Form.useWatch('method', model);
+    const members = Form.useWatch('products', rule);
+    const giftChoice = Form.useWatch('giftProduct', rule);
+    const purchasedId = scope === 'SINGLE' ? members?.[0]?.value : undefined;
+    const giftId = giftChoice?.value;
+    const [modal, modalHolder] = Modal.useModal();
+    const [toast, toastHolder] = message.useMessage();
+
+    useEffect(() => {
+        const abort = new AbortController();
+        setLoading(true);
+        const timeout = setTimeout(() => {
+            api.get('/documents', { params: query, signal: abort.signal }).then(({ data }) => {
+                setDocuments(data.items); setTotal(data.total);
+            }).catch((failure) => { if (!abort.signal.aborted) setError(errorText(failure)); })
+                .finally(() => { if (!abort.signal.aborted) setLoading(false); });
+        }, 180);
+        return () => { clearTimeout(timeout); abort.abort(); };
+    }, [query, refresh]);
+
+    useEffect(() => {
+        const abort = new AbortController();
+        api.get('/models', { signal: abort.signal }).then(({ data }) => setModels(data.items))
+            .catch((failure) => { if (!abort.signal.aborted) setError(errorText(failure)); });
+        return () => abort.abort();
+    }, [refresh]);
+
+    useEffect(() => {
+        if (editor !== 'rule') return;
+        const abort = new AbortController();
+        const timeout = setTimeout(() => {
+            api.get('/lookups', { params: { search, category, selected: [...new Set([purchasedId, giftId].filter(Boolean))] },
+                signal: abort.signal }).then(({ data }) => setLookups(data))
+                .catch((failure) => { if (!abort.signal.aborted) toast.error(errorText(failure)); });
+        }, 180);
+        return () => { clearTimeout(timeout); abort.abort(); };
+    }, [editor, search, category, purchasedId, giftId, toast]);
+
+    async function run(operation: () => Promise<void>) {
+        setBusy(true); setError('');
+        try { await operation(); } catch (failure) { toast.error(errorText(failure)); } finally { setBusy(false); }
+    }
+
+    async function loadDocument(id: number) {
+        const { data } = await api.get<Detail>('/documents/' + id);
+        setDetail(data);
+    }
+
+    function openHeader(selected?: GiftDocument) {
+        header.resetFields();
+        if (selected) header.setFieldsValue({ description: selected.Description, startsOn: selected.StartsOn.slice(0, 10),
+            endsOn: selected.EndsOn?.slice(0, 10), notes: selected.Notes });
+        setEditor('header');
+    }
+
+    function openModel(selected?: Model) {
+        model.resetFields();
+        model.setFieldsValue({ model: selected?.ModelID, title: selected?.Title, method: selected?.Method ?? 'TIERED',
+            tiers: selected?.Tiers.map((tier) => ({ min: tier.MinQuantity, gift: tier.GiftQuantity })) ?? [{ min: 1, gift: 1 }] });
+        setEditor('model');
+    }
+
+    function openRule(selected?: Rule) {
+        rule.resetFields();
+        setRuleId(selected?.RuleID);
+        setSearch(''); setCategory(undefined); setLookups(emptyLookups);
+        rule.setFieldsValue(selected ? {
+            version: selected.ModelVersionID, scope: selected.Scope, brand: selected.BrandID ?? undefined,
+            products: selected.Products.map((item) => ({ value: item.ProductID, label: item.Name })),
+            category: selected.ProductCategoryID ?? undefined,
+            giftSource: selected.GiftProductID === null ? 'SAME' : 'FIXED',
+            giftProduct: selected.GiftProductID === null ? undefined : { value: selected.GiftProductID, label: selected.GiftProductName },
+            purchaseUnit: selected.PurchaseUnitID, giftUnit: selected.GiftUnitID, priority: selected.Priority,
+            active: toBool(selected.IsActive), types: selected.Types.map((item) => item.PartyTypeID),
+            activities: selected.Activities.map((item) => item.ActivityID),
+        } : { scope: 'SINGLE', giftSource: 'FIXED', products: [], priority: 1, active: true, types: [], activities: [] });
+        setEditor('rule');
+    }
+
+    const documentPath = detail ? '/documents/' + detail.document.DocumentID : '';
+    const draft = detail?.document.Status === 'DRAFT' && canEdit;
+    const listedProductOptions = lookups.products.map((item) => ({ value: item.ProductID, label: item.ProductCode + ' · ' + item.Name }));
+    const productOptions = (current: Option[]) => [...current, ...listedProductOptions.filter((item) => !current.some((option) => option.value === item.value))];
+    const unitOptions = (product?: number) => lookups.units.filter((unit) => unit.ProductID === product)
+        .map((unit) => ({ value: unit.PackagingTypeID, label: unit.Name }));
+    const onGridChange: TableProps<GiftDocument>['onChange'] = (page, _, sort) => {
+        const field = Array.isArray(sort) ? sort[0] : sort;
+        setQuery((old) => ({ ...old, page: page.current ?? 1, size: page.pageSize ?? 20,
+            sort: field?.order ? String(field.columnKey) : 'id', direction: field?.order ?? 'descend' }));
+    };
+
+    return <MainLayout>
+        <Head title="جوایز فروش" />
+        <section dir="rtl">
+            {modalHolder}{toastHolder}
+            <PageHeader title="جوایز فروش" icon={<GiftOutlined />} />
+            {error && <Alert type="error" showIcon message={error} />}
+            {detail ? <Card title="بخشنامه جوایز" extra={<Button disabled={busy} onClick={() => setDetail(undefined)}>بازگشت به فهرست</Button>}>
+                <Steps current={1} size="small" items={[{ title: 'سربرگ بخشنامه' }, { title: 'شرایط اجرا' }]} />
+                <Space wrap style={{ margin: '16px 0' }}>
+                    <strong>{detail.document.Description}</strong>
+                    <Tag>{statuses[detail.document.Status]}</Tag>
+                    <span>{dateLabel(detail.document.StartsOn)} تا {dateLabel(detail.document.EndsOn)}</span>
+                    {detail.document.Notes && <span>{detail.document.Notes}</span>}
+                    {draft && <Button disabled={busy} onClick={() => openHeader(detail.document)}>ویرایش سربرگ</Button>}
+                </Space>
+                <div style={{ marginBottom: 12 }}><Space wrap>
+                    {draft && <Button type="primary" icon={<PlusOutlined />} disabled={busy} onClick={() => openRule()}>افزودن قانون</Button>}
+                    {(['APPROVED', 'CANCELLED'] as const).filter((status) => status === 'APPROVED'
+                        ? detail.document.Status === 'DRAFT' && permissions.includes('COMMERCE_GIFT_APPROVE')
+                        : detail.document.Status !== 'CANCELLED' && permissions.includes('COMMERCE_GIFT_CANCEL')).map((status) =>
+                        <Button key={status} danger={status === 'CANCELLED'} disabled={busy} onClick={() => modal.confirm({
+                            centered: true, title: status === 'APPROVED' ? 'تأیید بخشنامه؟' : 'ابطال بخشنامه؟',
+                            okText: 'تأیید', cancelText: 'انصراف',
+                            onOk: () => run(async () => {
+                                await api.post(documentPath + '/status', { status });
+                                await loadDocument(detail.document.DocumentID); setRefresh((value) => value + 1);
+                                toast.success('وضعیت بخشنامه تغییر کرد.');
+                            }),
+                        })}>{status === 'APPROVED' ? 'تأیید بخشنامه' : 'ابطال بخشنامه'}</Button>)}
+                </Space></div>
+                <Table rowKey="RuleID" size="small" scroll={{ x: 760 }} dataSource={detail.rules} columns={[
+                    { title: 'مدل', render: (_, row) => row.ModelTitle + ' · نسخهٔ ' + number.format(row.VersionNumber) },
+                    { title: 'خرید', render: (_, row) => (row.CategoryName || row.Products.map((item) => item.Name).join('، ')) + ' · ' + row.PurchaseUnit },
+                    { title: 'جایزه', render: (_, row) => row.GiftProductName + ' · ' + row.GiftUnit },
+                    { title: 'اولویت', dataIndex: 'Priority', render: (value) => number.format(value) },
+                    { title: 'وضعیت', render: (_, row) => <Tag color={toBool(row.IsActive) ? 'green' : undefined}>{toBool(row.IsActive) ? 'فعال' : 'غیرفعال'}</Tag> },
+                    { title: 'عملیات', render: (_, row) => draft && <Space>
+                        <Button size="small" disabled={busy} onClick={() => openRule(row)}>ویرایش</Button>
+                        <Button size="small" danger disabled={busy} onClick={() => modal.confirm({
+                            centered: true, title: 'حذف قانون؟', okText: 'حذف', cancelText: 'انصراف',
+                            onOk: () => run(async () => {
+                                await api.delete(documentPath + '/rules/' + row.RuleID); await loadDocument(detail.document.DocumentID);
+                                toast.success('قانون حذف شد.');
+                            }),
+                        })}>حذف</Button>
+                    </Space> },
+                ]} />
+            </Card> : <Tabs items={[
+                { key: 'documents', label: 'بخشنامه‌ها', children: <Card>
+                    {canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={() => openHeader()}>بخشنامه جدید</Button>}
+                    <Table rowKey="DocumentID" size="small" loading={loading} scroll={{ x: 680 }} dataSource={documents} onChange={onGridChange}
+                        pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true }} columns={[
+                        { title: 'ردیف', width: 65, render: (_, __, index) => number.format((query.page - 1) * query.size + index + 1) },
+                        { key: 'description', title: <FilterHeader label="شرح"><TextFilterInput value={query.search} onChange={(search) => setQuery((old) => ({ ...old, search: search.slice(0, 200), page: 1 }))} /></FilterHeader>, dataIndex: 'Description', sorter: true },
+                        { key: 'date', title: 'تاریخ شروع', dataIndex: 'StartsOn', render: dateLabel, sorter: true },
+                        { title: 'تاریخ پایان', dataIndex: 'EndsOn', render: dateLabel },
+                        { title: <FilterHeader label="وضعیت"><MultiSelectFilterInput label="وضعیت" value={query.statuses} options={Object.entries(statuses).map(([value, label]) => ({ value, label }))}
+                            onChange={(statuses) => setQuery((old) => ({ ...old, statuses, page: 1 }))} /></FilterHeader>, dataIndex: 'Status',
+                            render: (status: Status) => <Tag>{statuses[status]}</Tag> },
+                        { title: 'عملیات', render: (_, row) => <Button size="small" disabled={busy} onClick={() => void run(() => loadDocument(row.DocumentID))}>باز کردن</Button> },
+                    ]} />
+                    <Button disabled={!query.search && !query.statuses.length} onClick={() => setQuery((old) => ({ ...old, search: '', statuses: [], page: 1 }))}>پاک‌کردن فیلترهای جدول</Button>
+                </Card> },
+                { key: 'preview', label: 'تست جایزه', children: <GiftPreview /> },
+                { key: 'models', label: 'مدل‌های جایزه', children: <Card>
+                    {canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={() => openModel()}>مدل جدید</Button>}
+                    <Table rowKey="ModelVersionID" size="small" scroll={{ x: 650 }} dataSource={models} columns={[
+                        { title: 'عنوان', dataIndex: 'Title' },
+                        { title: 'نسخه', dataIndex: 'VersionNumber', render: (value) => number.format(value) },
+                        { title: 'روش', dataIndex: 'Method', render: (value: Method) => methods[value] },
+                        { title: 'نسبت‌ها و پله‌ها', render: (_, row) => row.Tiers.map((item) => number.format(item.MinQuantity) + ' ← ' + number.format(item.GiftQuantity)).join('، ') },
+                        { title: 'وضعیت', render: (_, row) => toBool(row.IsActive) ? 'فعال' : 'غیرفعال' },
+                        { title: 'عملیات', render: (_, row) => canEdit && <Space wrap>
+                            <Button size="small" disabled={busy || !toBool(row.IsActive)} onClick={() => openModel(row)}>نسخه جدید</Button>
+                            <Button size="small" disabled={busy} onClick={() => void run(async () => {
+                                await api.post('/models/' + row.ModelID + '/status', { active: !toBool(row.IsActive) });
+                                setRefresh((value) => value + 1); toast.success('وضعیت مدل تغییر کرد.');
+                            })}>{toBool(row.IsActive) ? 'غیرفعال‌سازی' : 'فعال‌سازی'}</Button>
+                        </Space> },
+                    ]} />
+                </Card> },
+            ]} />}
+            <Modal open={editor === 'header'} title={detail ? 'ویرایش سربرگ' : 'ثبت سربرگ بخشنامه'} centered
+                okText={detail ? 'ذخیره' : 'ذخیره و ادامه'} cancelText="انصراف" confirmLoading={busy} onOk={() => header.submit()} onCancel={() => !busy && setEditor(undefined)}>
+                <Form form={header} layout="vertical" preserve={false} onFinish={(values) => void run(async () => {
+                    const { data } = detail ? await api.put(documentPath, values) : await api.post('/documents', values);
+                    await loadDocument(data.DocumentID); setEditor(undefined); setRefresh((value) => value + 1);
+                    toast.success('سربرگ ذخیره شد.');
+                })}>
+                    <Form.Item name="description" label="شرح بخشنامه" rules={required}><Input maxLength={200} /></Form.Item>
+                    <Form.Item name="startsOn" label="تاریخ شروع اعتبار" rules={required}><PersianDate label="تاریخ شروع اعتبار" /></Form.Item>
+                    <Form.Item name="endsOn" label="تاریخ پایان اعتبار"><PersianDate label="تاریخ پایان اعتبار" optional /></Form.Item>
+                    <Form.Item name="notes" label="توضیحات"><Input.TextArea maxLength={2000} /></Form.Item>
+                </Form>
+            </Modal>
+            <Modal open={editor === 'model'} title="مدل جایزه" centered okText="ذخیره نسخه" cancelText="انصراف"
+                confirmLoading={busy} onOk={() => model.submit()} onCancel={() => !busy && setEditor(undefined)}>
+                <Form form={model} layout="vertical" onFinish={(values) => void run(async () => {
+                    await api.post('/models', { ...values, tiers: values.method === 'MULTIPLE' ? values.tiers.slice(0, 1) : values.tiers });
+                    setEditor(undefined); setRefresh((value) => value + 1); toast.success('نسخهٔ مدل ذخیره شد.');
+                })}>
+                    <Form.Item name="model" hidden><Input /></Form.Item>
+                    <Form.Item name="title" label="عنوان" rules={required}><Input disabled={Boolean(model.getFieldValue('model'))} maxLength={200} /></Form.Item>
+                    <Form.Item name="method" label="روش محاسبه" rules={required}>
+                        <Select options={Object.entries(methods).map(([value, label]) => ({ value, label }))}
+                            onChange={(value) => { if (value === 'MULTIPLE') model.setFieldValue('tiers', model.getFieldValue('tiers').slice(0, 1)); }} />
+                    </Form.Item>
+                    <Form.List name="tiers">{(fields, { add, remove }) => <>
+                        {fields.map(({ key, name }) => <Space key={key} wrap align="baseline">
+                            <Form.Item name={[name, 'min']} label="حداقل خرید" rules={required}><InputNumber min={1} max={2147483647} precision={0} /></Form.Item>
+                            <Form.Item name={[name, 'gift']} label="مقدار جایزه" rules={required}><InputNumber min={1} max={2147483647} precision={0} /></Form.Item>
+                            {fields.length > 1 && <Button danger onClick={() => remove(name)}>حذف پله</Button>}
+                        </Space>)}
+                        {method === 'TIERED' && fields.length < 100 && <Button onClick={() => add()}>افزودن پله</Button>}
+                    </>}</Form.List>
+                </Form>
+            </Modal>
+            <Modal open={editor === 'rule'} title={ruleId ? 'ویرایش شرایط اجرا' : 'افزودن شرایط اجرا'} width={720} centered
+                okText="ذخیره قانون" cancelText="انصراف" confirmLoading={busy} onOk={() => rule.submit()} onCancel={() => !busy && setEditor(undefined)}>
+                <Form form={rule} layout="vertical" onFinish={(values) => void run(async () => {
+                    const path = documentPath + '/rules';
+                    const group = values.scope === 'GROUP';
+                    const same = group && values.giftSource === 'SAME';
+                    const payload = { ...values, products: group ? [] : values.products.map((item) => item.value),
+                        category: group ? values.category : undefined,
+                        purchaseUnit: group ? undefined : values.scope === 'BASKET'
+                            ? lookups.units.find((unit) => Number(unit.ProductID) === Number(giftId) && toBool(unit.IsBase))?.PackagingTypeID
+                            : values.purchaseUnit,
+                        giftProduct: same ? undefined : values.giftProduct?.value, giftUnit: same ? undefined : values.giftUnit };
+                    if (!group && !payload.purchaseUnit) { toast.error('واحد محاسبه خرید را انتخاب کنید.'); return; }
+                    if (ruleId) await api.put(path + '/' + ruleId, payload); else await api.post(path, payload);
+                    await loadDocument(detail!.document.DocumentID); setEditor(undefined); toast.success('قانون ذخیره شد.');
+                })}>
+                    <Form.Item name="version" label="مدل و نسخه" rules={required}><Select showSearch optionFilterProp="label"
+                        options={models.filter((item) => toBool(item.IsActive) || item.ModelVersionID === rule.getFieldValue('version'))
+                            .map((item) => ({ value: item.ModelVersionID, label: item.Title + ' · نسخهٔ ' + number.format(item.VersionNumber) }))} /></Form.Item>
+                    <Form.Item name="scope" label="نوع قانون" rules={required}>
+                        <Select options={[{ value: 'SINGLE', label: 'تک‌کالایی' }, { value: 'BASKET', label: 'سبد کالا' }, { value: 'GROUP', label: 'گروه کالا' }]}
+                            onChange={() => rule.setFieldsValue({ products: [], purchaseUnit: undefined, category: undefined, giftSource: 'FIXED' })} />
+                    </Form.Item>
+                    {scope === 'GROUP' ? <>
+                        <Form.Item name="category" label="گروه یا زیرگروه مشمول" rules={required}>
+                            <TreeSelect showSearch treeNodeFilterProp="title" treeDataSimpleMode
+                                treeData={lookups.categories.map((item) => ({ id: item.ProductCategoryID, pId: item.ParentCategoryID ?? 0, value: item.ProductCategoryID, title: item.DisplayName }))} />
+                        </Form.Item>
+                        <Form.Item name="giftSource" label="کالای جایزه" rules={required}>
+                            <Select options={[
+                                { value: 'SAME', label: 'همان کالای خریداری‌شده' },
+                                { value: 'FIXED', label: 'یک کالای مشخص' },
+                            ]} />
+                        </Form.Item>
+                    </> : <>
+                    <Form.Item label="فیلتر گروه کالا">
+                        <TreeSelect allowClear showSearch treeNodeFilterProp="title" treeDataSimpleMode
+                            treeData={lookups.categories.map((item) => ({ id: item.ProductCategoryID, pId: item.ParentCategoryID ?? 0, value: item.ProductCategoryID, title: item.DisplayName }))}
+                            value={category} onChange={setCategory} />
+                    </Form.Item>
+                    <Form.Item name="products" label="کالاهای مشمول" rules={required}>
+                        <Select mode="multiple" labelInValue maxCount={scope === 'SINGLE' ? 1 : 500} showSearch filterOption={false}
+                            options={productOptions(members ?? [])} onSearch={setSearch}
+                            onChange={() => rule.setFieldValue('purchaseUnit', undefined)} />
+                    </Form.Item>
+                    </>}
+                    {scope === 'SINGLE' ? <Form.Item name="purchaseUnit" label="واحد محاسبه خرید" rules={required}>
+                        <Select options={unitOptions(purchasedId)} /></Form.Item>
+                        : <Alert message={scope === 'GROUP' && giftSource === 'SAME'
+                            ? 'حد نصاب و جایزه برای هر کالا جداگانه و به واحد «عدد» محاسبه می‌شود.'
+                            : 'مجموع خرید به واحد پایه «عدد» محاسبه می‌شود.'} type="info" showIcon />}
+                    {!(scope === 'GROUP' && giftSource === 'SAME') && <>
+                    <Form.Item name="giftProduct" label="کالای جایزه" rules={required}>
+                        <Select labelInValue showSearch filterOption={false} options={productOptions(giftChoice ? [giftChoice] : [])} onSearch={setSearch}
+                            onChange={() => rule.setFieldValue('giftUnit', undefined)} />
+                    </Form.Item>
+                    <Form.Item name="giftUnit" label="بسته‌بندی جایزه" rules={required}><Select options={unitOptions(giftId)} /></Form.Item>
+                    </>}
+                    <Form.Item name="brand" label="برند"><Select allowClear showSearch optionFilterProp="label"
+                        options={lookups.brands.map((item) => ({ value: item.BrandID, label: item.Name }))} /></Form.Item>
+                    <Form.Item name="types" label="نوع طرف‌حساب"><Select mode="multiple" allowClear showSearch optionFilterProp="label"
+                        options={lookups.types.map((item) => ({ value: item.PartyTypeID, label: item.DisplayName }))} /></Form.Item>
+                    <Form.Item name="activities" label="فعالیت طرف‌حساب"><Select mode="multiple" allowClear showSearch optionFilterProp="label"
+                        options={lookups.activities.map((item) => ({ value: item.ActivityID, label: item.DisplayName }))} /></Form.Item>
+                    <Space wrap align="baseline">
+                        <Form.Item name="priority" label="اولویت" rules={required}><InputNumber min={1} max={2147483647} precision={0} /></Form.Item>
+                        <Form.Item name="active" label="فعال" valuePropName="checked"><Switch /></Form.Item>
+                    </Space>
+                </Form>
+            </Modal>
+        </section>
+    </MainLayout>;
+}
+
+
+type PreviewItem = { productId?: number; unitId?: number; quantity: number };
+type GiftPreviewResult = {
+    awards: { RuleID: number; GiftProductID: number; DocumentID: number; TierID: number; GiftProductName: string; GiftUnit: string; GiftQuantity: string }[];
+    delivery: { ProductID: number; ProductName: string; PurchaseQuantity: string; GiftQuantity: string; TotalDeliveryQuantity: string }[];
+};
+
+function GiftPreview() {
+    const [form] = Form.useForm();
+    const items = Form.useWatch('items', { form, preserve: true }) as PreviewItem[] | undefined;
+    const selected = [...new Set((items ?? []).flatMap((item) => item?.productId ? [Number(item.productId)] : []))].join(',');
+    const [lookups, setLookups] = useState(emptyLookups);
+    const [parties, setParties] = useState<Option[]>([]);
+    const [products, setProducts] = useState<Option[]>([]);
+    const [productSearch, setProductSearch] = useState('');
+    const [partySearch, setPartySearch] = useState('');
+    const [partyById, setPartyById] = useState(false);
+    const [result, setResult] = useState<GiftPreviewResult>();
+    const [error, setError] = useState('');
+    const [busy, setBusy] = useState(false);
+
+    useEffect(() => {
+        const abort = new AbortController();
+        const timer = setTimeout(() => {
+            const params = new URLSearchParams({ search: productSearch });
+            const productIds = selected ? selected.split(',') : [];
+            productIds.forEach((id) => params.append('selected[]', id));
+            api.get<Lookups>('/lookups', {
+                params,
+                signal: abort.signal,
+            }).then(({ data }) => {
+                setLookups(data);
+                setProducts((old) => {
+                    const next = data.products.map((item) => ({ value: Number(item.ProductID), label: item.ProductCode + ' · ' + item.Name }));
+                    return [...next, ...old.filter((item) => productIds.includes(String(item.value)) && !next.some((option) => option.value === item.value))];
+                });
+            }).catch((failure) => { if (!abort.signal.aborted) setError(errorText(failure)); });
+        }, 180);
+        return () => { clearTimeout(timer); abort.abort(); };
+    }, [productSearch, selected]);
+
+    useEffect(() => {
+        if (partyById) return;
+        const abort = new AbortController();
+        const timer = setTimeout(() => {
+            axios.get('/crm/parties-list', {
+                params: { search: partySearch.trim() || undefined, isActive: 1, cooperationEnded: 0 }, signal: abort.signal,
+                headers: { Accept: 'application/json' },
+            }).then(({ data }) => {
+                const options = data.items.slice(0, 50).map((party: { PartyID: number; DisplayName?: string; TradeName?: string; OfficialName?: string }) => ({
+                    value: Number(party.PartyID), label: party.DisplayName || party.TradeName || party.OfficialName || number.format(party.PartyID),
+                }));
+                setParties((old) => [...options, ...old.filter((item) => item.value === form.getFieldValue('party')
+                    && !options.some((option: Option) => option.value === item.value))]);
+            }).catch((failure) => {
+                if (abort.signal.aborted) return;
+                if (failure.response?.status === 403) setPartyById(true);
+                else setError(errorText(failure));
+            });
+        }, 180);
+        return () => { clearTimeout(timer); abort.abort(); };
+    }, [form, partyById, partySearch]);
+
+    const identifier = new Intl.NumberFormat('fa-IR', { useGrouping: false });
+    const quantity = (value: string | number) => number.format(BigInt(value));
+
+    return <Card>
+        {error && <Alert showIcon type="error" message={error} />}
+        <Form form={form} layout="vertical" initialValues={{ items: [{ quantity: 1 }] }} onValuesChange={() => setResult(undefined)}
+            onFinish={async (values) => {
+                setBusy(true); setError(''); setResult(undefined);
+                try { const response = await api.post<GiftPreviewResult>('/preview', values); setResult(response.data); }
+                catch (failure) { setError(errorText(failure)); } finally { setBusy(false); }
+            }}>
+            <Space wrap align="baseline">
+                <Form.Item name="party" label={partyById ? 'شناسهٔ طرف‌حساب' : 'طرف‌حساب'} rules={required}>
+                    {partyById ? <InputNumber min={1} precision={0} /> : <Select showSearch filterOption={false}
+                        onSearch={setPartySearch} options={parties} placeholder="نام طرف‌حساب را جست‌وجو کنید" style={{ minWidth: 220 }} />}
+                </Form.Item>
+                <Form.Item name="date" label="تاریخ محاسبه" rules={required}><PersianDate label="تاریخ محاسبه" /></Form.Item>
+                <Form.Item name="brand" label="برند"><Select allowClear showSearch optionFilterProp="label" style={{ minWidth: 150 }}
+                    options={lookups.brands.map((item) => ({ value: item.BrandID, label: item.Name }))} /></Form.Item>
+            </Space>
+            <Form.List name="items">{(fields, { add, remove }) => <>
+                <Table rowKey="key" size="small" bordered pagination={false} scroll={{ x: 680 }}
+                    dataSource={fields} style={{ marginBottom: 12 }} columns={[
+                    { title: 'ردیف', width: 65, render: (_, __, index) => number.format(index + 1) },
+                    { title: 'کالای خرید', width: 280, render: (_, { name }) =>
+                        <Form.Item name={[name, 'productId']} rules={required} style={{ marginBottom: 0 }}>
+                            <Select aria-label={'کالای ردیف ' + (name + 1)} showSearch filterOption={false} onSearch={setProductSearch}
+                                options={products} placeholder="جست‌وجوی کالا"
+                                onChange={() => form.setFieldValue(['items', name, 'unitId'], undefined)} />
+                        </Form.Item> },
+                    { title: 'بسته‌بندی', width: 160, render: (_, { name }) =>
+                        <Form.Item name={[name, 'unitId']} rules={required} style={{ marginBottom: 0 }}>
+                            <Select aria-label={'بسته‌بندی ردیف ' + (name + 1)} disabled={!items?.[name]?.productId}
+                                options={lookups.units.filter((unit) => Number(unit.ProductID) === Number(items?.[name]?.productId))
+                                    .map((unit) => ({ value: Number(unit.PackagingTypeID), label: unit.Name }))} />
+                        </Form.Item> },
+                    { title: 'تعداد', width: 100, render: (_, { name }) =>
+                        <Form.Item name={[name, 'quantity']} rules={required} style={{ marginBottom: 0 }}>
+                            <InputNumber aria-label={'تعداد ردیف ' + (name + 1)} min={1} max={2147483647} precision={0} style={{ width: '100%' }} />
+                        </Form.Item> },
+                    { title: 'عملیات', width: 90, render: (_, { name }) =>
+                        <Button size="small" danger disabled={fields.length === 1 || busy} onClick={() => { remove(name); setResult(undefined); }}>حذف</Button> },
+                ]} />
+                <div><Space wrap>
+                    <Button disabled={fields.length >= 500} onClick={() => add({ quantity: 1 })}>افزودن قلم خرید</Button>
+                    <Button type="primary" htmlType="submit" loading={busy}>محاسبه جایزه</Button>
+                    <Button disabled={busy} onClick={() => {
+                        form.resetFields();
+                        setResult(undefined);
+                        setError('');
+                        setProductSearch('');
+                        setPartySearch('');
+                    }}>بازنشانی</Button>
+                </Space></div>
+            </>}</Form.List>
+        </Form>
+        {result && <Space direction="vertical" size="middle" style={{ width: '100%', marginTop: 16 }}>
+            <Table rowKey="ProductID" size="small" pagination={false} scroll={{ x: 560 }} dataSource={result.delivery} columns={[
+                { title: 'کالا', dataIndex: 'ProductName' },
+                { title: 'خرید (عدد)', dataIndex: 'PurchaseQuantity', render: quantity },
+                { title: 'جایزه (عدد)', dataIndex: 'GiftQuantity', render: quantity },
+                { title: 'کل تحویل (عدد)', dataIndex: 'TotalDeliveryQuantity', render: quantity },
+            ]} />
+            {result.awards.length === 0 ? <Alert type="info" message="برای این خرید جایزه‌ای تعلق نگرفت." /> :
+                <Table rowKey={(award) => award.RuleID + '-' + award.GiftProductID} size="small" pagination={false} scroll={{ x: 580 }} dataSource={result.awards} columns={[
+                    { title: 'کالای جایزه', dataIndex: 'GiftProductName' },
+                    { title: 'بسته‌بندی', dataIndex: 'GiftUnit' },
+                    { title: 'تعداد جایزه', dataIndex: 'GiftQuantity', render: quantity },
+                    { title: 'بخشنامه', dataIndex: 'DocumentID', render: (value) => identifier.format(value) },
+                    { title: 'قانون', dataIndex: 'RuleID', render: (value) => identifier.format(value) },
+                    { title: 'پله', dataIndex: 'TierID', render: (value) => identifier.format(value) },
+                ]} />}
+        </Space>}
+    </Card>;
+}

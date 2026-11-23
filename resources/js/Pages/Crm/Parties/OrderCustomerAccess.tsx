@@ -1,0 +1,175 @@
+import { Alert, Button, Card, Modal, Radio, Select, Space, Table, Tag } from 'antd';
+import { useEffect, useState } from 'react';
+import { crmApi, type CrmApiResult } from '../../../Components/Crm/crmApi';
+import { toBool } from '../../../Utils/bool';
+
+const modes = {
+    OWN: 'روش قبلی · غیرفعال',
+    SELECTED: 'طرف‌حساب‌های انتخابی',
+    CLASSIFIED: 'بر اساس نوع و فعالیت',
+    ALL: 'همه طرف‌حساب‌های مرتبط با برند',
+};
+type Mode = keyof typeof modes;
+type Customer = { PartyID: number; DisplayName: string };
+type CriterionKind = 'CUSTOMER' | 'TYPE' | 'ACTIVITY';
+type SavedCriterion = { DisplayName: string; IsActive: boolean | number };
+type Criterion = SavedCriterion & { kind: CriterionKind; id: number };
+type Rule = { RuleID: number; BrandID: number; BrandName: string; AccessMode: Mode; IsActive: boolean | number; Types: (SavedCriterion & { PartyTypeID: number })[]; Activities: (SavedCriterion & { ActivityID: number })[]; Customers: (Customer & SavedCriterion)[] };
+type Master = { rules: Rule[]; brands: { BrandID: number; Name: string }[];
+    types: { PartyTypeID: number; DisplayName: string }[]; activities: { ActivityID: number; DisplayName: string }[] };
+const empty: Master = { rules: [], brands: [], types: [], activities: [] };
+const newRule = () => ({ brand: undefined as number | undefined, mode: 'SELECTED' as Mode,
+    types: [] as number[], activities: [] as number[], active: true });
+
+export default function OrderCustomerAccess({ partyId, personId, name, onClose }: {
+    partyId: number; personId: number; name: string; onClose: () => void;
+}) {
+    const path = '/crm/parties/' + partyId + '/people/' + personId + '/order-customers';
+    const [data, setData] = useState(empty);
+    const [draft, setDraft] = useState(newRule);
+    const [customers, setCustomers] = useState<Customer[]>([]);
+    const [candidates, setCandidates] = useState<Customer[]>([]);
+    const [search, setSearch] = useState('');
+    const [ready, setReady] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [modal, holder] = Modal.useModal();
+
+    function apply(result: CrmApiResult) {
+        if (!result.ok) throw new Error(result.message);
+        setData(result as unknown as Master);
+        setReady(true);
+    }
+
+    useEffect(() => {
+        const abort = new AbortController();
+        crmApi(path, 'GET', undefined, abort.signal).then((result) => {
+            if (!abort.signal.aborted) apply(result);
+        }).catch((failure) => {
+            if (!abort.signal.aborted) setError(failure.message);
+        });
+        return () => abort.abort();
+    }, [path]);
+
+    useEffect(() => {
+        setCandidates([]);
+        if (!draft.brand || draft.mode !== 'SELECTED') return;
+        const abort = new AbortController();
+        const timer = setTimeout(() => {
+            const params = new URLSearchParams({ brand: String(draft.brand), search });
+            crmApi(path + '/candidates?' + params, 'GET', undefined, abort.signal).then((result) => {
+                if (abort.signal.aborted) return;
+                if (!result.ok) throw new Error(result.message);
+                setCandidates(result.items);
+            }).catch((failure) => { if (!abort.signal.aborted) setError(failure.message); });
+        }, 200);
+        return () => { clearTimeout(timer); abort.abort(); };
+    }, [draft.brand, draft.mode, path, search]);
+
+    async function change(endpoint: string, payload: { action: 'SAVE' | 'TOGGLE' | 'DELETE' | 'SETITEM' | 'REMOVE'; [key: string]: unknown }, reset = false) {
+        setBusy(true);
+        setError('');
+        try {
+            const result = await crmApi(path + endpoint, 'POST', payload);
+            if (!result.ok) throw new Error(result.message);
+            const refreshed = await crmApi(path);
+            apply(refreshed);
+            if (reset) {
+                setDraft({ ...newRule(), brand: draft.brand, mode: draft.mode });
+                setCustomers([]);
+                setSearch('');
+            }
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : 'عملیات انجام نشد.');
+        } finally { setBusy(false); }
+    }
+
+    const status = (value: boolean | number) => toBool(value) ? <Tag color="green">فعال</Tag> : <Tag>غیرفعال</Tag>;
+    const typeOptions = data.types.map((item) => ({ value: Number(item.PartyTypeID), label: item.DisplayName }));
+    const activityOptions = data.activities.map((item) => ({ value: Number(item.ActivityID), label: item.DisplayName }));
+    const rows = data.rules.flatMap((rule) => {
+        const criteria: Criterion[] = [
+            ...rule.Customers.map((item): Criterion => ({ ...item, kind: 'CUSTOMER', id: item.PartyID })),
+            ...rule.Types.map((item): Criterion => ({ ...item, kind: 'TYPE', id: item.PartyTypeID })),
+            ...rule.Activities.map((item): Criterion => ({ ...item, kind: 'ACTIVITY', id: item.ActivityID })),
+        ];
+        const ruleRow: { rule: Rule; criterion?: Criterion; key: string } = { rule, key: String(rule.RuleID) };
+        return [ruleRow, ...criteria.map((criterion) => ({
+            rule, criterion, key: rule.RuleID + '-' + criterion.kind + '-' + criterion.id,
+        }))];
+    });
+    const customerOptions = [...customers, ...candidates.filter((row) => !customers.some((selected) => Number(selected.PartyID) === Number(row.PartyID)))];
+
+    return <Modal open title="تعریف مشتریان سفارش‌گیری" width={900} footer={null} onCancel={() => { if (!busy) onClose(); }} mask={{ closable: false }}>
+        {holder}
+        <Card size="small" style={{ marginBottom: 12 }}>شخص مرتبط · <strong>{name}</strong></Card>
+        {error && <Alert type="error" showIcon message={error} />}
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                <label>برند *
+                    <Select<number> aria-label="برند قانون" value={draft.brand} disabled={busy || !ready} allowClear
+                        showSearch={{ optionFilterProp: 'label' }} style={{ width: '100%' }}
+                        options={data.brands.map((item) => ({ value: Number(item.BrandID), label: item.Name }))}
+                        onChange={(brand) => {
+                            setCustomers([]);
+                            setSearch('');
+                            setDraft({ ...newRule(), brand, mode: draft.mode });
+                        }} />
+                </label>
+                <Radio.Group aria-label="روش دسترسی" value={draft.mode} disabled={busy || !ready}
+                    onChange={(event) => { setCustomers([]); setSearch(''); setDraft({ ...newRule(), brand: draft.brand, mode: event.target.value }); }}>
+                    <Space direction="vertical">{Object.entries(modes).filter(([value]) => value !== 'OWN').map(([value, label]) => <Radio key={value} value={value}>{label}</Radio>)}</Space>
+                </Radio.Group>
+                {draft.mode === 'SELECTED' && <label style={{ display: 'block', width: '100%' }}>طرف‌حساب‌ها
+                    <Select<{ value: number; label: string }[]> aria-label="جست‌وجو و انتخاب طرف‌حساب‌ها"
+                    placeholder={draft.brand ? 'نام طرف‌حساب را تایپ کنید و از فهرست انتخاب کنید' : 'ابتدا برند را انتخاب کنید'}
+                    style={{ width: '100%' }}
+                    mode="multiple" labelInValue allowClear maxCount={500} disabled={busy || !draft.brand}
+                    showSearch={{ onSearch: setSearch, filterOption: false }}
+                    notFoundContent="طرف‌حسابی پیدا نشد"
+                    value={customers.map((row) => ({ value: Number(row.PartyID), label: row.DisplayName }))}
+                    options={customerOptions.map((row) => ({ value: Number(row.PartyID), label: row.DisplayName }))}
+                    onChange={(selection) => {
+                        setCustomers(selection.map(({ value, label }) => ({ PartyID: Number(value), DisplayName: label })));
+                        setSearch('');
+                    }} />
+                </label>}
+                {draft.mode === 'CLASSIFIED' && <>
+                    <label style={{ display: 'block', width: '100%' }}>نوع طرف‌حساب
+                    <Select<number[]> aria-label="نوع طرف‌حساب" placeholder="یک یا چند نوع طرف‌حساب انتخاب کنید" mode="multiple" allowClear style={{ width: '100%' }}
+                        showSearch={{ optionFilterProp: 'label' }} value={draft.types} options={typeOptions} disabled={busy}
+                        onChange={(types) => setDraft({ ...draft, types })} /></label>
+                    <label style={{ display: 'block', width: '100%' }}>فعالیت
+                    <Select<number[]> aria-label="فعالیت" placeholder="یک یا چند فعالیت انتخاب کنید" mode="multiple" allowClear style={{ width: '100%' }}
+                        showSearch={{ optionFilterProp: 'label' }} value={draft.activities} options={activityOptions} disabled={busy}
+                        onChange={(activities) => setDraft({ ...draft, activities })} /></label>
+                </>}
+                <Space>
+                    <Button type="primary" loading={busy} disabled={!draft.brand || (draft.mode === 'SELECTED' && !customers.length) || (draft.mode === 'CLASSIFIED' && !draft.types.length && !draft.activities.length)}
+                        onClick={() => void change('/rules', { ...draft, action: 'SAVE', customers: draft.mode === 'SELECTED' ? customers.map((row) => Number(row.PartyID)) : [] }, true)}>ذخیره</Button>
+                </Space>
+                <Table rowKey="key" size="small" scroll={{ x: 700 }} dataSource={rows} loading={!ready && !error} pagination={false} columns={[
+                    { title: 'برند', render: (_, row) => row.rule.BrandName },
+                    { title: 'روش دسترسی', render: (_, row) => modes[row.rule.AccessMode] },
+                    { title: 'جزئیات', render: (_, { criterion }) => criterion
+                        ? ({ CUSTOMER: 'طرف‌حساب', TYPE: 'نوع', ACTIVITY: 'فعالیت' }[criterion.kind] + ' · ' + criterion.DisplayName)
+                        : 'کل قانون' },
+                    { title: 'وضعیت', render: (_, { rule, criterion }) => status(criterion?.IsActive ?? rule.IsActive) },
+                    { title: 'عملیات', render: (_, { rule, criterion }) => {
+                        const target = { rule: rule.RuleID, criterionKind: criterion?.kind, criterionId: criterion?.id };
+                        const active = toBool(criterion?.IsActive ?? rule.IsActive);
+                        return <Space wrap size={4}>
+                            <Button size="small" disabled={busy || rule.AccessMode === 'OWN'} onClick={() => void change('/rules', {
+                                ...target, action: criterion ? 'SETITEM' : 'TOGGLE', active: !active,
+                            })}>{active ? 'غیرفعال‌سازی' : 'فعال‌سازی'}</Button>
+                            <Button size="small" danger disabled={busy} onClick={() => modal.confirm({
+                                centered: true, title: criterion ? 'حذف انتخاب' : 'حذف کل قانون دسترسی',
+                                content: criterion?.DisplayName ?? rule.BrandName, okText: 'حذف', cancelText: 'انصراف',
+                                onOk: () => change('/rules', { ...target, action: criterion ? 'REMOVE' : 'DELETE' }),
+                            })}>حذف</Button>
+                        </Space>;
+                    } },
+                ]} />
+        </Space>
+        <Button disabled={busy} onClick={onClose}>بستن</Button>
+    </Modal>;
+}

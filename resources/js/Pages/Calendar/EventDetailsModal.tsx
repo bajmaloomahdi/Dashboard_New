@@ -33,7 +33,6 @@ import type { CalendarEventAttendee, CalendarPermission, ReminderOption } from '
 import { parseDT, previousResponseText, recurrenceSummary } from './calendarUtils';
 import EventAttachmentList, { EventAttachment, saveEventAttachmentDescription, uploadEventAttachments } from './EventAttachments';
 import { EventDetailTabs } from './EventComments';
-import RelatedAttachments from '../../Components/RelatedAttachments';
 import type { EventLink } from './EventLinksFields';
 
 const { Text, Paragraph } = Typography;
@@ -325,7 +324,6 @@ export default function EventDetailsModal({
             ) : pendingFiles.length ? null : (
                 <Text type="secondary" style={{ fontSize: 12 }}>ضمیمه‌ای ثبت نشده است.</Text>
             )}
-            {open && eventId && event && <RelatedAttachments key={eventId} kind="event" id={eventId} />}
         </div>
     );
 

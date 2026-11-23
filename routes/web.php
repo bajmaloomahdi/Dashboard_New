@@ -2,6 +2,9 @@
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CalendarController;
+use App\Http\Controllers\Commerce\GiftController;
+use App\Http\Controllers\Commerce\PricingController;
+use App\Http\Controllers\Commerce\ProductController;
 use App\Http\Controllers\MasterParameterController;
 use App\Http\Controllers\MenuController;
 use App\Http\Controllers\MessageController;
@@ -67,6 +70,54 @@ Route::middleware('guest')->group(function () {
 
 // --- مسیرهای احراز هویت‌شده ---
 Route::middleware('auth')->group(function () {
+    Route::prefix('commerce/gifts')->controller(GiftController::class)->group(function () {
+        Route::get('/', 'page')->name('commerce.gifts');
+        Route::get('/models', 'models');
+        Route::post('/models', 'version');
+        Route::post('/models/{model}/status', 'modelStatus')->whereNumber('model');
+        Route::get('/documents', 'documents');
+        Route::post('/documents', 'save');
+        Route::get('/lookups', 'lookups');
+        Route::post('/preview', 'preview');
+        Route::get('/documents/{document}', 'show')->whereNumber('document');
+        Route::put('/documents/{document}', 'save')->whereNumber('document');
+        Route::post('/documents/{document}/status', 'status')->whereNumber('document');
+        Route::post('/documents/{document}/rules', 'rule')->whereNumber('document');
+        Route::put('/documents/{document}/rules/{rule}', 'rule')->whereNumber(['document', 'rule']);
+        Route::delete('/documents/{document}/rules/{rule}', 'remove')->whereNumber(['document', 'rule']);
+    });
+    Route::prefix('commerce/pricing')->controller(PricingController::class)->group(function () {
+        Route::get('/', 'page')->name('commerce.pricing');
+        Route::get('/data', 'index');
+        Route::get('/lookups', 'lookups');
+        Route::get('/history', 'history');
+        Route::post('/preview', 'preview');
+        Route::post('/', 'save');
+        Route::get('/{document}', 'show')->whereNumber('document');
+        Route::put('/{document}', 'save')->whereNumber('document');
+        Route::post('/{document}/status', 'status')->whereNumber('document');
+    });
+    Route::prefix('commerce/products')->controller(ProductController::class)->group(function () {
+        Route::get('/', 'page')->name('commerce.products');
+        Route::get('/data', 'index');
+        Route::get('/lookups', 'lookups');
+        Route::get('/templates', 'templates');
+        Route::post('/', 'save');
+        Route::get('/{product}', 'show')->whereNumber('product');
+        Route::put('/{product}', 'save')->whereNumber('product');
+        Route::put('/{product}/packaging', 'packaging')->whereNumber('product');
+        Route::post('/{product}/files', 'upload')->whereNumber('product');
+        Route::get('/{product}/files/{file}', 'download')->whereNumber(['product', 'file']);
+        Route::delete('/{product}/files/{file}', 'removeFile')->whereNumber(['product', 'file']);
+        Route::put('/{product}/images/order', 'imageOrder')->whereNumber('product');
+    });
+    Route::get('/commerce/packaging', \App\Http\Controllers\Commerce\PackagingController::class)
+        ->name('commerce.packaging');
+    Route::post('/commerce/packaging', [\App\Http\Controllers\Commerce\PackagingController::class, 'save']);
+    Route::put('/commerce/packaging/{id}', [\App\Http\Controllers\Commerce\PackagingController::class, 'save'])->whereNumber('id');
+    Route::post('/commerce/packaging/templates', [\App\Http\Controllers\Commerce\PackagingController::class, 'saveTemplate']);
+    Route::match(['put', 'patch'], '/commerce/packaging/templates/{id}', [\App\Http\Controllers\Commerce\PackagingController::class, 'saveTemplate'])->whereNumber('id');
+
     Route::match(['get', 'put', 'delete'], '/grid-column-preferences/{gridKey}', \App\Http\Controllers\GridColumnPreferenceController::class)
         ->where('gridKey', '[a-z0-9._-]{1,128}');
 
@@ -464,6 +515,15 @@ Route::middleware('auth')->group(function () {
 
     // ───────────────────────── CRM — Master Data (فازِ ۱) ─────────────────────────
     Route::prefix('crm')->name('crm.')->group(function () {
+        Route::prefix('parties/{party}/people/{person}/order-customers')
+            ->where(['party' => '[0-9]+', 'person' => '[0-9]+'])
+            ->controller(\App\Http\Controllers\Crm\CrmOrderCustomerAccessController::class)->group(function () {
+                Route::get('/', 'show');
+                Route::get('/candidates', 'candidates');
+                Route::post('/rules', 'rule');
+                Route::post('/assignment', 'assignment');
+            });
+        Route::get('order-customers', [\App\Http\Controllers\Crm\CrmOrderCustomerAccessController::class, 'customers']);
         // حذفِ عمومیِ اطلاعاتِ CRM — دسترسیِ واحدِ CRM_DELETE
         Route::post('delete/{entity}/{id}', [CrmDeleteController::class, 'destroy'])
             ->where('entity', '[a-z-]+')->whereNumber('id')->name('delete');

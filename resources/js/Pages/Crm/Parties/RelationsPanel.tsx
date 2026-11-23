@@ -1,7 +1,9 @@
 import { Confirmation } from '../../../Components/Confirmation';
 import PreferenceTable from '../../../Components/PreferenceTable';
 import { useState } from 'react';
-import { Button, Select, Checkbox, Space, Tag, Typography, Alert, Empty, Input, Divider } from 'antd';
+import { Button, Select, Checkbox, Space, Tag, Typography, Alert, Empty, Input, Divider, Tooltip } from 'antd';
+import { TeamOutlined } from '@ant-design/icons';
+import OrderCustomerAccess from './OrderCustomerAccess';
 import { PlusOutlined, SaveOutlined, CloseOutlined, EditOutlined, CheckCircleOutlined, StopOutlined, StarFilled, UserAddOutlined, PhoneOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { crmApi } from '../../../Components/Crm/crmApi';
@@ -64,6 +66,7 @@ const emptyNewPerson = {
  * مخاطبِ اصلی و وضعیتِ رابطه ویژگیِ خودِ رابطه‌اند نه شخص.
  */
 export default function RelationsPanel({ partyId, items: initialItems, positions, contactRoles, titles, canManage, canDelete = false }: RelationsPanelProps) {
+    const [orderCustomer, setOrderCustomer] = useState<Relation>();
     const [items, setItems] = useState<Relation[]>(initialItems || []);
     const [formOpen, setFormOpen] = useState(false);
     const [draft, setDraft] = useState(emptyDraft);
@@ -280,7 +283,7 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
         {
             title: 'عملیات',
             key: 'actions',
-            width: 130,
+            width: 160,
             align: 'center',
             render: (_, r) => {
                 if (!canManage) return canDelete ? <CrmDeleteButton entity="relation" id={r.RelationID} label="فرد مرتبط" onDone={(ok, msg) => { setNotification({ open: true, type: ok ? 'success' : 'error', message: msg }); if (ok) reload(); }} /> : null;
@@ -288,6 +291,10 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
                 return (
                     <Space>
                         <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
+                        {active && <Tooltip title="تعریف مشتریان سفارش‌گیری">
+                            <Button type="text" size="small" icon={<TeamOutlined />} aria-label="تعریف مشتریان سفارش‌گیری"
+                                onClick={() => setOrderCustomer(r)} />
+                        </Tooltip>}
                         <Confirmation title={active ? 'غیرفعال‌کردنِ رابطه' : 'فعال‌کردنِ رابطه'} onConfirm={() => handleToggle(r)} okText="بله" cancelText="خیر">
                             <Button type="text" size="small" danger={active} loading={togglingId === r.RelationID} icon={active ? <StopOutlined /> : <CheckCircleOutlined />} />
                         </Confirmation>
@@ -300,6 +307,8 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
 
     return (
         <div>
+            {orderCustomer && <OrderCustomerAccess partyId={partyId} personId={Number(orderCustomer.PersonID)} name={orderCustomer.PersonName}
+                onClose={() => setOrderCustomer(undefined)} />}
             {canManage ? (
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
                     <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>فردِ مرتبطِ جدید</Button>

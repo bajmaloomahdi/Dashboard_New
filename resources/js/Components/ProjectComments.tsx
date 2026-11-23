@@ -12,8 +12,9 @@ import {
 import { THEME, STYLES } from '../theme';
 import { gregorianToJalaliDateTimeDisplay } from '../Utils/jalali';
 import { normalizeForSearch } from '../Utils/persianSearch';
+
 import NotificationModal, { NotificationType } from './NotificationModal';
-import RelatedAttachments from './RelatedAttachments';
+import RelatedAttachments, { highlightSearch } from './RelatedAttachments';
 import type { UploadFile } from 'antd/es/upload/interface';
 
 const { Text, Paragraph } = Typography;
@@ -288,7 +289,7 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
                                                 {gregorianToJalaliDateTimeDisplay(item.comment.CreateDate)}
                                             </Text>
                                         </div>
-                                        <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', color: THEME.textPrimary }}>{item.comment.Comment}</Paragraph>
+                                        <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', color: THEME.textPrimary }}>{highlightSearch(item.comment.Comment, searchTerms)}</Paragraph>
                                         {editedLabel(item.comment)} {editButton(item)}
                                     </div>
                                 </div>
@@ -316,14 +317,14 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
                                         </div>
                                         <Space size={6} style={{ maxWidth: '100%' }}>
                                             <FileOutlined style={{ color: THEME.primary }} />
-                                            <Text ellipsis style={{ maxWidth: 420 }}>{item.file.FileName}</Text>
+                                            <Text ellipsis style={{ maxWidth: 420 }}>{highlightSearch(item.file.FileName, searchTerms)}</Text>
                                             <Text type="secondary" style={{ fontSize: 12 }}>({formatFileSize(item.file.FileSize)})</Text>
                                         </Space>
                                     </div>
                                     <EyeOutlined style={{ color: THEME.info, alignSelf: 'center' }} />
                                 </a>
                                 <div style={{ minWidth: 0 }}>
-                                    {item.file.Description && <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{item.file.Description}</Paragraph>}
+                                    {item.file.Description && <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{highlightSearch(item.file.Description, searchTerms)}</Paragraph>}
                                     {editedLabel(item.file)} {editButton(item)}
                                 </div>
                                 </div>
@@ -332,7 +333,7 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
                     }
                 />)}
 
-                <RelatedAttachments kind="project" id={projectId} />
+                <RelatedAttachments kind="project" id={projectId} searchTerms={searchTerms} />
             </Card>
 
             <NotificationModal

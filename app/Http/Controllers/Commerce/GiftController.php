@@ -1,0 +1,196 @@
+<?php
+
+namespace App\Http\Controllers\Commerce;
+
+use Illuminate\Database\QueryException;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Inertia\Inertia;
+
+class GiftController
+{
+    public function page(Request $request)
+    {
+        $permissions = array_column(DB::select('EXEC dbo.sp_GetUserPermissions @UserID=?', [$request->user()->getAuthIdentifier()]), 'PermissionCode');
+        abort_unless(in_array('COMMERCE_GIFT_VIEW', $permissions, true), 403);
+
+        return Inertia::render('Commerce/Gifts', [
+            'permissions' => array_values(array_filter($permissions, fn ($code) => str_starts_with($code, 'COMMERCE_GIFT_'))),
+        ]);
+    }
+
+    public function models(Request $request)
+    {
+        return $this->call($request, 'GetCommerceGiftModels', [], fn ($sets) => [
+            'items' => $this->decode($sets[0], ['Tiers']),
+        ]);
+    }
+
+    public function version(Request $request)
+    {
+        $data = $request->validate([
+            'model' => 'nullable|integer|min:1',
+            'title' => 'required_without:model|nullable|string|max:200',
+            'method' => 'required|in:TIERED,MULTIPLE',
+            'tiers' => 'required|list|max:100',
+            'tiers.*' => 'required|array:min,gift',
+            'tiers.*.min' => 'required|integer|between:1,2147483647|distinct',
+            'tiers.*.gift' => 'required|integer|between:1,2147483647',
+        ]);
+
+        return $this->call($request, 'SaveCommerceGiftModelVersion', [
+            $data['model'] ?? null, $data['title'] ?? null, $data['method'], $this->json($data['tiers']),
+        ]);
+    }
+
+    public function modelStatus(Request $request, int $model)
+    {
+        $data = $request->validate(['active' => 'required|boolean']);
+
+        return $this->call($request, 'SetCommerceGiftModelActive', [$model, (int) $data['active']]);
+    }
+
+    public function documents(Request $request)
+    {
+        $data = $request->validate([
+            'page' => 'sometimes|integer|between:1,1000000', 'size' => 'sometimes|integer|between:10,100',
+            'search' => 'nullable|string|max:200', 'statuses' => 'sometimes|list|max:3',
+            'statuses.*' => 'in:DRAFT,APPROVED,CANCELLED',
+            'sort' => 'sometimes|in:id,description,date', 'direction' => 'sometimes|in:ascend,descend',
+        ]);
+
+        return $this->call($request, 'GetCommerceGiftDocuments', [
+            $data['page'] ?? 1, $data['size'] ?? 20, $data['search'] ?? null, $this->json($data['statuses'] ?? []),
+            $data['sort'] ?? 'id', (int) (($data['direction'] ?? 'descend') === 'descend'),
+        ], fn ($sets) => ['items' => $sets[0], 'total' => (int) ($sets[0][0]->Total ?? 0)]);
+    }
+
+    public function show(Request $request, int $document)
+    {
+        return $this->call($request, 'GetCommerceGiftDocument', [$document], function ($sets) {
+            abort_unless(isset($sets[0][0]), 404);
+
+            return ['document' => $sets[0][0], 'rules' => $this->decode($sets[1], ['Products', 'Types', 'Activities'])];
+        });
+    }
+
+    public function save(Request $request, ?int $document = null)
+    {
+        $data = $request->validate([
+            'description' => 'required|string|max:200', 'notes' => 'nullable|string|max:2000',
+            'startsOn' => 'required|date_format:Y-m-d', 'endsOn' => 'nullable|date_format:Y-m-d|after_or_equal:startsOn',
+        ]);
+
+        return $this->call($request, 'SaveCommerceGiftDocument', [
+            $document, $data['description'], $data['startsOn'], $data['endsOn'] ?? null, $data['notes'] ?? null,
+        ]);
+    }
+
+    public function rule(Request $request, int $document, ?int $rule = null)
+    {
+        $data = $request->validate([
+            'version' => 'required|integer|min:1', 'scope' => 'required|in:SINGLE,BASKET,GROUP',
+            'brand' => 'nullable|integer|min:1', 'purchaseUnit' => 'required_unless:scope,GROUP|nullable|integer|min:1',
+            'category' => 'required_if:scope,GROUP|prohibited_unless:scope,GROUP|nullable|integer|min:1',
+            'giftProduct' => 'required_unless:scope,GROUP|nullable|integer|min:1',
+            'giftUnit' => 'required_with:giftProduct|nullable|integer|min:1',
+            'priority' => 'required|integer|between:1,2147483647', 'active' => 'required|boolean',
+            'products' => 'present|list|max:500', 'products.*' => 'integer|min:1|distinct',
+            'types' => 'present|list|max:100', 'types.*' => 'integer|min:1|distinct',
+            'activities' => 'present|list|max:100', 'activities.*' => 'integer|min:1|distinct',
+        ]);
+
+        $arguments = [
+            $document, $rule, $data['version'], $data['scope'], $data['brand'] ?? null, $data['purchaseUnit'] ?? null,
+            $data['giftProduct'] ?? null, $data['giftUnit'] ?? null, $data['priority'], (int) $data['active'],
+            $this->json(array_map('intval', $data['products'])), $this->json(array_map('intval', $data['types'])),
+            $this->json(array_map('intval', $data['activities'])),
+        ];
+        if ($data['scope'] === 'GROUP') {
+            $arguments[] = $data['category'];
+        }
+
+        return $this->call($request, 'SaveCommerceGiftRule', $arguments);
+    }
+
+    public function remove(Request $request, int $document, int $rule)
+    {
+        return $this->call($request, 'RemoveCommerceGiftRule', [$document, $rule]);
+    }
+
+    public function status(Request $request, int $document)
+    {
+        $data = $request->validate(['status' => 'required|in:APPROVED,CANCELLED']);
+
+        return $this->call($request, 'SetCommerceGiftDocumentStatus', [$document, $data['status']]);
+    }
+
+    public function lookups(Request $request)
+    {
+        $data = $request->validate([
+            'search' => 'nullable|string|max:150', 'category' => 'nullable|integer|min:1',
+            'selected' => 'sometimes|list|max:500', 'selected.*' => 'integer|min:1',
+        ]);
+
+        return $this->call($request, 'GetCommerceGiftLookups', [
+            $data['search'] ?? null, $data['category'] ?? null, $this->json($data['selected'] ?? []),
+        ], fn ($sets) => array_combine(['products', 'categories', 'brands', 'types', 'activities', 'units'], $sets));
+    }
+
+    public function preview(Request $request)
+    {
+        $data = $request->validate([
+            'party' => 'required|integer|min:1', 'brand' => 'nullable|integer|min:1', 'date' => 'required|date_format:Y-m-d',
+            'items' => 'required|list|max:500', 'items.*' => 'required|array:productId,unitId,quantity',
+            'items.*.productId' => 'required|integer|min:1', 'items.*.unitId' => 'required|integer|min:1',
+            'items.*.quantity' => 'required|integer|between:1,2147483647',
+        ]);
+
+        return $this->call($request, 'ResolveCommerceGifts', [
+            $data['party'], $data['brand'] ?? null, $data['date'], $this->json($data['items']),
+        ], fn ($sets) => array_combine(['awards', 'participation', 'delivery'], $sets));
+    }
+
+    private function call(Request $request, string $operation, array $arguments, ?callable $result = null)
+    {
+        $bindings = [$request->user()->getAuthIdentifier(), ...$arguments];
+        $command = 'EXEC dbo.sp_'.$operation.' '.implode(',', array_fill(0, count($bindings), '?'));
+
+        try {
+            // PDO's ordinary select only exposes the first result set.
+            if ($result !== null) {
+                return $result(DB::selectResultSets($command, $bindings));
+            }
+            if (in_array($operation, ['SaveCommerceGiftDocument', 'SaveCommerceGiftModelVersion'], true)) {
+                return DB::selectOne($command, $bindings);
+            }
+            DB::statement($command, $bindings);
+
+            return ['success' => true];
+        } catch (QueryException $error) {
+            return match ((int) ($error->errorInfo[1] ?? 0)) {
+                51270 => abort(403),
+                51271, 245, 8114, 8115 => response()->json(['message' => 'مقادیر، کالاها، واحدها یا شرایط انتخاب‌شده معتبر نیستند.'], 422),
+                51272 => response()->json(['message' => 'وضعیت فعلی بخشنامه اجازهٔ این عملیات را نمی‌دهد.'], 409),
+                2601, 2627 => response()->json(['message' => 'رکوردی با این مشخصات از قبل ثبت شده است.'], 422),
+                default => throw $error,
+            };
+        }
+    }
+
+    private function decode(array $rows, array $fields): array
+    {
+        foreach ($rows as $row) {
+            foreach ($fields as $field) {
+                $row->$field = json_decode($row->$field ?? '[]', true, flags: JSON_THROW_ON_ERROR);
+            }
+        }
+
+        return $rows;
+    }
+
+    private function json(array $value): string
+    {
+        return json_encode($value, JSON_THROW_ON_ERROR);
+    }
+}

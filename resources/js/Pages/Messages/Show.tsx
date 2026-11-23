@@ -1,6 +1,5 @@
 import { newestFirst } from '../../Utils/newestFirst';
 import PreferenceTable from '../../Components/PreferenceTable';
-import RelatedAttachments from '../../Components/RelatedAttachments';
 import { useState, useEffect } from 'react';
 import {
     Card,
@@ -879,7 +878,6 @@ export default function MessageShow() {
                 headStyle={gradientHeadStyle}
                 style={{ ...STYLES.card, marginBottom: 16 }}
             >
-                <RelatedAttachments kind="message" id={Number(msg.MessageID)} />
                 {attachmentList.length === 0 ? (
                     <Empty description="ضمیمه‌ای ثبت نشده است" />
                 ) : (

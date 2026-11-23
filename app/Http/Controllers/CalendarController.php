@@ -401,51 +401,70 @@ class CalendarController extends Controller
      */
     public function relatedAttachments(string $kind, int $id)
     {
-        if ($kind === 'event') {
-            $this->authorizeCalendar('CALENDAR_VIEW');
-            abort_unless($this->canViewEventDetails($id), 403);
-        } elseif (!$this->userCan('CALENDAR_VIEW')) {
+        if ($kind !== 'project') {
             return response()->json([]);
         }
 
-        $rows = DB::select('EXEC dbo.sp_GetRelatedAttachmentSources ?, ?, ?', [strtoupper($kind), $id, Auth::id()]);
+        $actor = (int) Auth::id();
+        $projects = DB::select('EXEC dbo.sp_GetProjects @SearchText=NULL, @IsActive=NULL, @ProjectStatusID=NULL, @UserID=?', [$actor]);
+        abort_unless(collect($projects)->contains(fn ($project) => (int) $project->ProjectID === $id), 403);
+
         $files = [];
-        foreach ($rows as $row) {
-            $sourceId = (int) $row->EntityID;
-            if ($row->SourceType === 'EVENT') {
-                if (!$this->canViewEventDetails($sourceId)) continue;
-                foreach (DB::select('EXEC dbo.sp_Calendar_GetSharedAttachmentMetadata ?', [$sourceId]) as $file) {
+        if ($this->userCan('CALENDAR_VIEW')) {
+            $events = DB::select('EXEC dbo.sp_Calendar_GetProjectEvents ?,?,?,?', [$id, '0001-01-01', '9999-12-31 23:59:59', $actor]);
+            foreach (collect($events)->unique('EventID') as $event) {
+                $eventId = (int) $event->EventID;
+                if (!$this->canViewEventDetails($eventId)) continue;
+                $title = 'رویداد · '.$event->Title;
+                $files[] = ['name' => $title, 'description' => $event->Description, 'source' => 'رویداد'];
+                if ($this->userCan('CALENDAR_COMMENT_VIEW')) {
+                    foreach (DB::select('EXEC dbo.sp_Calendar_GetEventComments ?', [$eventId]) as $comment) {
+                        $files[] = ['name' => $title, 'description' => $comment->CommentText, 'source' => 'توضیح رویداد'];
+                    }
+                }
+                foreach (DB::select('EXEC dbo.sp_Calendar_GetSharedAttachmentMetadata ?', [$eventId]) as $file) {
                     $files[] = [
-                        'name' => $file->FileName, 'description' => $file->Description,
-                        'source' => 'رویداد', 'occurrence' => $file->OriginalStart,
+                        'name' => $file->FileName, 'description' => $file->Description, 'source' => $title,
+                        'occurrence' => $file->OriginalStart,
                         'url' => route('calendar.event-attachments.download', $file->CalendarEventAttachmentID, false),
                     ];
                 }
-            } elseif ($row->SourceType === 'PROJECT') {
-                foreach (DB::select('EXEC dbo.sp_GetProjectAttachmentsList ?', [$sourceId]) as $file) {
-                    $files[] = [
-                        'name' => $file->FileName, 'description' => $file->Description ?? null, 'source' => 'پروژه',
-                        'url' => route('projects.attachments.show', [$sourceId, $file->ProjectAttachmentID], false),
-                    ];
-                }
-            } elseif ($row->SourceType === 'MESSAGE') {
-                foreach (DB::select('EXEC dbo.sp_GetMessageAttachmentsList ?', [$sourceId]) as $file) {
-                    $files[] = [
-                        'name' => $file->FileName, 'source' => 'وظیفه',
-                        'url' => route('messages.attachments.show', [$sourceId, $file->MessageAttachmentID], false),
-                    ];
-                }
-                $comments = DB::select('EXEC dbo.sp_GetMessageComments ?', [$sourceId]);
-                foreach ($comments as $comment) {
-                    foreach (DB::select('EXEC dbo.sp_GetMessageCommentAttachments ?', [$comment->MessageCommentID]) as $file) {
-                        $files[] = [
-                            'name' => $file->FileName, 'source' => 'توضیح وظیفه',
-                            'url' => route('messages.comment-attachments.show', [$sourceId, $comment->MessageCommentID, $file->MessageCommentAttachmentID], false),
-                        ];
-                    }
+            }
+        }
+
+        $members = DB::select('EXEC dbo.sp_GetProjectMembers @ProjectID=?', [$id]);
+        $isMember = collect($members)->contains(fn ($member) => (int) $member->UserID === $actor && (bool) $member->IsActive);
+        $tasks = $isMember ? DB::select('EXEC dbo.sp_GetProjectTasks ?,?', [$id, $actor]) : [];
+        foreach (collect($tasks)->unique('MessageID') as $task) {
+            $taskId = (int) $task->MessageID;
+            $title = 'وظیفه · '.$task->Subject;
+            $files[] = ['name' => $title, 'description' => $task->MessageText ?? null, 'source' => 'وظیفه'];
+            foreach (DB::select('EXEC dbo.sp_GetMessageAttachmentsList ?', [$taskId]) as $file) {
+                $files[] = ['name' => $file->FileName, 'description' => $file->Description ?? null, 'source' => $title,
+                    'url' => route('messages.attachments.show', [$taskId, $file->MessageAttachmentID], false)];
+            }
+            foreach (DB::select('EXEC dbo.sp_GetMessageComments ?', [$taskId]) as $comment) {
+                $files[] = ['name' => $title, 'description' => $comment->Comment, 'source' => 'توضیح وظیفه'];
+                foreach (DB::select('EXEC dbo.sp_GetMessageCommentAttachments ?', [$comment->MessageCommentID]) as $file) {
+                    $files[] = ['name' => $file->FileName, 'source' => $title,
+                        'url' => route('messages.comment-attachments.show', [$taskId, $comment->MessageCommentID, $file->MessageCommentAttachmentID], false)];
                 }
             }
         }
+
+        if ($this->userCan('CRM_VIEW')) {
+            $service = app(\App\Services\Crm\CrmPartyService::class);
+            foreach ($service->listInteractions(projectId: $id) as $interaction) {
+                $title = 'تعامل · '.$interaction->Subject;
+                $files[] = ['name' => $title, 'description' => $interaction->Description, 'source' => 'تعامل'];
+                foreach ($interaction->Attachments as $file) {
+                    $files[] = ['name' => $file->OriginalFileName ?? $file->FileName ?? 'ضمیمه', 'source' => $title,
+                        'description' => $file->Description ?? null, 'url' => $file->DownloadUrl];
+                }
+            }
+        }
+
+        $files = array_values(array_filter($files, fn ($item) => !empty($item['url']) || filled($item['description'] ?? null)));
 
         return response()->json($files)->header('Cache-Control', 'private, no-store');
     }

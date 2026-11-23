@@ -1,0 +1,213 @@
+<?php
+
+namespace App\Http\Controllers\Commerce;
+
+use Illuminate\Database\QueryException;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
+use Inertia\Inertia;
+
+class ProductController
+{
+    public function page(Request $request)
+    {
+        $this->actor($request);
+        return Inertia::render('Commerce/Products');
+    }
+
+    public function index(Request $request)
+    {
+        $this->actor($request);
+        $input = $request->validate([
+            'search' => 'nullable|string|max:200',
+            'party' => 'nullable|integer|min:1', 'brand' => 'nullable|integer|min:1',
+            'category' => 'nullable|integer|min:1', 'active' => 'nullable|boolean',
+            'page' => 'required|integer|min:1', 'size' => 'required|integer|between:10,100',
+            'sort' => 'required|in:name,code,supplier,brand,category,active', 'descending' => 'required|boolean',
+            'filters' => 'sometimes|array:code,name,party,brand,category,active',
+            'filters.code' => 'nullable|string|max:200', 'filters.name' => 'nullable|string|max:200',
+            'filters.party' => 'sometimes|list|max:100', 'filters.party.*' => 'integer|min:1|distinct',
+            'filters.brand' => 'sometimes|list|max:100', 'filters.brand.*' => 'integer|min:1|distinct',
+            'filters.category' => 'sometimes|list|max:100', 'filters.category.*' => 'integer|min:1|distinct',
+            'filters.active' => 'sometimes|list|max:2', 'filters.active.*' => 'integer|in:0,1|distinct',
+        ]);
+        $sets = DB::selectResultSets('EXEC dbo.sp_GetCommerceProducts ?,?,?,?,?,?,?,?,?,?', [
+            $input['search'] ?? null, $input['party'] ?? null, $input['brand'] ?? null,
+            $input['category'] ?? null, $input['active'] ?? null, $input['page'], $input['size'],
+            $input['sort'], (int) $input['descending'],
+            isset($input['filters']) ? json_encode($input['filters'], JSON_THROW_ON_ERROR) : null,
+        ]);
+        return ['total' => (int) $sets[0][0]->Total, 'items' => $sets[1]];
+    }
+
+    public function lookups(Request $request)
+    {
+        $this->actor($request);
+        $input = $request->validate([
+            'search' => 'nullable|string|max:150', 'party' => 'nullable|integer|min:1',
+            'partyBrand' => 'nullable|integer|min:1',
+        ]);
+        [$parties, $brands, $categories, $filterBrands] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProductLookups ?,?,?', [
+            $input['search'] ?? null, $input['party'] ?? null, $input['partyBrand'] ?? null,
+        ]);
+        if ($categories !== []) {
+            $paths = collect(DB::select('EXEC dbo.sp_Crm_GetProductCategories @SearchText = ?, @IsActive = ?', [null, 1]))
+                ->pluck('Path', 'ProductCategoryID');
+            foreach ($categories as $category) {
+                $category->label = $paths->get($category->value) ?? $category->label;
+            }
+        }
+        return compact('parties', 'brands', 'categories', 'filterBrands');
+    }
+
+    public function templates(Request $request)
+    {
+        $this->actor($request);
+        $templates = [];
+        foreach (DB::select('EXEC dbo.sp_GetPackagingTemplates') as $row) {
+            if ((int) $row->IsActive === 1) {
+                $templates[] = [
+                    'id' => $row->TemplateID, 'name' => $row->Name,
+                    'levels' => array_reverse(json_decode($row->Levels, true, flags: JSON_THROW_ON_ERROR)),
+                ];
+            }
+        }
+        return ['templates' => $templates];
+    }
+
+    public function show(Request $request, int $product)
+    {
+        $this->actor($request);
+        [$products, $levels] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
+        abort_if($products === [], 404);
+        $files = array_map(static function ($file) {
+            unset($file->StorageKey);
+            return $file;
+        }, DB::select('EXEC dbo.sp_GetCommerceProductFiles ?', [$product]));
+        return ['product' => $products[0], 'levels' => $levels, 'files' => $files];
+    }
+
+    public function save(Request $request, ?int $product = null)
+    {
+        $actor = $this->actor($request);
+        $input = $request->validate([
+            'SupplierPartyID' => 'required|integer|min:1', 'ProductCode' => 'required|string|max:80',
+            'Name' => 'required|string|max:200', 'ShortName' => 'nullable|string|max:100',
+            'Barcode' => 'nullable|string|max:100', 'Description' => 'nullable|string|max:2000',
+            'PartyBrandID' => 'nullable|integer|min:1', 'ProductCategoryID' => 'nullable|integer|min:1',
+            'IsActive' => 'required|boolean',
+        ]);
+        return $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProduct ?,?,?,?,?,?,?,?,?,?,?', [
+            $product, $input['SupplierPartyID'], $input['ProductCode'], $input['Name'], $input['ShortName'] ?? null,
+            $input['Barcode'] ?? null, $input['Description'] ?? null, $input['PartyBrandID'] ?? null,
+            $input['ProductCategoryID'] ?? null, (int) $input['IsActive'], $actor,
+        ]));
+    }
+
+    public function packaging(Request $request, int $product)
+    {
+        $actor = $this->actor($request);
+        $input = $request->validate([
+            'template' => 'nullable|integer|min:1', 'replace' => 'required|boolean',
+            'orderable' => 'present|array|max:8', 'orderable.*' => 'required|integer|between:0,7|distinct',
+        ]);
+        $this->write(fn () => DB::statement('EXEC dbo.sp_SetCommerceProductPackaging ?,?,?,?,?', [
+            $product, $input['template'] ?? null, (int) $input['replace'],
+            json_encode(array_map('intval', $input['orderable']), JSON_THROW_ON_ERROR), $actor,
+        ]));
+        return $this->show($request, $product);
+    }
+
+    public function upload(Request $request, int $product)
+    {
+        $actor = $this->actor($request);
+        $file = $request->validate([
+            'file' => ['bail', 'required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'extensions:jpg,jpeg,png,webp',
+                function ($attribute, $file, $fail) {
+                    if ($file->getSize() >= 500 * 1024) {
+                        $fail('حجم تصویر باید کمتر از ۵۰۰ کیلوبایت باشد.');
+                    }
+                }],
+        ], [
+            'file.image' => 'فقط تصویر JPG، JPEG، PNG یا WebP مجاز است.',
+            'file.mimes' => 'فرمت‌های مجاز تصویر JPG، JPEG، PNG و WebP هستند.',
+            'file.extensions' => 'پسوندهای مجاز jpg، jpeg، png و webp هستند.',
+        ])['file'];
+        $path = $file->store('commerce/products', 'local');
+        if (!is_string($path)) {
+            throw ValidationException::withMessages(['file' => 'تصویر در فضای ذخیره‌سازی سرور ذخیره نشد. دسترسی پوشهٔ تصاویر را بررسی کنید.']);
+        }
+        try {
+            $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile ?,?,?,?,?,?,?,?,?', [
+                $product, 'add', $actor, null, 1,
+                mb_substr($file->getClientOriginalName(), 0, 255), $path, $file->getMimeType(), $file->getSize(),
+            ]));
+        } catch (\Throwable $error) {
+            Storage::disk('local')->delete($path);
+            throw $error;
+        }
+        return $this->show($request, $product);
+    }
+
+    public function download(Request $request, int $product, int $file)
+    {
+        $this->actor($request);
+        $row = DB::selectOne('EXEC dbo.sp_GetCommerceProductFiles ?,?', [$product, $file]);
+        abort_unless($row && Storage::disk('local')->exists($row->StorageKey), 404);
+        $headers = ['Content-Type' => $row->MimeType, 'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'private, no-store'];
+        return (int) $row->IsImage === 1
+            ? Storage::disk('local')->response($row->StorageKey, null, $headers)
+            : Storage::disk('local')->download($row->StorageKey, $row->OriginalName, $headers);
+    }
+
+    public function removeFile(Request $request, int $product, int $file)
+    {
+        $actor = $this->actor($request);
+        $row = $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile ?,?,?,?', [$product, 'delete', $actor, $file]));
+        Storage::disk('local')->delete($row->StorageKey);
+        return $this->show($request, $product);
+    }
+
+    public function imageOrder(Request $request, int $product)
+    {
+        $actor = $this->actor($request);
+        $input = $request->validate([
+            'images' => 'required|list|min:1|max:10', 'images.*' => 'required|integer|min:1|distinct',
+            'primary' => 'required|integer|min:1',
+        ]);
+        $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile @ProductID=?, @Action=?, @Actor=?, @Images=?, @Primary=?', [
+            $product, 'images', $actor, json_encode(array_map('intval', $input['images']), JSON_THROW_ON_ERROR), $input['primary'],
+        ]));
+        return $this->show($request, $product);
+    }
+
+    private function actor(Request $request): int
+    {
+        $actor = (int) $request->user()->getAuthIdentifier();
+        $menus = DB::select('EXEC dbo.sp_GetUserMenus @UserID=?', [$actor]);
+        abort_unless(collect($menus)->contains(fn ($menu) => trim((string) ($menu->Url ?? ''), '/') === 'commerce/products'), 403);
+        return $actor;
+    }
+
+    private function write(callable $operation): mixed
+    {
+        try {
+            return $operation();
+        } catch (QueryException $error) {
+            $number = (int) ($error->errorInfo[1] ?? 0);
+            abort_if($number === 51174, 404);
+            $message = match ($number) {
+                2601, 2627 => 'این کد برای همین طرف‌حساب قبلاً ثبت شده است.',
+                51170 => 'کد و نام کالا الزامی است.',
+                51171 => 'طرف‌حساب معتبر نیست یا قابل تغییر نیست.',
+                51172 => 'برند یا گروه برای این طرف‌حساب معتبر نیست.',
+                51173 => 'الگو یا سطح‌های بسته‌بندی معتبر نیستند.',
+                51175 => 'حداکثر ۱۰ تصویر مجاز است. ترتیب و تصویر اصلی را بررسی کنید.',
+                default => throw $error,
+            };
+            throw ValidationException::withMessages(['product' => $message]);
+        }
+    }
+}

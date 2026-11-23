@@ -8,11 +8,6 @@ use Illuminate\Support\Facades\DB;
 use Tests\Concerns\CreatesCrmTitle;
 use Tests\TestCase;
 
-/**
- * شمارهٔ موبایل یکتا (پچ 090): هیچ دو اطلاعاتِ تماسِ «موبایل»ِ فعال — برایِ هر طرف‌حساب یا مخاطبی —
- * نمی‌توانند یک شماره داشته باشند. مقایسه پس از یکسان‌سازی است تا ردیف‌هایِ قدیمی (ارقامِ فارسی، فاصله/خط‌تیره،
- * +98/0098) هم دیده شوند؛ ورودیِ جدید از پچ 092 فقط رقم می‌پذیرد.
- */
 class CrmContactMobileUniqueTest extends TestCase
 {
     use CreatesCrmTitle, DatabaseTransactions;
@@ -29,11 +24,6 @@ class CrmContactMobileUniqueTest extends TestCase
     private function mobileTypeId(): int
     {
         return (int) DB::table('CrmContactTypes')->whereRaw('LTRIM(RTRIM(DisplayName)) = ?', ['موبایل'])->value('ContactTypeID');
-    }
-
-    private function phoneTypeId(): int
-    {
-        return (int) DB::table('CrmContactTypes')->whereRaw('LTRIM(RTRIM(DisplayName)) = ?', ['تلفن'])->value('ContactTypeID');
     }
 
     /** شماره‌ای که در دادهٔ فعلی (هیچ شکلی از آن) ثبت نشده است — به‌صورتِ 0912xxxxxxx */
@@ -70,7 +60,7 @@ class CrmContactMobileUniqueTest extends TestCase
         return $this->as(self::USER_FULL)->postJson('/crm/contacts', $payload);
     }
 
-    public function test_mobile_number_cannot_be_registered_twice_across_parties(): void
+    public function test_duplicate_mobile_across_parties_requires_confirmation(): void
     {
         $mobile = $this->freshMobile();
         $partyA = $this->party();
@@ -79,10 +69,9 @@ class CrmContactMobileUniqueTest extends TestCase
         $this->saveContact(['partyId' => $partyA, 'contactTypeId' => $this->mobileTypeId(), 'contactValue' => $mobile])
             ->assertOk()->assertJson(['success' => true]);
 
-        $res = $this->saveContact(['partyId' => $partyB, 'contactTypeId' => $this->mobileTypeId(), 'contactValue' => $mobile]);
-        $res->assertJson(['success' => false]);
-        $this->assertStringContainsString('شمارهٔ موبایلِ تکراری مجاز نیست', (string) $res->json('message'));
-        $this->assertStringContainsString('شرکتِ موبایل', (string) $res->json('message'));
+        $payload = ['partyId' => $partyB, 'contactTypeId' => $this->mobileTypeId(), 'contactValue' => $mobile];
+        $this->saveContact($payload)->assertUnprocessable()->assertJson(['success' => false, 'errors' => ['DUPLICATE_LANDLINE']]);
+        $this->saveContact($payload + ['allowDuplicateLandline' => true])->assertOk()->assertJson(['success' => true]);
     }
 
     public function test_same_mobile_on_the_same_party_is_also_rejected(): void
@@ -110,8 +99,7 @@ class CrmContactMobileUniqueTest extends TestCase
         ]);
 
         $res = $this->saveContact(['partyId' => $this->party(), 'contactTypeId' => $mobileType, 'contactValue' => $mobile]);
-        $res->assertJson(['success' => false]);
-        $this->assertStringContainsString('شمارهٔ موبایلِ تکراری مجاز نیست', (string) $res->json('message'));
+        $res->assertUnprocessable()->assertJson(['success' => false, 'errors' => ['DUPLICATE_LANDLINE']]);
     }
 
     public function test_uniqueness_spans_parties_and_persons(): void
@@ -135,12 +123,15 @@ class CrmContactMobileUniqueTest extends TestCase
         ])->assertOk()->assertJson(['success' => true]);
     }
 
-    public function test_rule_applies_only_to_mobile_type(): void
+    public function test_number_and_extension_match_across_contact_types(): void
     {
-        $number = $this->freshMobile();
-        $this->saveContact(['partyId' => $this->party(), 'contactTypeId' => $this->phoneTypeId(), 'contactValue' => $number])->assertOk();
-        $this->saveContact(['partyId' => $this->party(), 'contactTypeId' => $this->phoneTypeId(), 'contactValue' => $number])
-            ->assertOk()->assertJson(['success' => true]);
+        $phone = (int) DB::table('CrmContactTypes')->where('DisplayName', 'تلفن')->value('ContactTypeID');
+        $fax = (int) DB::table('CrmContactTypes')->where('DisplayName', 'فکس')->value('ContactTypeID');
+        $number = '0215' . substr($this->freshMobile(), -7);
+        $payload = ['partyId' => $this->party(), 'contactTypeId' => $fax, 'contactValue' => $number, 'extension' => '72'];
+        $this->saveContact(array_replace($payload, ['contactTypeId' => $phone]))->assertOk();
+        $this->saveContact($payload)->assertUnprocessable()->assertJson(['success' => false, 'errors' => ['DUPLICATE_LANDLINE']]);
+        $this->saveContact(array_replace($payload, ['extension' => '73']))->assertOk()->assertJson(['success' => true]);
     }
 
     public function test_inactive_mobile_does_not_block_and_cannot_be_reactivated_while_duplicate_is_active(): void

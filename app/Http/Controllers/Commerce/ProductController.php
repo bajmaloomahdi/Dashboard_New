@@ -96,14 +96,23 @@ class ProductController
             'SupplierPartyID' => 'required|integer|min:1', 'ProductCode' => 'required|string|max:80',
             'Name' => 'required|string|max:200', 'ShortName' => 'nullable|string|max:100',
             'Barcode' => 'nullable|string|max:100', 'Description' => 'nullable|string|max:2000',
+            'MinimumPurchaseQuantity' => 'sometimes|nullable|integer|between:1,2147483647',
             'PartyBrandID' => 'nullable|integer|min:1', 'ProductCategoryID' => 'nullable|integer|min:1',
             'IsActive' => 'required|boolean',
         ]);
-        return $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProduct ?,?,?,?,?,?,?,?,?,?,?', [
+        $command = 'EXEC dbo.sp_SaveCommerceProduct ?,?,?,?,?,?,?,?,?,?,?';
+        $bindings = [
             $product, $input['SupplierPartyID'], $input['ProductCode'], $input['Name'], $input['ShortName'] ?? null,
             $input['Barcode'] ?? null, $input['Description'] ?? null, $input['PartyBrandID'] ?? null,
             $input['ProductCategoryID'] ?? null, (int) $input['IsActive'], $actor,
-        ]));
+        ];
+        if (array_key_exists('MinimumPurchaseQuantity', $input)) {
+            $command .= ',?,?';
+            $bindings[] = $input['MinimumPurchaseQuantity'];
+            $bindings[] = 1;
+        }
+
+        return $this->write(fn () => DB::selectOne($command, $bindings));
     }
 
     public function packaging(Request $request, int $product)

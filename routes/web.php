@@ -2,8 +2,11 @@
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CalendarController;
+use App\Http\Controllers\Commerce\DiscountController;
 use App\Http\Controllers\Commerce\GiftController;
+use App\Http\Controllers\Commerce\OrderSimulatorController;
 use App\Http\Controllers\Commerce\PricingController;
+use App\Http\Controllers\Commerce\ShopController;
 use App\Http\Controllers\Commerce\ProductController;
 use App\Http\Controllers\MasterParameterController;
 use App\Http\Controllers\MenuController;
@@ -70,8 +73,40 @@ Route::middleware('guest')->group(function () {
 
 // --- مسیرهای احراز هویت‌شده ---
 Route::middleware('auth')->group(function () {
+    Route::prefix('shop')->controller(ShopController::class)->group(function () {
+        Route::get('/', 'page')->name('shop');
+        Route::get('/catalog', 'catalog')->name('shop.catalog');
+        Route::get('/catalog/creation-dates', 'creationDates')->name('shop.creation-dates');
+        Route::get('/brands/{brand}/logo', 'brandLogo')->whereNumber('brand')->name('shop.brand-logo');
+        Route::get('/products/{product}', 'product')->whereNumber('product')->name('shop.product');
+        Route::get('/products/{product}/images/{file}', 'image')->whereNumber(['product', 'file'])->name('shop.image');
+    });
+    Route::prefix('commerce/order-simulator')->controller(OrderSimulatorController::class)->group(function () {
+        Route::get('/', 'page')->name('commerce.order-simulator');
+        Route::get('/lookups', 'lookups');
+        Route::post('/calculate', 'calculate');
+        Route::get('/products/{product}/defaults', 'productDefaults')->whereNumber('product');
+        Route::get('/conditions/{kind}/{document}/{rule}', 'conditions')
+            ->whereIn('kind', ['price', 'gift', 'discount'])->whereNumber(['document', 'rule']);
+    });
     Route::prefix('commerce/gifts')->controller(GiftController::class)->group(function () {
         Route::get('/', 'page')->name('commerce.gifts');
+        Route::get('/models', 'models');
+        Route::post('/models', 'version');
+        Route::post('/models/{model}/status', 'modelStatus')->whereNumber('model');
+        Route::get('/documents', 'documents');
+        Route::post('/documents', 'save');
+        Route::get('/lookups', 'lookups');
+        Route::post('/preview', 'preview');
+        Route::get('/documents/{document}', 'show')->whereNumber('document');
+        Route::put('/documents/{document}', 'save')->whereNumber('document');
+        Route::post('/documents/{document}/status', 'status')->whereNumber('document');
+        Route::post('/documents/{document}/rules', 'rule')->whereNumber('document');
+        Route::put('/documents/{document}/rules/{rule}', 'rule')->whereNumber(['document', 'rule']);
+        Route::delete('/documents/{document}/rules/{rule}', 'remove')->whereNumber(['document', 'rule']);
+    });
+    Route::prefix('commerce/discounts')->controller(DiscountController::class)->group(function () {
+        Route::get('/', 'page')->name('commerce.discounts');
         Route::get('/models', 'models');
         Route::post('/models', 'version');
         Route::post('/models/{model}/status', 'modelStatus')->whereNumber('model');

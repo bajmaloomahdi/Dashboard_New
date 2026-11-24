@@ -1,6 +1,6 @@
 import { AppstoreOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Alert, Button, Card, Checkbox, Form, Image, Input, Modal, Select, Space, Switch, Table, Tabs, Tag, message } from 'antd';
+import { Alert, Button, Card, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Table, Tabs, Tag, message } from 'antd';
 import type { TableProps } from 'antd';
 import axios from 'axios';
 import { useEffect, useState } from 'react';
@@ -22,7 +22,7 @@ type Row = {
 };
 type Fields = {
     SupplierPartyID: number; ProductCode: string; Name: string; ShortName?: string;
-    Barcode?: string; Description?: string; PartyBrandID?: number; ProductCategoryID?: number; IsActive: boolean;
+    Barcode?: string; MinimumPurchaseQuantity?: number | null; Description?: string; PartyBrandID?: number; ProductCategoryID?: number; IsActive: boolean;
 };
 type Level = { Position: number; Name: string; Factor: number; CanOrder?: boolean | number };
 type Template = { id: number; name: string; levels: Omit<Level, 'Position'>[] };
@@ -227,7 +227,10 @@ function ProductForm({ initial, onClose, onSave }: { initial: Detail | null; onC
                 <Form.Item name="ProductCode" label="کد کالا" rules={[{ required: true, whitespace: true, message: 'کد کالا را وارد کنید.' }]}><Input maxLength={80} /></Form.Item>
                 <Form.Item name="Name" label="نام کالا" rules={[{ required: true, whitespace: true, message: 'نام کالا را وارد کنید.' }]}><Input maxLength={200} /></Form.Item>
                 <Form.Item name="ShortName" label="نام کوتاه"><Input maxLength={100} /></Form.Item>
-                <Form.Item name="Barcode" label="بارکد"><Input maxLength={100} /></Form.Item>
+                <Form.Item name="Barcode" label="کد تأمین‌کننده"><Input maxLength={100} /></Form.Item>
+                <Form.Item name="MinimumPurchaseQuantity" label="کف تعداد خرید (عدد)">
+                    <InputNumber min={1} max={2147483647} precision={0} placeholder="اختیاری" />
+                </Form.Item>
                 <Form.Item name="PartyBrandID" label="برند"><Select disabled={!party} options={lookups.data.brands} showSearch optionFilterProp="label" allowClear
                     onChange={() => form.setFieldValue('ProductCategoryID', undefined)} /></Form.Item>
                 <Form.Item name="ProductCategoryID" label="گروه"><Select options={lookups.data.categories} showSearch optionFilterProp="label" allowClear /></Form.Item>

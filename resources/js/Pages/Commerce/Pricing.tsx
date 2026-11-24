@@ -148,6 +148,7 @@ export default function Pricing({ permissions }: { permissions: string[] }) {
         { key: 'created', width: 150, title: 'تاریخ ثبت', render: (_, row) => <bdi>{time(row.CreatedAt)}</bdi> },
         { key: 'effective', width: 120, title: 'تاریخ اجرا', render: (_, row) => <bdi>{date(row.EffectiveFrom)}</bdi>,
             sorter: true, sortOrder: query.sort === 'effective' ? query.descending ? 'descend' : 'ascend' : null },
+        { key: 'documentId', title: 'شماره بخشنامه', dataIndex: 'DocumentID', width: 110 },
         { key: 'description', width: 200, title: <FilterHeader label="شرح"><TextFilterInput value={query.search} onChange={(search) =>
             setQuery((old) => ({ ...old, search: search.slice(0, 200), page: 1 }))} /></FilterHeader>, dataIndex: 'Description' },
         { key: 'products', width: 100, title: 'تعداد کالاها', dataIndex: 'ProductCount' },

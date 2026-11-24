@@ -1,6 +1,7 @@
+import { DocumentFilterHeader, emptyDocumentFilters, type DocumentFilterOptions } from './DocumentFilterHeader';
 import { GiftOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Alert, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Steps, Switch, Table, Tabs, Tag, TreeSelect, message } from 'antd';
+import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Steps, Switch, Table, Tabs, Tag, TreeSelect, message } from 'antd';
 import type { TableProps } from 'antd';
 import axios from 'axios';
 import { useEffect, useState } from 'react';
@@ -14,6 +15,7 @@ import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali
 import { toBool } from '../../Utils/bool';
 
 const api = axios.create({ baseURL: '/commerce/gifts', headers: { Accept: 'application/json' } });
+const paymentOptions = [{ value: 'CASH', label: 'نقدی' }, { value: 'NON_CASH', label: 'غیرنقدی' }];
 const statuses = { DRAFT: 'پیش‌نویس', APPROVED: 'تأییدشده', CANCELLED: 'ابطال‌شده' };
 const methods = { TIERED: 'پلکانی', MULTIPLE: 'ضریبی' };
 type Status = keyof typeof statuses;
@@ -21,9 +23,10 @@ type Method = keyof typeof methods;
 type Option = { value: number; label: string };
 type Model = { ModelID: number; Title: string; IsActive: boolean; ModelVersionID: number; VersionNumber: number; Method: Method;
     Tiers: { MinQuantity: number; GiftQuantity: number }[] };
-type GiftDocument = { DocumentID: number; Description: string; StartsOn: string; EndsOn: string | null; Notes?: string; Status: Status };
+type GiftDocument = { DocumentID: number; Description: string; StartsOn: string; EndsOn: string | null; Notes?: string; Status: Status; Priorities?: string | null };
 type Rule = { RuleID: number; ModelVersionID: number; ModelTitle: string; VersionNumber: number; Scope: 'SINGLE' | 'BASKET' | 'GROUP'; ProductCategoryID?: number; CategoryName?: string;
-    BrandID?: number; PurchaseUnitID: number; GiftProductID: number | null; GiftProductName: string; GiftUnitID: number;
+    RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
+    PaymentMethod?: string; BrandID?: number; PurchaseUnitID: number; GiftProductID: number | null; GiftProductName: string; GiftUnitID: number;
     PurchaseUnit: string; GiftUnit: string; Priority: number; IsActive: boolean;
     Products: { ProductID: number; Name: string }[]; Types: { PartyTypeID: number }[]; Activities: { ActivityID: number }[] };
 type Detail = { document: GiftDocument; rules: Rule[] };
@@ -37,7 +40,7 @@ type Lookups = {
 };
 type HeaderInput = { description: string; startsOn: string; endsOn?: string; notes?: string };
 type ModelInput = { model?: number; title: string; method: Method; tiers: { min: number; gift: number }[] };
-type RuleInput = { version?: number; scope: Rule['Scope']; category?: number; giftSource?: 'SAME' | 'FIXED'; brand?: number; products: Option[]; giftProduct?: Option;
+type RuleInput = { version?: number; scope: 'SINGLE' | 'BASKET'; brands?: number[]; categories?: number[]; payment?: string; giftSource?: 'SAME' | 'FIXED'; products: Option[]; giftProduct?: Option;
     purchaseUnit?: number; giftUnit?: number; priority: number; active: boolean; types: number[]; activities: number[] };
 const emptyLookups: Lookups = { products: [], categories: [], brands: [], types: [], activities: [], units: [] };
 const required = [{ required: true, message: 'این فیلد الزامی است.' }];
@@ -80,14 +83,17 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
     const [detail, setDetail] = useState<Detail>();
     const [editor, setEditor] = useState<'header' | 'model' | 'rule'>();
     const [ruleId, setRuleId] = useState<number>();
-    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], sort: 'id', direction: 'descend' });
+    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], ...emptyDocumentFilters, sort: 'id', direction: 'descend' });
+    const [filterOptions, setFilterOptions] = useState<DocumentFilterOptions>(emptyDocumentFilters);
+    const [rulePriorities, setRulePriorities] = useState<string[]>([]);
     const [total, setTotal] = useState(0);
     const [refresh, setRefresh] = useState(0);
     const [loading, setLoading] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [search, setSearch] = useState('');
-    const [category, setCategory] = useState<number>();
+    const [giftSearch, setGiftSearch] = useState('');
+    const [giftProducts, setGiftProducts] = useState<Lookups['products']>([]);
     const [lookups, setLookups] = useState(emptyLookups);
     const [header] = Form.useForm<HeaderInput>();
     const [model] = Form.useForm<ModelInput>();
@@ -97,6 +103,10 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
     const method = Form.useWatch('method', model);
     const members = Form.useWatch('products', rule);
     const giftChoice = Form.useWatch('giftProduct', rule);
+    const brandIds = (Form.useWatch('brands', rule) ?? []).join(',');
+    const categoryIds = (Form.useWatch('categories', rule) ?? []).join(',');
+    const groupBasket = scope === 'BASKET' && Boolean(categoryIds) && !members?.length;
+    const memberIds = (members ?? []).map((item: Option) => item.value).join(',');
     const purchasedId = scope === 'SINGLE' ? members?.[0]?.value : undefined;
     const giftId = giftChoice?.value;
     const [modal, modalHolder] = Modal.useModal();
@@ -108,6 +118,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
         const timeout = setTimeout(() => {
             api.get('/documents', { params: query, signal: abort.signal }).then(({ data }) => {
                 setDocuments(data.items); setTotal(data.total);
+                setFilterOptions({ priorities: data.priorities.map(String), endDates: data.endDates.map((date: string | null) => date ?? 'NONE'), startDates: data.startDates });
             }).catch((failure) => { if (!abort.signal.aborted) setError(errorText(failure)); })
                 .finally(() => { if (!abort.signal.aborted) setLoading(false); });
         }, 180);
@@ -125,12 +136,36 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
         if (editor !== 'rule') return;
         const abort = new AbortController();
         const timeout = setTimeout(() => {
-            api.get('/lookups', { params: { search, category, selected: [...new Set([purchasedId, giftId].filter(Boolean))] },
-                signal: abort.signal }).then(({ data }) => setLookups(data))
+            const params = new URLSearchParams({ search, includeSelected: '1' });
+            brandIds.split(',').filter(Boolean).forEach((id) => params.append('brands[]', id));
+            categoryIds.split(',').filter(Boolean).forEach((id) => params.append('categories[]', id));
+            [...new Set([...memberIds.split(',').filter(Boolean), ...(giftId ? [String(giftId)] : [])])]
+                .forEach((id) => params.append('selected[]', id));
+            api.get<Lookups>('/lookups', { params, signal: abort.signal }).then(({ data }) => {
+                if (abort.signal.aborted) return;
+                setLookups(data);
+                const validProducts = new Set(data.products.map((item) => Number(item.ProductID)));
+                const current = rule.getFieldValue('products') ?? [];
+                const valid = current.filter((item: Option) => validProducts.has(Number(item.value)));
+                if (valid.length !== current.length) rule.setFieldsValue({ products: valid, purchaseUnit: undefined });
+                const chosen = (rule.getFieldValue('categories') ?? []) as number[];
+                const validCategories = chosen.filter((id) => data.categories.some((item) => Number(item.ProductCategoryID) === Number(id)));
+                if (validCategories.length !== chosen.length) rule.setFieldValue('categories', validCategories);
+            }).catch((failure) => { if (!abort.signal.aborted) toast.error(errorText(failure)); });
+        }, 180);
+        return () => { clearTimeout(timeout); abort.abort(); };
+    }, [editor, search, brandIds, categoryIds, memberIds, giftId, rule, toast]);
+
+    useEffect(() => {
+        if (editor !== 'rule') return;
+        const abort = new AbortController();
+        const timeout = setTimeout(() => {
+            api.get<Lookups>('/lookups', { params: { search: giftSearch }, signal: abort.signal })
+                .then(({ data }) => { if (!abort.signal.aborted) setGiftProducts(data.products); })
                 .catch((failure) => { if (!abort.signal.aborted) toast.error(errorText(failure)); });
         }, 180);
         return () => { clearTimeout(timeout); abort.abort(); };
-    }, [editor, search, category, purchasedId, giftId, toast]);
+    }, [editor, giftSearch, toast]);
 
     async function run(operation: () => Promise<void>) {
         setBusy(true); setError('');
@@ -139,6 +174,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
 
     async function loadDocument(id: number) {
         const { data } = await api.get<Detail>('/documents/' + id);
+        setRulePriorities([]);
         setDetail(data);
     }
 
@@ -156,14 +192,44 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
         setEditor('model');
     }
 
+    async function showRuleDetails(row: Rule) {
+        const { data } = await api.get('/lookups');
+        const modelVersion = models.find((item) => Number(item.ModelVersionID) === Number(row.ModelVersionID));
+        const identifier = (value: number | string) => new Intl.NumberFormat('fa-IR', { useGrouping: false, maximumFractionDigits: 4 }).format(Number(value));
+        const fields = [
+            ['شماره قانون', identifier(row.RuleID)],
+            ['مدل و نسخه', row.ModelTitle + ' · ' + identifier(row.VersionNumber)],
+            ['وضعیت', toBool(row.IsActive) ? 'فعال' : 'غیرفعال'],
+            ['اولویت', identifier(row.Priority)],
+            ['برند', row.RuleBrands?.length ? row.RuleBrands.map((item) => item.Name).join('، ') : row.BrandID == null ? 'همه برندها' : data.brands.find((item: { BrandID: number }) => Number(item.BrandID) === Number(row.BrandID))?.Name ?? identifier(row.BrandID)],
+            ['نحوه پرداخت', row.PaymentMethod === 'CASH' ? 'نقدی' : row.PaymentMethod === 'NON_CASH' ? 'غیرنقدی' : 'همه روش‌ها'],
+            ['کالاهای مشمول', row.Products.map((item) => item.Name).join('، ') || 'طبق گروه انتخاب‌شده'],
+            ['نوع طرف‌حساب', row.Types.map(({ PartyTypeID }) => data.types.find((item: { PartyTypeID: number }) => Number(item.PartyTypeID) === Number(PartyTypeID))?.DisplayName ?? identifier(PartyTypeID)).join('، ') || 'بدون محدودیت'],
+            ['فعالیت طرف‌حساب', row.Activities.map(({ ActivityID }) => data.activities.find((item: { ActivityID: number }) => Number(item.ActivityID) === Number(ActivityID))?.DisplayName ?? identifier(ActivityID)).join('، ') || 'بدون محدودیت'],
+
+            ['نوع قانون', row.Scope === 'SINGLE' ? 'تک‌کالایی' : 'سبد کالا'],
+            ['گروه مشمول', row.RuleCategories?.length ? row.RuleCategories.map((item) => item.DisplayName).join('، ') : row.CategoryName ?? (row.ProductCategoryID ? identifier(row.ProductCategoryID) : '—')],
+            ['واحد خرید', row.PurchaseUnit],
+            ['کالای جایزه', row.GiftProductName],
+            ['بسته‌بندی جایزه', row.GiftUnit],
+            ['روش مدل', modelVersion ? methods[modelVersion.Method] : '—'],
+            ['پله‌ها و نسبت‌ها', modelVersion?.Tiers.map((tier) => identifier(tier.MinQuantity) + ' خرید ← ' + identifier(tier.GiftQuantity) + ' جایزه').join('، ') ?? '—'],
+        ];
+        modal.info({
+            centered: true, width: 690, title: 'جزئیات شرایط قانون', okText: 'بستن',
+            content: <Descriptions size="small" column={1} bordered
+                items={fields.map(([label, value]) => ({ key: label, label, children: value }))} />,
+        });
+    }
+
     function openRule(selected?: Rule) {
         rule.resetFields();
         setRuleId(selected?.RuleID);
-        setSearch(''); setCategory(undefined); setLookups(emptyLookups);
+        setSearch(''); setGiftSearch(''); setLookups(emptyLookups);
         rule.setFieldsValue(selected ? {
-            version: selected.ModelVersionID, scope: selected.Scope, brand: selected.BrandID ?? undefined,
+            version: selected.ModelVersionID, scope: selected.Scope === 'SINGLE' ? 'SINGLE' : 'BASKET', brands: selected.RuleBrands?.length ? selected.RuleBrands.map((item) => Number(item.BrandID)) : selected.BrandID ? [Number(selected.BrandID)] : [],
             products: selected.Products.map((item) => ({ value: item.ProductID, label: item.Name })),
-            category: selected.ProductCategoryID ?? undefined,
+            categories: selected.RuleCategories?.length ? selected.RuleCategories.map((item) => Number(item.ProductCategoryID)) : selected.ProductCategoryID ? [Number(selected.ProductCategoryID)] : [], payment: selected.PaymentMethod ?? undefined,
             giftSource: selected.GiftProductID === null ? 'SAME' : 'FIXED',
             giftProduct: selected.GiftProductID === null ? undefined : { value: selected.GiftProductID, label: selected.GiftProductName },
             purchaseUnit: selected.PurchaseUnitID, giftUnit: selected.GiftUnitID, priority: selected.Priority,
@@ -184,6 +250,10 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
         setQuery((old) => ({ ...old, page: page.current ?? 1, size: page.pageSize ?? 20,
             sort: field?.order ? String(field.columnKey) : 'id', direction: field?.order ?? 'descend' }));
     };
+
+    const documentFilter = (kind: keyof DocumentFilterOptions, label: string) =>
+        <DocumentFilterHeader kind={kind} label={label} value={query[kind]} values={filterOptions[kind]}
+            onChange={(values) => setQuery((old) => ({ ...old, page: 1, [kind]: values }))} />;
 
     return <MainLayout>
         <Head title="جوایز فروش" />
@@ -215,13 +285,17 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                             }),
                         })}>{status === 'APPROVED' ? 'تأیید بخشنامه' : 'ابطال بخشنامه'}</Button>)}
                 </Space></div>
-                <Table rowKey="RuleID" size="small" scroll={{ x: 760 }} dataSource={detail.rules} columns={[
+                <Table rowKey="RuleID" size="small" scroll={{ x: 760 }} dataSource={detail.rules.filter((row) => !rulePriorities.length || rulePriorities.includes(String(row.Priority)))} columns={[
                     { title: 'مدل', render: (_, row) => row.ModelTitle + ' · نسخهٔ ' + number.format(row.VersionNumber) },
-                    { title: 'خرید', render: (_, row) => (row.CategoryName || row.Products.map((item) => item.Name).join('، ')) + ' · ' + row.PurchaseUnit },
+                    { title: 'خرید', render: (_, row) => (row.RuleCategories?.map((item) => item.DisplayName).join('، ') || row.CategoryName || row.Products.map((item) => item.Name).join('، ')) + ' · ' + row.PurchaseUnit },
                     { title: 'جایزه', render: (_, row) => row.GiftProductName + ' · ' + row.GiftUnit },
-                    { title: 'اولویت', dataIndex: 'Priority', render: (value) => number.format(value) },
+                    { title: <DocumentFilterHeader label="اولویت" kind="priorities" value={rulePriorities}
+                        values={[...new Set(detail.rules.map((row) => String(row.Priority)))]} onChange={setRulePriorities} />, dataIndex: 'Priority', render: (value) => number.format(value) },
+                    { title: 'نحوه پرداخت', render: (_, row) => paymentOptions.find((item) => item.value === row.PaymentMethod)?.label ?? 'همه روش‌ها' },
                     { title: 'وضعیت', render: (_, row) => <Tag color={toBool(row.IsActive) ? 'green' : undefined}>{toBool(row.IsActive) ? 'فعال' : 'غیرفعال'}</Tag> },
-                    { title: 'عملیات', render: (_, row) => draft && <Space>
+                    { title: 'عملیات', render: (_, row) => <Space wrap>
+                        <Button size="small" disabled={busy} onClick={() => void run(() => showRuleDetails(row))}>جزئیات</Button>
+                        {draft && <>
                         <Button size="small" disabled={busy} onClick={() => openRule(row)}>ویرایش</Button>
                         <Button size="small" danger disabled={busy} onClick={() => modal.confirm({
                             centered: true, title: 'حذف قانون؟', okText: 'حذف', cancelText: 'انصراف',
@@ -230,6 +304,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                                 toast.success('قانون حذف شد.');
                             }),
                         })}>حذف</Button>
+                            </>}
                     </Space> },
                 ]} />
             </Card> : <Tabs items={[
@@ -238,15 +313,18 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                     <Table rowKey="DocumentID" size="small" loading={loading} scroll={{ x: 680 }} dataSource={documents} onChange={onGridChange}
                         pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true }} columns={[
                         { title: 'ردیف', width: 65, render: (_, __, index) => number.format((query.page - 1) * query.size + index + 1) },
-                        { key: 'description', title: <FilterHeader label="شرح"><TextFilterInput value={query.search} onChange={(search) => setQuery((old) => ({ ...old, search: search.slice(0, 200), page: 1 }))} /></FilterHeader>, dataIndex: 'Description', sorter: true },
-                        { key: 'date', title: 'تاریخ شروع', dataIndex: 'StartsOn', render: dateLabel, sorter: true },
-                        { title: 'تاریخ پایان', dataIndex: 'EndsOn', render: dateLabel },
+                        { title: 'شماره بخشنامه', dataIndex: 'DocumentID', width: 110 },
+                            { key: 'description', title: <FilterHeader label="شرح"><TextFilterInput value={query.search} onChange={(search) => setQuery((old) => ({ ...old, search: search.slice(0, 200), page: 1 }))} /></FilterHeader>, dataIndex: 'Description', sorter: true },
+                        { key: 'date', title: documentFilter('startDates', 'تاریخ شروع'), dataIndex: 'StartsOn', render: dateLabel, sorter: true },
+                        { title: documentFilter('endDates', 'تاریخ پایان'), dataIndex: 'EndsOn', render: dateLabel },
+                        { title: documentFilter('priorities', 'اولویت قوانین'), dataIndex: 'Priorities',
+                            render: (value: string | null) => value ? value.split(',').map((item) => number.format(Number(item))).join('، ') : '—' },
                         { title: <FilterHeader label="وضعیت"><MultiSelectFilterInput label="وضعیت" value={query.statuses} options={Object.entries(statuses).map(([value, label]) => ({ value, label }))}
                             onChange={(statuses) => setQuery((old) => ({ ...old, statuses, page: 1 }))} /></FilterHeader>, dataIndex: 'Status',
                             render: (status: Status) => <Tag>{statuses[status]}</Tag> },
                         { title: 'عملیات', render: (_, row) => <Button size="small" disabled={busy} onClick={() => void run(() => loadDocument(row.DocumentID))}>باز کردن</Button> },
                     ]} />
-                    <Button disabled={!query.search && !query.statuses.length} onClick={() => setQuery((old) => ({ ...old, search: '', statuses: [], page: 1 }))}>پاک‌کردن فیلترهای جدول</Button>
+                    <Button disabled={!query.search && !query.statuses.length && !query.priorities.length && !query.endDates.length && !query.startDates.length} onClick={() => setQuery((old) => ({ ...old, search: '', statuses: [], ...emptyDocumentFilters, page: 1 }))}>پاک‌کردن فیلترهای جدول</Button>
                 </Card> },
                 { key: 'preview', label: 'تست جایزه', children: <GiftPreview /> },
                 { key: 'models', label: 'مدل‌های جایزه', children: <Card>
@@ -306,10 +384,11 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                 okText="ذخیره قانون" cancelText="انصراف" confirmLoading={busy} onOk={() => rule.submit()} onCancel={() => !busy && setEditor(undefined)}>
                 <Form form={rule} layout="vertical" onFinish={(values) => void run(async () => {
                     const path = documentPath + '/rules';
-                    const group = values.scope === 'GROUP';
+                    const products = values.products ?? [];
+                    const group = values.scope === 'BASKET' && Boolean(values.categories?.length) && !products.length;
                     const same = group && values.giftSource === 'SAME';
-                    const payload = { ...values, products: group ? [] : values.products.map((item) => item.value),
-                        category: group ? values.category : undefined,
+                    const payload = { ...values, scope: group ? 'GROUP' : values.scope, products: products.map((item) => item.value),
+                        brands: values.brands ?? [], categories: values.categories ?? [],
                         purchaseUnit: group ? undefined : values.scope === 'BASKET'
                             ? lookups.units.find((unit) => Number(unit.ProductID) === Number(giftId) && toBool(unit.IsBase))?.PackagingTypeID
                             : values.purchaseUnit,
@@ -322,46 +401,50 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                         options={models.filter((item) => toBool(item.IsActive) || item.ModelVersionID === rule.getFieldValue('version'))
                             .map((item) => ({ value: item.ModelVersionID, label: item.Title + ' · نسخهٔ ' + number.format(item.VersionNumber) }))} /></Form.Item>
                     <Form.Item name="scope" label="نوع قانون" rules={required}>
-                        <Select options={[{ value: 'SINGLE', label: 'تک‌کالایی' }, { value: 'BASKET', label: 'سبد کالا' }, { value: 'GROUP', label: 'گروه کالا' }]}
-                            onChange={() => rule.setFieldsValue({ products: [], purchaseUnit: undefined, category: undefined, giftSource: 'FIXED' })} />
+                        <Select options={[{ value: 'SINGLE', label: 'تک‌کالایی' }, { value: 'BASKET', label: 'سبد کالا' }]}
+                            onChange={() => rule.setFieldsValue({ products: [], purchaseUnit: undefined, giftSource: 'FIXED' })} />
                     </Form.Item>
-                    {scope === 'GROUP' ? <>
-                        <Form.Item name="category" label="گروه یا زیرگروه مشمول" rules={required}>
-                            <TreeSelect showSearch treeNodeFilterProp="title" treeDataSimpleMode
-                                treeData={lookups.categories.map((item) => ({ id: item.ProductCategoryID, pId: item.ParentCategoryID ?? 0, value: item.ProductCategoryID, title: item.DisplayName }))} />
-                        </Form.Item>
-                        <Form.Item name="giftSource" label="کالای جایزه" rules={required}>
-                            <Select options={[
-                                { value: 'SAME', label: 'همان کالای خریداری‌شده' },
-                                { value: 'FIXED', label: 'یک کالای مشخص' },
-                            ]} />
-                        </Form.Item>
-                    </> : <>
-                    <Form.Item label="فیلتر گروه کالا">
-                        <TreeSelect allowClear showSearch treeNodeFilterProp="title" treeDataSimpleMode
-                            treeData={lookups.categories.map((item) => ({ id: item.ProductCategoryID, pId: item.ParentCategoryID ?? 0, value: item.ProductCategoryID, title: item.DisplayName }))}
-                            value={category} onChange={setCategory} />
+                    <Form.Item name="brands" label="برند"><Select mode="multiple" placeholder="همه برندها" allowClear showSearch optionFilterProp="label"
+                        options={lookups.brands.map((item) => ({ value: item.BrandID, label: item.Name }))} /></Form.Item>
+                    <Form.Item name="categories" label="گروه یا زیرگروه مشمول">
+                        <TreeSelect multiple allowClear showSearch treeNodeFilterProp="title" treeDataSimpleMode placeholder="همه گروه‌ها"
+                            treeData={lookups.categories.map((item) => ({ id: Number(item.ProductCategoryID), pId: Number(item.ParentCategoryID ?? 0), value: Number(item.ProductCategoryID), title: item.DisplayName }))} />
                     </Form.Item>
-                    <Form.Item name="products" label="کالاهای مشمول" rules={required}>
+                    <Form.Item name="products" label="کالاهای مشمول"
+                        extra={scope === 'BASKET' && categoryIds ? 'با خالی‌گذاشتن کالا، همهٔ کالاهای گروه‌های انتخاب‌شده مشمول‌اند.' : undefined}
+                        rules={[{ validator: (_, value: Option[] | undefined) => {
+                            const count = value?.length ?? 0;
+                            if (scope === 'SINGLE') return count === 1 ? Promise.resolve() : Promise.reject(new Error('یک کالا انتخاب کنید.'));
+                            return count >= 2 || (count === 0 && categoryIds) ? Promise.resolve()
+                                : Promise.reject(new Error('دست‌کم دو کالا انتخاب کنید یا فقط گروه‌های مشمول را مشخص کنید.'));
+                        } }]}>
                         <Select mode="multiple" labelInValue maxCount={scope === 'SINGLE' ? 1 : 500} showSearch filterOption={false}
                             options={productOptions(members ?? [])} onSearch={setSearch}
                             onChange={() => rule.setFieldValue('purchaseUnit', undefined)} />
                     </Form.Item>
-                    </>}
+                    {groupBasket && <Form.Item name="giftSource" label="نوع انتخاب کالای جایزه" rules={required}>
+                        <Select options={[
+                            { value: 'SAME', label: 'همان کالای خریداری‌شده' },
+                            { value: 'FIXED', label: 'یک کالای مشخص' },
+                        ]} />
+                    </Form.Item>}
                     {scope === 'SINGLE' ? <Form.Item name="purchaseUnit" label="واحد محاسبه خرید" rules={required}>
                         <Select options={unitOptions(purchasedId)} /></Form.Item>
-                        : <Alert message={scope === 'GROUP' && giftSource === 'SAME'
+                        : <Alert message={groupBasket && giftSource === 'SAME'
                             ? 'حد نصاب و جایزه برای هر کالا جداگانه و به واحد «عدد» محاسبه می‌شود.'
                             : 'مجموع خرید به واحد پایه «عدد» محاسبه می‌شود.'} type="info" showIcon />}
-                    {!(scope === 'GROUP' && giftSource === 'SAME') && <>
+                    {!(groupBasket && giftSource === 'SAME') && <>
                     <Form.Item name="giftProduct" label="کالای جایزه" rules={required}>
-                        <Select labelInValue showSearch filterOption={false} options={productOptions(giftChoice ? [giftChoice] : [])} onSearch={setSearch}
+                        <Select labelInValue showSearch filterOption={false} options={[...(giftChoice ? [giftChoice] : []), ...giftProducts.filter((item) => Number(item.ProductID) !== giftId)
+                            .map((item) => ({ value: Number(item.ProductID), label: item.ProductCode + ' · ' + item.Name }))]} onSearch={setGiftSearch}
                             onChange={() => rule.setFieldValue('giftUnit', undefined)} />
                     </Form.Item>
                     <Form.Item name="giftUnit" label="بسته‌بندی جایزه" rules={required}><Select options={unitOptions(giftId)} /></Form.Item>
                     </>}
-                    <Form.Item name="brand" label="برند"><Select allowClear showSearch optionFilterProp="label"
-                        options={lookups.brands.map((item) => ({ value: item.BrandID, label: item.Name }))} /></Form.Item>
+                    <Form.Item name="payment" label="نحوه پرداخت">
+                    <Select allowClear placeholder="همه روش‌ها" options={paymentOptions} style={{ minWidth: 150 }} />
+                </Form.Item>
+
                     <Form.Item name="types" label="نوع طرف‌حساب"><Select mode="multiple" allowClear showSearch optionFilterProp="label"
                         options={lookups.types.map((item) => ({ value: item.PartyTypeID, label: item.DisplayName }))} /></Form.Item>
                     <Form.Item name="activities" label="فعالیت طرف‌حساب"><Select mode="multiple" allowClear showSearch optionFilterProp="label"
@@ -456,6 +539,9 @@ function GiftPreview() {
                         onSearch={setPartySearch} options={parties} placeholder="نام طرف‌حساب را جست‌وجو کنید" style={{ minWidth: 220 }} />}
                 </Form.Item>
                 <Form.Item name="date" label="تاریخ محاسبه" rules={required}><PersianDate label="تاریخ محاسبه" /></Form.Item>
+                <Form.Item name="payment" label="نحوه پرداخت">
+                    <Select allowClear placeholder="نامشخص" options={paymentOptions} style={{ minWidth: 150 }} />
+                </Form.Item>
                 <Form.Item name="brand" label="برند"><Select allowClear showSearch optionFilterProp="label" style={{ minWidth: 150 }}
                     options={lookups.brands.map((item) => ({ value: item.BrandID, label: item.Name }))} /></Form.Item>
             </Space>

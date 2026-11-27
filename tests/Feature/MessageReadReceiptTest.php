@@ -147,6 +147,53 @@ class MessageReadReceiptTest extends TestCase
         $this->assertGreaterThanOrEqual($view->FirstViewDate, $view->LastViewDate);
     }
 
+    public function test_multi_recipient_announcement_reopens_independently_after_each_change(): void
+    {
+        $first = $this->createUserWithoutRoles();
+        $second = $this->createUserWithoutRoles();
+        $type = DB::table('MessageTypes')
+            ->whereRaw("REPLACE(REPLACE(MessageTypeName, NCHAR(8204), N''), N' ', N'') = ?", ['اطلاعرسانی'])
+            ->value('MessageTypeID');
+        $this->assertNotNull($type);
+        $subject = 'Announcement lifecycle ' . bin2hex(random_bytes(6));
+        $this->as(self::USER_SENDER)->post('/messages', [
+            'MessageTypeID' => $type,
+            'msgPriorityID' => 1,
+            'Subject' => $subject,
+            'RecipientType' => 1,
+            'RecipientUserIDs' => [$first, $second],
+        ])->assertSessionHasNoErrors();
+        $messageId = (int) DB::table('Messages')->where('Subject', $subject)->value('MessageID');
+        $this->assertGreaterThan(0, $messageId);
+
+        $assertLocation = function (int $user, bool $unread) use ($messageId): void {
+            foreach ([false, true] as $archive) {
+                $rows = DB::select('EXEC dbo.sp_GetMessages @UserID = ?, @Mode = 1, @IsArchive = ?', [$user, (int) $archive]);
+                $row = collect($rows)->firstWhere('MessageID', $messageId);
+                $this->assertSame($unread !== $archive, $row !== null);
+                if ($row) {
+                    $this->assertSame($unread, (bool) $row->HasUnread);
+                }
+            }
+        };
+
+        $assertLocation($first, true);
+        $assertLocation($second, true);
+        foreach ([[$first, $second], [$second, $first]] as $cycle => [$viewer, $other]) {
+            $this->as($viewer)->get("/messages/{$messageId}")->assertOk();
+            $assertLocation($viewer, false);
+            $assertLocation($other, true);
+            $this->as($other)->get("/messages/{$messageId}")->assertOk();
+            $assertLocation($viewer, false);
+            $assertLocation($other, false);
+            $this->as(self::USER_SENDER)->post("/messages/{$messageId}/comment", [
+                'Comment' => 'Change ' . ($cycle + 1),
+            ])->assertSessionHasNoErrors();
+            $assertLocation($first, true);
+            $assertLocation($second, true);
+        }
+    }
+
     public function test_unread_count_counts_messages_not_notification_rows(): void
     {
         [$id, $recipient] = $this->send();

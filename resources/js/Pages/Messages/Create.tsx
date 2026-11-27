@@ -1,4 +1,6 @@
 import { useState, useEffect } from 'react';
+import { messageRequestId } from '../../Utils/messageRequestId';
+import { attachmentIdentity, workflowLetterRequest } from '../../Utils/workflowLetterRequest';
 import {
     Card,
     Button,
@@ -165,7 +167,9 @@ export default function MessageCreate() {
         message: string;
     }>({ open: false, type: 'success', message: '' });
 
-    const { data, setData, post, processing, errors, reset, clearErrors } = useForm({
+    const [requestId, setRequestId] = useState(messageRequestId);
+    const [workflowLetterRequestId, setWorkflowLetterRequestId] = useState(messageRequestId);
+    const { data, setData, post, transform, processing, errors, reset, clearErrors } = useForm({
         MessageTypeID: null as number | null,
         msgPriorityID: null as number | null,
         Subject: '',
@@ -388,27 +392,36 @@ export default function MessageCreate() {
 
         // ثبتِ نامه + شروعِ Workflow در یک درخواست/Transaction. آغازکننده و گیرندگان عمداً ارسال
         // نمی‌شوند: سرور آن‌ها را از Auth و Assignmentِ واقعیِ Stepِ اول دوباره محاسبه می‌کند.
-        const res = await wfApi('/workflow/letters', 'POST', {
-            definitionId: wfDefinitionId,
-            letterTemplateId: wfTemplateId,
-            formValues: wfFormValues,
-            // موضوع/متنِ نهاییِ ساخته‌شده از Segmentها (شاملِ هر ویرایشِ دستیِ کاربر) — اگر خالی نباشند
-            // به‌جایِ خروجیِ Renderِ سرور ذخیره می‌شوند (همان رفتارِ قبلی).
-            Subject: data.Subject,
-            MessageText: data.MessageText,
-            msgPriorityID: data.msgPriorityID,
-            CopyUserIDs: data.CopyUserIDs,
-            CopyDescription: data.CopyDescription || undefined,
-            DueDate: data.DueDate || undefined,
-        });
-        setWfSubmitting(false);
+        try {
+            const payload = {
+                definitionId: wfDefinitionId,
+                letterTemplateId: wfTemplateId,
+                formValues: wfFormValues,
+                // موضوع/متنِ نهاییِ ساخته‌شده از Segmentها (شاملِ هر ویرایشِ دستیِ کاربر) — اگر خالی نباشند
+                // به‌جایِ خروجیِ Renderِ سرور ذخیره می‌شوند (همان رفتارِ قبلی).
+                Subject: data.Subject,
+                MessageText: data.MessageText,
+                msgPriorityID: data.msgPriorityID,
+                CopyUserIDs: data.CopyUserIDs,
+                CopyDescription: data.CopyDescription || undefined,
+                DueDate: data.DueDate || undefined,
+            };
+            const attempt = await workflowLetterRequest(Number(auth?.user?.UserID), payload, workflowLetterRequestId);
+            const res = await wfApi('/workflow/letters', 'POST', { ...payload, RequestID: attempt.id });
 
-        if (!res.ok || !res.success) {
-            setWfError(res.message || 'ثبتِ نامه ناموفق بود.');
-            return;
+            if (!res.ok || !res.success) {
+                setWfError(res.message || 'ثبتِ نامه ناموفق بود.');
+                return;
+            }
+
+            attempt.complete();
+            setWorkflowLetterRequestId(messageRequestId());
+            router.visit(`/messages/${res.messageId}`);
+        } catch {
+            setWfError('ارتباط با سرور قطع شد. برای پیگیری همین درخواست دوباره تلاش کنید.');
+        } finally {
+            setWfSubmitting(false);
         }
-
-        router.visit(`/messages/${res.messageId}`);
     };
 
     useEffect(() => {
@@ -518,16 +531,24 @@ export default function MessageCreate() {
     };
 
     const handleSubmit = () => {
-        form.validateFields().then(() => {
+        form.validateFields().then(async () => {
             const files = fileList
                 .map((f: any) => f.originFileObj)
                 .filter(Boolean);
             setData('attachments', files);
 
+            const { attachments: _attachments, ...payload } = data;
+            const identity = await attachmentIdentity(files);
+            const attempt = identity !== null
+                ? await workflowLetterRequest(Number(auth?.user?.UserID), { ...payload, attachments: identity }, requestId, 'send-message')
+                : null;
+            transform(() => ({ ...payload, attachments: files, RequestID: attempt?.id ?? requestId }));
             post('/messages', {
                 preserveScroll: true,
                 forceFormData: true,
                 onSuccess: () => {
+                    attempt?.complete();
+                    setRequestId(messageRequestId());
                     setFileList([]);
                     reset();
                     form.resetFields();

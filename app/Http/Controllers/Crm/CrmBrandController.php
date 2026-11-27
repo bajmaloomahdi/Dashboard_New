@@ -2,12 +2,13 @@
 
 namespace App\Http\Controllers\Crm;
 
+use App\Services\AttachmentDownload;
+
 use App\Services\Crm\CrmPartyService;
 use App\Services\Crm\Exceptions\CrmValidationException;
 use App\Services\Crm\Support\CrmBrandLogo;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 
 /**
@@ -119,7 +120,7 @@ class CrmBrandController extends CrmApiController
         $file = $this->parties->getBrandLogoFile($brandId);
         abort_if(! $file, 404);
 
-        return Storage::disk(CrmBrandLogo::DISK)->response($file['path'], null, [
+        return AttachmentDownload::open(CrmBrandLogo::DISK, $file['path'], null, [
             'Content-Type' => $file['mime'],
             'Content-Disposition' => 'inline',
             'Cache-Control' => 'private, max-age=31536000, immutable',

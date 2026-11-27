@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Commerce;
 
+use App\Services\RequestPermissions;
+
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +17,7 @@ class PricingController
     public function page(Request $request)
     {
         $actor = $this->actor($request);
-        $permissions = array_column(DB::select('EXEC dbo.sp_GetUserPermissions @UserID=?', [$actor]), 'PermissionCode');
+        $permissions = array_column(RequestPermissions::rows($actor), 'PermissionCode');
         abort_unless(in_array('COMMERCE_PRICING_VIEW', $permissions, true), 403);
 
         return Inertia::render('Commerce/Pricing', [

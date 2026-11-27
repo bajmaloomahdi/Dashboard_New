@@ -174,3 +174,9 @@ Illuminate\Support\Facades\Schedule::command('push:cleanup')
     ->dailyAt('03:30')
     ->withoutOverlapping(30)
     ->onOneServer();
+
+Illuminate\Support\Facades\Schedule::call(fn () => \App\Services\AttachmentBatch::cleanup())
+    ->name('attachments:cleanup-incomplete')
+    ->everyTenMinutes()
+    ->withoutOverlapping(5)
+    ->onOneServer();

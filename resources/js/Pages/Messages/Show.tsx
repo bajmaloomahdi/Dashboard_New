@@ -1,6 +1,8 @@
 import { newestFirst } from '../../Utils/newestFirst';
 import PreferenceTable from '../../Components/PreferenceTable';
 import { useState, useEffect } from 'react';
+import { messageRequestId } from '../../Utils/messageRequestId';
+import { workflowLetterRequest } from '../../Utils/workflowLetterRequest';
 import {
     Card,
     Button,
@@ -201,7 +203,8 @@ export default function MessageShow() {
     const closeNotification = () => setNotification((prev) => ({ ...prev, open: false }));
 
     // فرم تغییر وضعیت / ارجاع
-    const { data, setData, post, processing, errors } = useForm({
+    const [forwardRequestId, setForwardRequestId] = useState(messageRequestId);
+    const { data, setData, post, transform, processing, errors } = useForm({
         MessageStatusID: null as number | null,
         ToUserID: null as number | null,
         Description: '',
@@ -253,7 +256,7 @@ export default function MessageShow() {
         ),
     }));
 
-    const handleSubmitStatus = () => {
+    const handleSubmitStatus = async () => {
         if (!data.MessageStatusID) {
             showNotification('warning', 'لطفاً وضعیت را انتخاب کنید.');
             return;
@@ -264,8 +267,21 @@ export default function MessageShow() {
                 showNotification('warning', 'لطفاً کاربر مقصد ارجاع را انتخاب کنید.');
                 return;
             }
-            post(`/messages/${msg.MessageID}/forward`, { preserveScroll: true });
+            const attempt = await workflowLetterRequest(Number(currentUserId), {
+                messageId: msg.MessageID,
+                to: data.ToUserID,
+                description: data.Description,
+            }, forwardRequestId, 'forward-message');
+            transform(() => ({ ...data, RequestID: attempt.id }));
+            post(`/messages/${msg.MessageID}/forward`, {
+                preserveScroll: true,
+                onSuccess: () => {
+                    attempt.complete();
+                    setForwardRequestId(messageRequestId());
+                },
+            });
         } else {
+            transform((fields) => fields);
             post(`/messages/${msg.MessageID}/status`, { preserveScroll: true });
         }
     };

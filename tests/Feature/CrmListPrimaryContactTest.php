@@ -87,6 +87,16 @@ class CrmListPrimaryContactTest extends TestCase
         return $row;
     }
 
+    private function freshLandline(): string
+    {
+        do {
+            $number = '021' . random_int(10000000, 99999999);
+            $exists = DB::table('CrmContacts')->where('ContactValue', $number)->exists();
+        } while ($exists);
+
+        return $number;
+    }
+
     public function test_party_without_contacts_has_no_primary_contact(): void
     {
         [$id, $name] = $this->party();
@@ -95,10 +105,11 @@ class CrmListPrimaryContactTest extends TestCase
 
     public function test_party_primary_flag_wins_then_mobile_then_phone(): void
     {
+        $landline = $this->freshLandline();
         [$id, $name] = $this->party();
         $this->contact(['partyId' => $id], 'ایمیل', 'info@example.com');
-        $this->contact(['partyId' => $id], 'تلفن', '02155955160');
-        $this->assertSame('02155955160', $this->partyRow($id, $name)['PrimaryContactValue']);
+        $this->contact(['partyId' => $id], 'تلفن', $landline);
+        $this->assertSame($landline, $this->partyRow($id, $name)['PrimaryContactValue']);
 
         $mobile = $this->freshMobile();
         $this->contact(['partyId' => $id], 'موبایل', $mobile);
@@ -112,8 +123,9 @@ class CrmListPrimaryContactTest extends TestCase
 
     public function test_inactive_contact_is_ignored(): void
     {
+        $landline = $this->freshLandline();
         [$id, $name] = $this->party();
-        $c = $this->contact(['partyId' => $id], 'تلفن', '02155955160', true);
+        $c = $this->contact(['partyId' => $id], 'تلفن', $landline, true);
         $this->as(self::USER_FULL)->postJson("/crm/contacts/{$c}/toggle")->assertOk()->assertJson(['success' => true]);
 
         $this->assertNull($this->partyRow($id, $name)['PrimaryContactValue']);
@@ -137,6 +149,7 @@ class CrmListPrimaryContactTest extends TestCase
 
     public function test_party_card_shows_person_of_the_primary_contact(): void
     {
+        $landline = $this->freshLandline();
         [$partyId, $name] = $this->party();
         [$personId, $last] = $this->person();
         $this->as(self::USER_FULL)->postJson('/crm/relations', ['partyId' => $partyId, 'personId' => $personId])->assertOk();
@@ -145,21 +158,22 @@ class CrmListPrimaryContactTest extends TestCase
         $this->assertNull($this->partyRow($partyId, $name)['PrimaryContactPersonName']);
 
         // تماسِ اصلیِ مرتبط با مخاطب → نامِ همان مخاطب (با عنوان)
-        $this->contact(['partyId' => $partyId, 'relatedPersonId' => $personId], 'تلفن', '02155955160', true);
+        $this->contact(['partyId' => $partyId, 'relatedPersonId' => $personId], 'تلفن', $landline, true);
         $row = $this->partyRow($partyId, $name);
-        $this->assertSame('02155955160', $row['PrimaryContactValue']);
+        $this->assertSame($landline, $row['PrimaryContactValue']);
         $this->assertStringEndsWith($last, (string) $row['PrimaryContactPersonName']);
         $this->assertStringStartsWith('عنوانِ آزمون', (string) $row['PrimaryContactPersonName']);
     }
 
     public function test_party_card_falls_back_to_the_primary_relation_person(): void
     {
+        $landline = $this->freshLandline();
         [$partyId, $name] = $this->party();
         [$personId, $last] = $this->person();
         $this->as(self::USER_FULL)->postJson('/crm/relations', ['partyId' => $partyId, 'personId' => $personId, 'isPrimaryContact' => true])->assertOk();
 
         // تماسِ بدونِ مخاطب → «مخاطبِ اصلی»ِ طرف‌حساب
-        $this->contact(['partyId' => $partyId], 'تلفن', '02155955160');
+        $this->contact(['partyId' => $partyId], 'تلفن', $landline);
         $this->assertStringEndsWith($last, (string) $this->partyRow($partyId, $name)['PrimaryContactPersonName']);
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Services\Message;
 
+use App\Services\AttachmentBatch;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -9,8 +10,6 @@ use Illuminate\Support\Facades\DB;
  * (Phase 3، Phase C) تا هم مسیرِ فعلیِ ترکیبِ دستیِ پیام و هم مسیرِ جدیدِ
  * Message-from-Template از یک کدِ واحد استفاده کنند، بدونِ کپیِ منطق.
  *
- * Behavior-Preserving: دقیقاً همان `EXEC sp_InsertMessage` و همان منطقِ ضمیمه‌هایِ
- * قبلی، بدونِ هیچ تغییرِ پارامتر یا رفتار. `sp_InsertMessage` خودش هرگز تغییر نکرده.
  */
 class MessageComposer
 {
@@ -18,9 +17,9 @@ class MessageComposer
      * @param  array{
      *     MessageTypeID:int, msgPriorityID:int, Subject:string, MessageText:?string,
      *     RecipientType:int, RecipientUserIDs:?array, CopyUserIDs:?array, CopyDescription:?string,
-     *     SenderUserID:int, CreateUserID:int, DueDate:?string
+     *     SenderUserID:int, CreateUserID:int, DueDate:?string, RequestID?:?string
      * }  $fields
-     * @return array{success:bool, message:?string, messageId:?int}
+     * @return array{success:bool, message:?string, messageId:?int, replayed:bool}
      */
     public function insert(array $fields): array
     {
@@ -30,7 +29,7 @@ class MessageComposer
             'EXEC sp_InsertMessage
                 @MessageTypeID = ?, @msgPriorityID = ?, @Subject = ?, @MessageText = ?,
                 @RecipientType = ?, @RecipientUserIDs = ?, @CopyUserIDs = ?,
-                @CopyDescription = ?, @SenderUserID = ?, @Year = ?, @CreateUser = ?, @DueDate = ?',
+                @CopyDescription = ?, @SenderUserID = ?, @Year = ?, @CreateUser = ?, @DueDate = ?, @RequestID = ?',
             [
                 $fields['MessageTypeID'],
                 $fields['msgPriorityID'],
@@ -44,6 +43,7 @@ class MessageComposer
                 $jalaliYear,
                 $fields['CreateUserID'],
                 $fields['DueDate'] ?? null,
+                $fields['RequestID'] ?? null,
             ]
         );
 
@@ -53,26 +53,23 @@ class MessageComposer
             'success'   => ! empty($response['Success']),
             'message'   => $response['Message'] ?? null,
             'messageId' => $response['NewMessageID'] ?? null,
+            'replayed'  => ! empty($response['Replayed']),
         ];
     }
 
     /**
-     * @param  iterable<\Illuminate\Http\UploadedFile>  $files
+     * @param  list<array{uploadId:string,path:string,name:string,extension:string,size:int}>  $files
      */
     public function attachFiles(int $messageId, iterable $files, int $createUserId): void
     {
         foreach ($files as $file) {
-            $originalName = $file->getClientOriginalName();
-            $extension = $file->getClientOriginalExtension();
-            $size = $file->getSize();
-
-            $path = $file->store('messages/' . $messageId, 'public');
-
-            DB::select(
+            $result = DB::selectOne(
                 'EXEC sp_InsertMessageAttachment
                     @MessageID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @CreateUser = ?',
-                [$messageId, $originalName, $extension, $size, $path, $createUserId]
+                [$messageId, $file['name'], $file['extension'], $file['size'], $file['path'], $createUserId]
             );
+            AttachmentBatch::requireSuccess($result);
+            AttachmentBatch::commit($file['uploadId']);
         }
     }
 

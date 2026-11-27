@@ -39,6 +39,25 @@ class CrmOrderCustomerAccessTest extends TestCase
             ->assertOk()->assertExactJson(['items' => []]);
     }
 
+    public function test_rule_save_supports_all_brands_and_batches_selected_brands(): void
+    {
+        $user = new User;
+        $user->UserID = 42;
+        $this->actingAs($user);
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
+            ->andReturn([(object) ['PermissionCode' => 'CRM_MANAGE_PARTIES']]);
+        DB::shouldReceive('transaction')->once()->andReturnUsing(fn ($callback) => $callback());
+        foreach ([null, 9, 12] as $brand) {
+            DB::shouldReceive('statement')->once()->ordered()->with('EXEC dbo.sp_Crm_SaveOrderCustomerRule ?,?,?,?,?,?,?,?,?,?,?', [
+                42, 4, 15, null, $brand, 'CLASSIFIED', '[22]', '[]', 1, 'SAVE', '[]',
+            ])->andReturnTrue();
+        }
+        $rule = ['action' => 'SAVE', 'mode' => 'CLASSIFIED', 'active' => true, 'types' => [22]];
+        $url = '/crm/parties/15/people/4/order-customers/rules';
+        $this->postJson($url, $rule + ['brands' => []])->assertOk();
+        $this->postJson($url, $rule + ['brands' => [12, 9]])->assertOk();
+    }
+
     public function test_unprivileged_user_cannot_manage_rules(): void
     {
         $user = new User;

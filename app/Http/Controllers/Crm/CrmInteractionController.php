@@ -2,11 +2,12 @@
 
 namespace App\Http\Controllers\Crm;
 
+use App\Services\AttachmentDownload;
+
 use App\Services\Crm\CrmPartyService;
 use App\Services\Crm\Exceptions\CrmValidationException;
 use App\Services\Crm\Support\CrmInteractionAttachmentFiles;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -164,11 +165,11 @@ class CrmInteractionController extends CrmApiController
         $file = $this->parties->getInteractionAttachmentFile($attachmentId);
         abort_if(! $file, 404, 'پیوست یافت نشد.');
 
-        return Storage::disk(CrmInteractionAttachmentFiles::DISK)->download($file['path'], $file['name'], [
+        return AttachmentDownload::open(CrmInteractionAttachmentFiles::DISK, $file['path'], $file['name'], [
             'Content-Type' => 'application/octet-stream',
             'X-Content-Type-Options' => 'nosniff',
             'Cache-Control' => 'private, no-store',
             'Content-Security-Policy' => "default-src 'none'",
-        ]);
+        ], 'attachment');
     }
 }

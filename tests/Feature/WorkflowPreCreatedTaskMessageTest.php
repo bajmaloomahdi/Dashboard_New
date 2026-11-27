@@ -14,6 +14,7 @@ use App\Services\Workflow\WorkflowEngine;
 use App\Services\Workflow\WorkflowQueryService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use Tests\Concerns\CreatesWorkflowLetterStaff;
 use Tests\TestCase;
 
 /**
@@ -25,10 +26,8 @@ use Tests\TestCase;
  */
 class WorkflowPreCreatedTaskMessageTest extends TestCase
 {
-    use DatabaseTransactions;
+    use CreatesWorkflowLetterStaff, DatabaseTransactions;
 
-    private const USER_A = 2;    // مهدی باج مالو — آغازگر
-    private const USER_MGR7 = 4; // محسن باج مالو — DIRECT_MANAGER واحدِ نتیجه‌شده برایِ کاربرِ ۲
 
     private WorkflowDefinitionService $defs;
     private WorkflowEngine $engine;
@@ -39,6 +38,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->createWorkflowLetterStaff();
         $this->defs = $this->app->make(WorkflowDefinitionService::class);
         $this->engine = $this->app->make(WorkflowEngine::class);
         $this->query = $this->app->make(WorkflowQueryService::class);
@@ -57,9 +57,9 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
     private function publishDirectTaskDefinition(): int
     {
         $code = 'PCA_DIRECT_' . strtoupper(bin2hex(random_bytes(4)));
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::USER_A);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::USER_A);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -72,8 +72,8 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
                 ['code' => 'T1', 'fromStepCode' => 'START', 'toStepCode' => 'TASK_1', 'isDefault' => true],
                 ['code' => 'T2', 'fromStepCode' => 'TASK_1', 'toStepCode' => 'END', 'triggerActionCode' => 'COMPLETE'],
             ],
-        ], self::USER_A);
-        $this->defs->publish((int) $ver->VersionID, self::USER_A);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         return $definitionId;
     }
@@ -82,7 +82,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
     private function publishConditionAfterTaskDefinition(): int
     {
         $code = 'PCA_CONDAFTER_' . strtoupper(bin2hex(random_bytes(4)));
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::USER_A);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
         // فیلدها اکنون سراسری‌اند — اگر AMOUNT از قبل وجود دارد (دادهٔ واقعیِ COND_TASK_DEMO
         // یا تستِ دیگری) دوباره ساخته نمی‌شود، همان استفاده می‌شود.
@@ -91,9 +91,9 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
             $this->conditionFields->save([
                 'latinName' => 'AMOUNT', 'displayName' => 'مبلغ',
                 'dataType' => 'DECIMAL', 'sourceType' => 'START_CONTEXT', 'sourceKey' => 'amount',
-            ], self::USER_A);
+            ], $this->starterId);
         }
-        $ver = $this->defs->createDraft($definitionId, self::USER_A);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -115,8 +115,8 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
                 ]],
                 ['code' => 'T_LOW', 'fromStepCode' => 'COND', 'toStepCode' => 'END_LOW', 'priority' => 999, 'isDefault' => true],
             ],
-        ], self::USER_A);
-        $this->defs->publish((int) $ver->VersionID, self::USER_A);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         return $definitionId;
     }
@@ -125,9 +125,9 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
     private function publishConditionBeforeTaskDefinition(): int
     {
         $code = 'PCA_CONDBEFORE_' . strtoupper(bin2hex(random_bytes(4)));
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::USER_A);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::USER_A);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -142,8 +142,8 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
                 ['code' => 'T2', 'fromStepCode' => 'COND', 'toStepCode' => 'TASK_1', 'isDefault' => true],
                 ['code' => 'T3', 'fromStepCode' => 'TASK_1', 'toStepCode' => 'END', 'triggerActionCode' => 'COMPLETE'],
             ],
-        ], self::USER_A);
-        $this->defs->publish((int) $ver->VersionID, self::USER_A);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         return $definitionId;
     }
@@ -157,7 +157,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
 
         $result = $this->engine->startWithNewTaskMessage(
             definitionId: $definitionId,
-            startedByUserId: self::USER_A,
+            startedByUserId: $this->starterId,
             subject: 'درخواستِ مرخصیِ ساعتیِ QA',
             messageText: 'اینجانب درخواستِ مرخصیِ ساعتی از ۰۸:۰۰ تا ۱۶:۳۰ را دارم.',
         );
@@ -172,15 +172,15 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
         $msg = DB::selectOne('SELECT m.MessageID, m.MessageTypeID, mt.MessageTypeName, m.SenderUserID, m.Subject, m.MessageText
             FROM Messages m JOIN MessageTypes mt ON mt.MessageTypeID = m.MessageTypeID WHERE m.MessageID = ?', [$messageId]);
         $this->assertSame('وظیفه', $msg->MessageTypeName, 'Messageِ ساخته‌شده باید از نوعِ «وظیفه» باشد.');
-        $this->assertSame(self::USER_A, (int) $msg->SenderUserID, 'SenderUserID باید initiatorUserId باشد.');
+        $this->assertSame($this->starterId, (int) $msg->SenderUserID, 'SenderUserID باید initiatorUserId باشد.');
         $this->assertStringContainsString('مرخصی', $msg->Subject);
 
         $recipients = DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]);
         $recipientIds = array_map(fn ($r) => (int) $r->ToUserID, $recipients);
-        $this->assertSame([self::USER_MGR7], $recipientIds, 'گیرندهٔ Message باید دقیقاً همان Assigneeِ واقعیِ Workflow باشد.');
+        $this->assertSame([$this->managerId], $recipientIds, 'گیرندهٔ Message باید دقیقاً همان Assigneeِ واقعیِ Workflow باشد.');
 
         // نمایشِ Inbox — sp_GetMessages برایِ Assignee
-        $inbox = DB::select('EXEC sp_GetMessages @UserID = ?, @Mode = 1', [self::USER_MGR7]);
+        $inbox = DB::select('EXEC sp_GetMessages @UserID = ?, @Mode = 1', [$this->managerId]);
         $inboxRow = collect($inbox)->firstWhere('MessageID', $messageId);
         $this->assertNotNull($inboxRow, 'Task باید در Inboxِ Assignee دیده شود.');
         $this->assertSame(1, (int) $inboxRow->InInbox);
@@ -191,7 +191,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
 
         // تکمیلِ تسک → END
         $this->engine->performAction(new TaskActionRequest(
-            messageId: $messageId, userId: self::USER_MGR7, actionCode: 'COMPLETE', comment: 'تأیید',
+            messageId: $messageId, userId: $this->managerId, actionCode: 'COMPLETE', comment: 'تأیید',
         ));
 
         $instData = $this->query->instance($result->instanceId);
@@ -222,7 +222,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
 
         $result = $this->engine->startWithNewTaskMessage(
             definitionId: $definitionId,
-            startedByUserId: self::USER_A,
+            startedByUserId: $this->starterId,
             subject: 'باید ساخته شود',
         );
 
@@ -235,7 +235,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
         $this->assertSame('وظیفه', $msg->MessageTypeName);
 
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::USER_MGR7], $to, 'گیرندهٔ TASK_1 (بعدِ CONDITION) باید همان DIRECT_MANAGERِ واقعی باشد.');
+        $this->assertSame([$this->managerId], $to, 'گیرندهٔ TASK_1 (بعدِ CONDITION) باید همان DIRECT_MANAGERِ واقعی باشد.');
     }
 
     public function test_already_attached_message_cannot_be_adopted_twice(): void
@@ -244,7 +244,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
 
         $first = $this->engine->startWithNewTaskMessage(
             definitionId: $definitionId,
-            startedByUserId: self::USER_A,
+            startedByUserId: $this->starterId,
             subject: 'اولین درخواست',
         );
         $alreadyAttachedMessageId = $first->createdMessageIds[0];
@@ -254,7 +254,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
         $this->engine->start(new StartWorkflowRequest(
             entityType: 'MESSAGE',
             entityId: $alreadyAttachedMessageId,
-            startedByUserId: self::USER_A,
+            startedByUserId: $this->starterId,
             definitionId: $definitionId,
             preCreatedMessageId: $alreadyAttachedMessageId,
         ));
@@ -267,9 +267,9 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
         // Messageای که Senderاش با startedByUserId مطابقت ندارد (شبیه‌سازیِ ورودیِ دستکاری‌شدهٔ فرانت‌اند)
         $foreignMsg = $this->store->createTaskMessage([
             'subject' => 'Message با فرستندهٔ متفاوت',
-            'senderUserId' => self::USER_MGR7,
-            'assigneeUserIds' => [self::USER_MGR7],
-            'createUser' => self::USER_MGR7,
+            'senderUserId' => $this->managerId,
+            'assigneeUserIds' => [$this->managerId],
+            'createUser' => $this->managerId,
         ]);
         $foreignMessageId = (int) $foreignMsg->MessageID;
 
@@ -277,7 +277,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
         $this->engine->start(new StartWorkflowRequest(
             entityType: 'MESSAGE',
             entityId: $foreignMessageId,
-            startedByUserId: self::USER_A, // آغازگرِ متفاوت از SenderUserIDِ Message
+            startedByUserId: $this->starterId, // آغازگرِ متفاوت از SenderUserIDِ Message
             definitionId: $definitionId,
             preCreatedMessageId: $foreignMessageId,
         ));
@@ -293,7 +293,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
             "EXEC sp_InsertMessage @MessageTypeID = 1, @msgPriorityID = 1, @Subject = N'نامهٔ عادی', @MessageText = NULL,
                  @RecipientType = 1, @RecipientUserIDs = ?, @CopyUserIDs = NULL, @CopyDescription = NULL,
                  @SenderUserID = ?, @Year = 1405, @CreateUser = ?, @DueDate = NULL",
-            [(string) self::USER_MGR7, self::USER_A, self::USER_A]
+            [(string) $this->managerId, $this->starterId, $this->starterId]
         );
         $this->assertSame(1, (int) $letterMsg->Success);
         $letterMessageId = (int) $letterMsg->NewMessageID;
@@ -303,7 +303,7 @@ class WorkflowPreCreatedTaskMessageTest extends TestCase
         $result = $this->engine->start(new StartWorkflowRequest(
             entityType: 'MESSAGE',
             entityId: $letterMessageId,
-            startedByUserId: self::USER_A,
+            startedByUserId: $this->starterId,
             definitionId: $definitionId,
             context: [],
             // preCreatedMessageId عمداً داده نمی‌شود — مسیرِ قدیمی

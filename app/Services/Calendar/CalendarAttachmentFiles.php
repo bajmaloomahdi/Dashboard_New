@@ -2,6 +2,8 @@
 
 namespace App\Services\Calendar;
 
+use App\Services\AttachmentBatch;
+
 use App\Services\Crm\Support\CrmInteractionAttachmentFiles;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -33,7 +35,7 @@ class CalendarAttachmentFiles
         }
     }
 
-    /** @return array{path: string, name: string, extension: ?string, size: int} */
+    /** @return array{uploadId: string, path: string, name: string, extension: ?string, size: int} */
     public function store(UploadedFile $file, int $eventId): array
     {
         $this->validate($file);
@@ -42,12 +44,7 @@ class CalendarAttachmentFiles
         $extension = preg_match('/^[a-z0-9]{1,20}$/', $extension) ? $extension : null;
 
         $diskName = Str::random(40) . ($extension ? '.' . $extension : '');
-        $path = $file->storeAs(self::DIRECTORY . '/' . $eventId, $diskName, self::DISK);
-        if ($path === false) {
-            throw ValidationException::withMessages(['files' => "ذخیرهٔ فایلِ «{$name}» ممکن نشد."]);
-        }
-
-        return ['path' => $path, 'name' => $name, 'extension' => $extension, 'size' => (int) $file->getSize()];
+        return AttachmentBatch::prepare($file, self::DIRECTORY . '/' . $eventId, $diskName, self::DISK) + ['name' => $name, 'extension' => $extension, 'size' => (int) $file->getSize()];
     }
 
     public function exists(?string $path): bool

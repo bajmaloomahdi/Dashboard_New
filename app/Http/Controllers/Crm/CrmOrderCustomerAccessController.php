@@ -34,9 +34,9 @@ class CrmOrderCustomerAccessController extends CrmApiController
     public function candidates(Request $request, int $party, int $person)
     {
         $this->authorizeCrm('CRM_MANAGE_PARTIES');
-        $data = $request->validate(['brand' => 'required|integer|min:1', 'search' => 'nullable|string|max:150']);
+        $data = $request->validate(['brand' => 'nullable|integer|min:1', 'search' => 'nullable|string|max:150']);
         return $this->operation(fn () => ['items' => DB::select('EXEC dbo.sp_Crm_ListOrderRuleCandidates ?,?,?,?,?', [
-            Auth::id(), $party, $person, $data['brand'], $data['search'] ?? null,
+            Auth::id(), $party, $person, $data['brand'] ?? null, $data['search'] ?? null,
         ])]);
     }
 
@@ -46,7 +46,9 @@ class CrmOrderCustomerAccessController extends CrmApiController
         $data = $request->validate([
             'action' => 'required|in:SAVE,TOGGLE,DELETE,SETITEM,REMOVE',
             'rule' => 'required_unless:action,SAVE|nullable|integer|min:1',
-            'brand' => 'required_if:action,SAVE|nullable|integer|min:1',
+            'brand' => 'nullable|integer|min:1|max:2147483647|prohibits:brands',
+            'brands' => 'sometimes|list|max:100|prohibits:brand',
+            'brands.*' => 'integer|min:1|max:2147483647|distinct',
             'mode' => 'required_if:action,SAVE|nullable|in:SELECTED,CLASSIFIED,ALL',
             'customers' => 'required_if:mode,SELECTED|list|max:500',
             'customers.*' => 'integer|min:1|distinct',
@@ -68,6 +70,15 @@ class CrmOrderCustomerAccessController extends CrmApiController
                 DB::statement('EXEC dbo.sp_Crm_SaveOrderCustomerRule ?,?,?,?,?,?,?,?,?,?,?,?,?', [
                     ...$bindings, $data['criterionKind'], $data['criterionId'],
                 ]);
+            } elseif ($data['action'] === 'SAVE' && !empty($data['brands'])) {
+                $brands = array_map('intval', $data['brands']);
+                sort($brands, SORT_NUMERIC);
+                DB::transaction(function () use ($bindings, $brands) {
+                    foreach ($brands as $brand) {
+                        $bindings[4] = $brand;
+                        DB::statement('EXEC dbo.sp_Crm_SaveOrderCustomerRule ?,?,?,?,?,?,?,?,?,?,?', $bindings);
+                    }
+                });
             } else {
                 DB::statement('EXEC dbo.sp_Crm_SaveOrderCustomerRule ?,?,?,?,?,?,?,?,?,?,?', $bindings);
             }

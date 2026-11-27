@@ -2,6 +2,8 @@
 
 namespace App\Services\Crm\Support;
 
+use App\Services\AttachmentBatch;
+
 use App\Services\Crm\Exceptions\CrmValidationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -31,7 +33,7 @@ class CrmPartyAttachmentFiles
         $this->rules->validate($file);
     }
 
-    /** @return array{path: string, name: string, extension: ?string, size: int} */
+    /** @return array{uploadId: string, path: string, name: string, extension: ?string, size: int} */
     public function store(UploadedFile $file, int $partyId): array
     {
         $this->validate($file);
@@ -41,12 +43,7 @@ class CrmPartyAttachmentFiles
         $extension = preg_match('/^[a-z0-9]{1,20}$/', $extension) ? $extension : null;
 
         $diskName = Str::random(40) . ($extension ? '.' . $extension : '');
-        $path = $file->storeAs(self::DIRECTORY . '/' . $partyId, $diskName, self::DISK);
-        if ($path === false) {
-            throw new CrmValidationException("ذخیرهٔ فایلِ «{$name}» ممکن نشد.");
-        }
-
-        return ['path' => $path, 'name' => $name, 'extension' => $extension, 'size' => (int) $file->getSize()];
+        return AttachmentBatch::prepare($file, self::DIRECTORY . '/' . $partyId, $diskName, self::DISK) + ['name' => $name, 'extension' => $extension, 'size' => (int) $file->getSize()];
     }
 
     public function exists(?string $path): bool

@@ -2,6 +2,8 @@
 
 namespace App\Services\Crm;
 
+use App\Services\AttachmentBatch;
+
 use App\Services\Crm\Exceptions\CrmValidationException;
 use App\Services\Crm\Support\CrmBrandLogo;
 use App\Services\Crm\Support\CrmInteractionAttachmentFiles;
@@ -208,34 +210,49 @@ class CrmPartyService
      */
     public function addInteractionAttachments(int $interactionId, array $files, array $descriptions, int $userId): int
     {
-        $files = array_values($files);
-        $this->validateInteractionAttachments($files, $descriptions);
-
-        $stored = [];
+        $stored = $this->prepareInteractionAttachments($files, $descriptions, $interactionId);
         try {
-            DB::transaction(function () use ($files, $descriptions, $interactionId, $userId, &$stored) {
-                foreach ($files as $i => $file) {
-                    $s = $this->attachmentFiles->store($file, $interactionId);
-                    $stored[] = $s['path'];
-                    $this->store->addInteractionAttachment([
-                        'interactionId' => $interactionId,
-                        'fileName' => $s['name'],
-                        'fileExtension' => $s['extension'],
-                        'fileSize' => $s['size'],
-                        'filePath' => $s['path'],
-                        'description' => trim((string) ($descriptions[$i] ?? '')) ?: null,
-                        'userId' => $userId,
-                    ]);
-                }
-            });
-        } catch (\Throwable $e) {
-            foreach ($stored as $path) {
-                $this->attachmentFiles->delete($path);
-            }
-            throw $e;
+            DB::transaction(fn () => $this->savePreparedInteractionAttachments($interactionId, $stored, $userId));
+        } catch (\Throwable $error) {
+            AttachmentBatch::discard($stored);
+            throw $error;
         }
 
-        return count($files);
+        return count($stored);
+    }
+
+    public function prepareInteractionAttachments(array $files, array $descriptions, ?int $interactionId = null): array
+    {
+        $this->validateInteractionAttachments($files, $descriptions);
+        $stored = [];
+        try {
+            foreach (array_values($files) as $index => $file) {
+                $stored[] = $this->attachmentFiles->store($file, $interactionId) + [
+                    'description' => trim((string) ($descriptions[$index] ?? '')) ?: null,
+                ];
+            }
+        } catch (\Throwable $error) {
+            AttachmentBatch::discard($stored);
+            throw $error;
+        }
+
+        return $stored;
+    }
+
+    public function savePreparedInteractionAttachments(int $interactionId, array $stored, int $userId): void
+    {
+        foreach ($stored as $file) {
+            $this->store->addInteractionAttachment([
+                'interactionId' => $interactionId,
+                'fileName' => $file['name'],
+                'fileExtension' => $file['extension'],
+                'fileSize' => $file['size'],
+                'filePath' => $file['path'],
+                'description' => $file['description'],
+                'userId' => $userId,
+            ]);
+            AttachmentBatch::commit($file['uploadId']);
+        }
     }
 
     /**
@@ -266,8 +283,14 @@ class CrmPartyService
     /** حذفِ قطعی: اول ردیف (SP)، بعد فایلِ فیزیکی. */
     public function deleteInteractionAttachment(int $attachmentId, int $userId): object
     {
-        $res = $this->store->deleteInteractionAttachment($attachmentId, $userId);
-        $this->attachmentFiles->delete($res->FilePath ?? null);
+        [$res, $retired] = DB::transaction(function () use ($attachmentId, $userId) {
+            $result = $this->store->deleteInteractionAttachment($attachmentId, $userId);
+
+            return [$result, AttachmentBatch::retire(CrmInteractionAttachmentFiles::DISK, $result->FilePath ?? null)];
+        });
+        if ($retired !== null) {
+            DB::afterCommit(fn () => AttachmentBatch::cleanup($retired));
+        }
         unset($res->FilePath);
 
         return $res;
@@ -321,10 +344,12 @@ class CrmPartyService
 
         $stored = [];
         try {
-            DB::transaction(function () use ($files, $descriptions, $partyId, $userId, &$stored) {
-                foreach ($files as $i => $file) {
-                    $s = $this->partyImageFiles->store($file, $partyId);
-                    $stored[] = $s['path'];
+            foreach ($files as $file) {
+                $stored[] = $this->partyImageFiles->store($file, $partyId);
+            }
+
+            DB::transaction(function () use ($stored, $descriptions, $partyId, $userId) {
+                foreach ($stored as $i => $s) {
                     $this->store->addPartyImage([
                         'partyId' => $partyId,
                         'imagePath' => $s['path'],
@@ -332,12 +357,11 @@ class CrmPartyService
                         'description' => trim((string) ($descriptions[$i] ?? '')) ?: null,
                         'userId' => $userId,
                     ]);
+                    AttachmentBatch::commit($s['uploadId']);
                 }
             });
         } catch (\Throwable $e) {
-            foreach ($stored as $path) {
-                $this->partyImageFiles->delete($path);
-            }
+            AttachmentBatch::discard($stored);
             throw $e;
         }
 
@@ -426,10 +450,12 @@ class CrmPartyService
 
         $stored = [];
         try {
-            DB::transaction(function () use ($files, $partyId, $userId, &$stored) {
-                foreach ($files as $file) {
-                    $s = $this->partyAttachmentFiles->store($file, $partyId);
-                    $stored[] = $s['path'];
+            foreach ($files as $file) {
+                $stored[] = $this->partyAttachmentFiles->store($file, $partyId);
+            }
+
+            DB::transaction(function () use ($stored, $partyId, $userId) {
+                foreach ($stored as $s) {
                     $this->store->addPartyAttachment([
                         'partyId' => $partyId,
                         'fileName' => $s['name'],
@@ -438,12 +464,11 @@ class CrmPartyService
                         'filePath' => $s['path'],
                         'userId' => $userId,
                     ]);
+                    AttachmentBatch::commit($s['uploadId']);
                 }
             });
         } catch (\Throwable $e) {
-            foreach ($stored as $path) {
-                $this->partyAttachmentFiles->delete($path);
-            }
+            AttachmentBatch::discard($stored);
             throw $e;
         }
 
@@ -595,23 +620,34 @@ class CrmPartyService
         $setLogo = $stored !== null || $removeLogo;
 
         try {
-            $result = $this->store->saveBrand([
-                'brandId' => $input['brandId'] ?? null,
-                'name' => $name,
-                'description' => trim($input['description'] ?? '') ?: null,
-                'userId' => $userId,
-                'setLogo' => $setLogo,
-                'logoPath' => $stored['path'] ?? null,
-                'logoMimeType' => $stored['mime'] ?? null,
-            ]);
+            [$result, $retired] = DB::transaction(function () use ($input, $name, $userId, $setLogo, $stored) {
+                $result = $this->store->saveBrand([
+                    'brandId' => $input['brandId'] ?? null,
+                    'name' => $name,
+                    'description' => trim($input['description'] ?? '') ?: null,
+                    'userId' => $userId,
+                    'setLogo' => $setLogo,
+                    'logoPath' => $stored['path'] ?? null,
+                    'logoMimeType' => $stored['mime'] ?? null,
+                ]);
+                if ($stored !== null) {
+                    AttachmentBatch::commit($stored['uploadId']);
+                }
+
+                $oldPath = $result->OldLogoPath ?? null;
+                $retired = $setLogo && $oldPath !== ($stored['path'] ?? null)
+                    ? AttachmentBatch::retire(CrmBrandLogo::DISK, $oldPath)
+                    : null;
+
+                return [$result, $retired];
+            });
         } catch (\Throwable $e) {
-            $this->logos->delete($stored['path'] ?? null);
+            AttachmentBatch::discard($stored === null ? [] : [$stored]);
             throw $e;
         }
 
-        $oldPath = $result->OldLogoPath ?? null;
-        if ($setLogo && $oldPath && $oldPath !== ($stored['path'] ?? null)) {
-            $this->logos->delete($oldPath);
+        if ($retired !== null) {
+            DB::afterCommit(fn () => AttachmentBatch::cleanup($retired));
         }
         unset($result->OldLogoPath);
 

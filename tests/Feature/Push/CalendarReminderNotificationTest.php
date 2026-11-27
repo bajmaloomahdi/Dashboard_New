@@ -167,7 +167,7 @@ class CalendarReminderNotificationTest extends PushTestCase
     {
         $u = $this->calendarUser();
         $endpoint = $this->subscribe($u);
-        $eventId = $this->dueEvent($u, ['RecurrenceType' => 'DAILY', 'RecurrenceInterval' => 1]);
+        $eventId = $this->dueEvent($u, ['RecurrenceType' => 'DAILY', 'RecurrenceInterval' => 1, 'RecurrenceEndDate' => substr($this->sqlTime(30 * 1440), 0, 10)]);
         $rid = $this->reminderId($eventId, $u);
 
         $this->dispatch();

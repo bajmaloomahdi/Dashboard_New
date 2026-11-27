@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Commerce;
 
+use App\Services\RequestPermissions;
+
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,7 +13,7 @@ class GiftController
 {
     public function page(Request $request)
     {
-        $permissions = array_column(DB::select('EXEC dbo.sp_GetUserPermissions @UserID=?', [$request->user()->getAuthIdentifier()]), 'PermissionCode');
+        $permissions = array_column(RequestPermissions::rows($request->user()->getAuthIdentifier()), 'PermissionCode');
         abort_unless(in_array('COMMERCE_GIFT_VIEW', $permissions, true), 403);
 
         return Inertia::render('Commerce/Gifts', [

@@ -35,6 +35,7 @@ use App\Http\Controllers\Crm\CrmClassificationController;
 use App\Http\Controllers\Crm\CrmContactController;
 use App\Http\Controllers\Crm\CrmDirectoryController;
 use App\Http\Controllers\Crm\CrmGeographyController;
+use App\Http\Controllers\Crm\GeoMapStatisticsController;
 use App\Http\Controllers\Crm\CrmInteractionController;
 use App\Http\Controllers\Crm\CrmProductCategoryController;
 use App\Http\Controllers\Crm\CrmPartyClassificationController;
@@ -73,14 +74,45 @@ Route::middleware('guest')->group(function () {
 
 // --- مسیرهای احراز هویت‌شده ---
 Route::middleware('auth')->group(function () {
+    Route::get('/geo-map', function () {
+        abort_unless(app()->environment(['local', 'development', 'testing']), 404);
+        $menus = DB::select('EXEC dbo.sp_GetUserMenus @UserID = ?', [auth()->id()]);
+        abort_unless(collect($menus)->contains(
+            fn ($menu) => trim((string) ($menu->Url ?? ''), '/') === 'geo-map'
+        ), 403);
+
+        return \Inertia\Inertia::render('GeoMap/Index');
+    })->name('geo-map.preview');
+    Route::get('/geo-map/options', [GeoMapStatisticsController::class, 'options'])->name('geo-map.options');
+    Route::post('/geo-map/statistics', [GeoMapStatisticsController::class, 'statistics'])->name('geo-map.statistics');
     Route::prefix('shop')->controller(ShopController::class)->group(function () {
         Route::get('/', 'page')->name('shop');
+        Route::get('/checkout', 'checkout')->name('shop.checkout');
+        Route::post('/checkout/groups', 'checkoutGroups')->name('shop.checkout.groups');
+        Route::post('/checkout/calculate', 'calculateCheckout')->name('shop.checkout.calculate');
+        Route::post('/checkout/confirm', 'confirmCheckout')->name('shop.checkout.confirm');
+        Route::get('/orders', 'orders')->name('shop.orders');
+        Route::get('/banners/{banner}', 'bannerImage')->name('shop.banner-image');
         Route::get('/catalog', 'catalog')->name('shop.catalog');
         Route::get('/catalog/creation-dates', 'creationDates')->name('shop.creation-dates');
         Route::get('/brands/{brand}/logo', 'brandLogo')->whereNumber('brand')->name('shop.brand-logo');
         Route::get('/products/{product}', 'product')->whereNumber('product')->name('shop.product');
         Route::get('/products/{product}/images/{file}', 'image')->whereNumber(['product', 'file'])->name('shop.image');
     });
+    Route::prefix('commerce/shop-banners')->controller(ShopController::class)->group(function () {
+        Route::get('/', 'manageBanners')->name('commerce.shop-banners');
+        Route::post('/', 'addBanner')->name('commerce.shop-banners.store');
+        Route::patch('/{banner}', 'updateBannerLink')->name('commerce.shop-banners.link');
+        Route::patch('/{banner}/order', 'updateBannerOrder')->name('commerce.shop-banners.order');
+        Route::delete('/{banner}', 'removeBanner')->name('commerce.shop-banners.destroy');
+    });
+    Route::prefix('commerce/checkout')->controller(ShopController::class)->group(function () {
+        Route::get('/', 'marketerCheckout')->name('commerce.checkout.page');
+        Route::get('/options', 'marketerCheckoutOptions')->name('commerce.checkout.options');
+        Route::post('/calculate', 'calculateCheckout')->name('commerce.checkout.calculate');
+        Route::post('/confirm', 'confirmCheckout')->name('commerce.checkout.confirm');
+    });
+    Route::get('/commerce/received-orders', [ShopController::class, 'receivedOrders'])->name('commerce.received-orders');
     Route::prefix('commerce/order-simulator')->controller(OrderSimulatorController::class)->group(function () {
         Route::get('/', 'page')->name('commerce.order-simulator');
         Route::get('/lookups', 'lookups');
@@ -145,6 +177,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/{product}/files/{file}', 'download')->whereNumber(['product', 'file']);
         Route::delete('/{product}/files/{file}', 'removeFile')->whereNumber(['product', 'file']);
         Route::put('/{product}/images/order', 'imageOrder')->whereNumber('product');
+        Route::put('/{product}/shop-visibility', 'shopVisibility')->whereNumber('product');
     });
     Route::get('/commerce/packaging', \App\Http\Controllers\Commerce\PackagingController::class)
         ->name('commerce.packaging');
@@ -577,6 +610,12 @@ Route::middleware('auth')->group(function () {
             ->whereNumber('activityId')->name('classification.activities.toggle');
 
         Route::get('geography', [CrmGeographyController::class, 'page'])->name('geography.page');
+        Route::get('geography/map-mappings', [CrmGeographyController::class, 'mapMappings'])->name('geography.map-mappings.index');
+        Route::post('geography/map-mappings', [CrmGeographyController::class, 'saveMapMappings'])->name('geography.map-mappings.save');
+        Route::post('geography/map-connections', [CrmGeographyController::class, 'saveMapConnections'])->name('geography.map-connections.save');
+        Route::get('geography/map-city-points', [CrmGeographyController::class, 'cityPoints'])->name('geography.city-points.index');
+        Route::get('geography/map-city-points/{cityId}', [CrmGeographyController::class, 'cityPointOptions'])->whereNumber('cityId')->name('geography.city-points.options');
+        Route::post('geography/map-city-points', [CrmGeographyController::class, 'saveCityPoints'])->name('geography.city-points.save');
         Route::get('geography/provinces', [CrmGeographyController::class, 'provincesIndex'])->name('geography.provinces.index');
         Route::post('geography/provinces', [CrmGeographyController::class, 'provincesStore'])->name('geography.provinces.store');
         Route::post('geography/provinces/{provinceId}/toggle', [CrmGeographyController::class, 'provincesToggle'])

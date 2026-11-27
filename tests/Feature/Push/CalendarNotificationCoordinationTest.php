@@ -184,7 +184,7 @@ class CalendarNotificationCoordinationTest extends PushTestCase
         $ep = $this->subscribe($user);
         // سری روزانه از ۳ روز پیش؛ یادآوریِ وقوعِ اول هرگز تأیید نشده
         $start = Carbon::parse($this->sqlTime(-3 * 1440))->setTime(9, 0);
-        $eventId = $this->meeting($user, [], ['StartDateTime' => $start->toDateTimeString(), 'EndDateTime' => $start->copy()->addHour()->toDateTimeString(), 'RecurrenceType' => 'DAILY']);
+        $eventId = $this->meeting($user, [], ['StartDateTime' => $start->toDateTimeString(), 'EndDateTime' => $start->copy()->addHour()->toDateTimeString(), 'RecurrenceType' => 'DAILY', 'RecurrenceEndDate' => $start->copy()->addMonth()->toDateString()]);
         DB::insert("INSERT INTO dbo.Reminders (EntityType, EntityID, UserID, OffsetMinutes, RemindAt, IsSent, IsActive, CreatedByUserID) VALUES (N'CALENDAR_EVENT', ?, ?, 15, ?, 0, 1, ?)",
             [$eventId, $user, $start->copy()->subMinutes(15)->toDateTimeString(), $user]);
 
@@ -204,7 +204,7 @@ class CalendarNotificationCoordinationTest extends PushTestCase
     {
         $user = $this->calendarUser();
         $start = Carbon::parse($this->sqlTime(-10 * 1440))->setTime(8, 0);
-        $eventId = $this->meeting($user, [], ['StartDateTime' => $start->toDateTimeString(), 'EndDateTime' => $start->copy()->addMinutes(30)->toDateTimeString(), 'RecurrenceType' => 'WEEKLY']);
+        $eventId = $this->meeting($user, [], ['StartDateTime' => $start->toDateTimeString(), 'EndDateTime' => $start->copy()->addMinutes(30)->toDateTimeString(), 'RecurrenceType' => 'WEEKLY', 'RecurrenceEndDate' => $start->copy()->addMonth()->toDateString()]);
         DB::insert("INSERT INTO dbo.Reminders (EntityType, EntityID, UserID, OffsetMinutes, RemindAt, IsSent, IsActive, CreatedByUserID) VALUES (N'CALENDAR_EVENT', ?, ?, 0, ?, 0, 1, ?)",
             [$eventId, $user, $start->toDateTimeString(), $user]);
 

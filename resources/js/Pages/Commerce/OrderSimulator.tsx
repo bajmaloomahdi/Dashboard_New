@@ -1,5 +1,5 @@
 import { Head } from '@inertiajs/react';
-import { CalculatorOutlined, PlusOutlined } from '@ant-design/icons';
+import { CalculatorOutlined, PlusOutlined, ShoppingCartOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Select, Space, Table, Tabs, Tag } from 'antd';
 import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
@@ -12,6 +12,7 @@ import QuantitySelect from '../../Components/QuantitySelect';
 import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali';
 
 const api = axios.create({ baseURL: '/commerce/order-simulator', headers: { Accept: 'application/json' } });
+const checkoutApi = axios.create({ baseURL: '/commerce/checkout', headers: { Accept: 'application/json' } });
 const required = [{ required: true, message: 'انتخاب این مقدار الزامی است.' }];
 const number = new Intl.NumberFormat('fa-IR');
 const decimal = new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 4 });
@@ -38,6 +39,54 @@ type Calculation = { complete: boolean; lines: Line[]; awards: Award[]; discount
     giftParticipation: GiftParticipation[];
     giftTotals: Pick<Award, 'GiftProductID' | 'GiftUnitID' | 'GiftProductName' | 'GiftUnit' | 'GiftQuantity'>[];
     summary: { GrossRial: string; LineDiscountRial: string; OrderDiscountRial: string; TotalDiscountRial: string; PayableRial: string } | null };
+type OrderInput = { party: Option; brand?: number; date?: string; payment: 'CASH' | 'NON_CASH'; notes?: string; items: InputLine[] };
+type CheckoutOptions = {
+    products: (Lookup['products'][number] & { units: Omit<Lookup['units'][number], 'ProductID'>[] })[];
+    customers: Lookup['parties'];
+    brands: { BrandID: number; BrandName: string }[];
+};
+type CheckoutGroup = Omit<Calculation, 'giftTotals'> & {
+    group: { BrandID: number; BrandName: string; SupplierName: string; ResponsibleName: string };
+    financial: NonNullable<Line['Financial']>[];
+};
+type CheckoutPreview = { orders: CheckoutGroup[]; quote: string | null; requestId: string };
+type CheckoutConfirmation = Pick<CheckoutPreview, 'quote' | 'requestId'> & {
+    input: { party: number; payment: OrderInput['payment']; notes?: string; items: { productId: number; unitId?: number; quantity?: number }[] };
+};
+
+function checkoutCalculation(order: CheckoutGroup): Calculation {
+    const giftTotals = new Map<string, Calculation['giftTotals'][number]>();
+    for (const gift of order.awards) {
+        const key = gift.GiftProductID + ':' + gift.GiftUnitID;
+        const previous = giftTotals.get(key);
+        giftTotals.set(key, { ...gift, GiftQuantity: String(BigInt(gift.GiftQuantity) + BigInt(previous?.GiftQuantity ?? 0)) });
+    }
+    return {
+        ...order,
+        lines: order.lines.map((line, index) => ({ ...line, Financial: order.financial[index] ?? null })),
+        allocations: order.allocations.map(entry => ({ ...entry, LineID: order.lines[Number(entry.LineID) - 1]?.LineID ?? entry.LineID })),
+        giftTotals: [...giftTotals.values()],
+        summary: order.summary && { ...order.summary,
+            TotalDiscountRial: String(BigInt(order.summary.LineDiscountRial) + BigInt(order.summary.OrderDiscountRial)) },
+    };
+}
+
+function checkoutOverview(calculations: Calculation[]): Calculation {
+    const totals = calculations.every(row => row.summary !== null) ? {
+        GrossRial: '0', LineDiscountRial: '0', OrderDiscountRial: '0', TotalDiscountRial: '0', PayableRial: '0',
+    } : null;
+    if (totals) {
+        for (const calculation of calculations) {
+            for (const key of Object.keys(totals) as (keyof typeof totals)[]) {
+                totals[key] = String(BigInt(totals[key]) + BigInt(calculation.summary![key]));
+            }
+        }
+    }
+    return {
+        complete: calculations.every(row => row.complete), summary: totals, awards: [], discounts: [], giftTotals: [], giftParticipation: [], allocations: [],
+        lines: calculations.flatMap(row => row.lines),
+    };
+}
 type ConditionKind = 'price' | 'gift' | 'discount';
 type ConditionData = {
     document: { Description?: string; StartsOn?: string; EndsOn?: string; EffectiveFrom?: string; EffectiveTo?: string };
@@ -70,7 +119,9 @@ function SimulationDate({ value, onChange }: { value?: string; onChange?: (value
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }} />} />;
 }
 
-export default function OrderSimulator() {
+export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string } = {}) {
+    const checkout = checkoutDate !== undefined;
+    const title = checkout ? 'ثبت سفارش مشتری' : 'شبیه‌ساز سفارش فروش';
     const [form] = Form.useForm();
     const [lookup, setLookup] = useState(empty);
     const [lookupBrand, setLookupBrand] = useState<number>();
@@ -82,6 +133,11 @@ export default function OrderSimulator() {
     const [lookupError, setLookupError] = useState('');
     const [busy, setBusy] = useState(false);
     const [result, setResult] = useState<Calculation>();
+    const [orderResults, setOrderResults] = useState<{ group: CheckoutGroup['group']; result: Calculation }[]>([]);
+    const [confirmation, setConfirmation] = useState<CheckoutConfirmation>();
+    const [confirming, setConfirming] = useState(false);
+    const [receipt, setReceipt] = useState('');
+    const checkoutUnits = useRef(new Map<number, Lookup['units']>());
     const request = useRef<AbortController | null>(null);
     const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const inputRevision = useRef(0);
@@ -96,7 +152,27 @@ export default function OrderSimulator() {
             const params = new URLSearchParams({ productSearch, partySearch });
             if (brand != null) params.set('brand', String(brand));
             if (selected) selected.split(',').forEach((id) => params.append('selected[]', id));
-            api.get<Lookup>('/lookups', { params, signal: controller.signal }).then(async ({ data }) => {
+            const lookupRequest = checkout
+                ? checkoutApi.get<CheckoutOptions>('/options', {
+                    params: { brand, customerSearch: partySearch, productSearch }, signal: controller.signal,
+                }).then(({ data }) => {
+                    if (!controller.signal.aborted) {
+                        for (const product of data.products) {
+                            checkoutUnits.current.set(Number(product.ProductID), product.units.map(unit => ({ ...unit, ProductID: product.ProductID })));
+                        }
+                        const keep = new Set([...data.products.map(row => Number(row.ProductID)), ...selected.split(',').map(Number)]);
+                        for (const id of checkoutUnits.current.keys()) {
+                            if (!keep.has(id)) checkoutUnits.current.delete(id);
+                        }
+                    }
+                    return { data: {
+                        products: data.products, parties: data.customers,
+                        brands: data.brands.map(row => ({ BrandID: row.BrandID, Name: row.BrandName })),
+                        units: [...checkoutUnits.current.values()].flat(),
+                    } };
+                })
+                : api.get<Lookup>('/lookups', { params, signal: controller.signal });
+            lookupRequest.then(async ({ data }) => {
                 if (controller.signal.aborted) return;
                 setLookup(data);
                 setLookupBrand(brand);
@@ -106,7 +182,7 @@ export default function OrderSimulator() {
                 const pending = (form.getFieldValue('items') ?? []) as InputLine[];
                 const ids = [...new Set(pending.flatMap((item) => item?.product && item.quantity == null
                     && eligibleProducts.has(item.product.value) && !defaults.current.has(item.product.value) ? [item.product.value] : []))];
-                await Promise.all(ids.map(async (id) => {
+                await Promise.all((checkout ? [] : ids).map(async (id) => {
                     const { data: response } = await api.get<{ quantity: number }>('/products/' + id + '/defaults', { signal: controller.signal });
                     if (!controller.signal.aborted) defaults.current.set(id, response.quantity);
                 }));
@@ -114,13 +190,14 @@ export default function OrderSimulator() {
                 const currentItems = (form.getFieldValue('items') ?? []) as InputLine[];
                 currentItems.forEach((item, index) => {
                     if (!item?.product) return;
-                    if (brand != null && selected.split(',').includes(String(item.product.value)) && !eligibleProducts.has(item.product.value)) {
+                    if (!checkout && brand != null && selected.split(',').includes(String(item.product.value)) && !eligibleProducts.has(item.product.value)) {
                         form.setFieldValue(['items', index, 'product'], undefined);
                         form.setFieldValue(['items', index, 'unitId'], undefined);
                         changed = true;
                         return;
                     }
-                    const defaultUnit = baseUnit(data.units, item.product.value);
+                    const defaultUnit = baseUnit(data.units, item.product.value) ?? (checkout
+                        ? data.units.find(unit => Number(unit.ProductID) === item.product?.value) : undefined);
                     if (item.quantity == null && defaults.current.has(item.product.value)) {
                         const useBase = defaultUnit && (item.unitId == null || Number(item.unitId) === Number(defaultUnit.PackagingTypeID));
                         form.setFieldValue(['items', index, 'quantity'], useBase ? defaults.current.get(item.product.value) : 1);
@@ -132,10 +209,10 @@ export default function OrderSimulator() {
                     changed = true;
                 });
                 if (changed) scheduleCalculation();
-            }).catch((failure) => { if (!controller.signal.aborted) setLookupError(statusText(failure)); });
+            }).catch((failure) => { if (!controller.signal.aborted) setLookupError(requestError(failure)); });
         }, 180);
         return () => { clearTimeout(timer); controller.abort(); };
-    }, [productSearch, partySearch, selected, brand, form, selectionRevision]);
+    }, [productSearch, partySearch, selected, brand, form, selectionRevision, checkout]);
     useEffect(() => () => {
         request.current?.abort();
         if (autoTimer.current !== null) clearTimeout(autoTimer.current);
@@ -150,10 +227,13 @@ export default function OrderSimulator() {
         request.current = null;
         setBusy(false);
         setResult(undefined);
+        setOrderResults([]);
+        setConfirmation(undefined);
         setError('');
     }
 
     function scheduleCalculation() {
+        setReceipt('');
         invalidate();
         const revision = inputRevision.current;
         autoTimer.current = setTimeout(() => {
@@ -170,21 +250,51 @@ export default function OrderSimulator() {
         return option && !options.some((entry) => entry.value === option.value) ? [option, ...options] : options;
     }
 
-    async function calculate(values: { party: Option; brand?: number; date: string; payment: 'CASH' | 'NON_CASH'; items: InputLine[] }) {
+    const requestError = (error: unknown) => checkout && axios.isAxiosError(error)
+        ? error.response?.data?.message ?? 'ارتباط با سرور برقرار نشد.' : statusText(error);
+
+    async function calculate(values: OrderInput) {
         invalidate();
         const controller = new AbortController();
         request.current = controller;
         setBusy(true);
         try {
-            const response = await api.post<Calculation>('/calculate', {
-                ...values, party: values.party.value,
-                items: values.items.map((item) => ({ productId: item.product!.value, unitId: item.unitId, quantity: item.quantity })),
-            }, { signal: controller.signal });
-            if (!controller.signal.aborted) setResult(response.data);
+            const items = values.items.map(item => ({ productId: item.product!.value, unitId: item.unitId, quantity: item.quantity }));
+            if (checkout) {
+                const input = { party: values.party.value, payment: values.payment, notes: values.notes, items };
+                const { data } = await checkoutApi.post<CheckoutPreview>('/calculate', input, { signal: controller.signal });
+                if (controller.signal.aborted) return;
+                const orders = data.orders.map(order => ({ group: order.group, result: checkoutCalculation(order) }));
+                setOrderResults(orders);
+                setResult(checkoutOverview(orders.map(order => order.result)));
+                setConfirmation({ input, quote: data.quote, requestId: data.requestId });
+            } else {
+                const response = await api.post<Calculation>('/calculate', { ...values, party: values.party.value, items }, { signal: controller.signal });
+                if (!controller.signal.aborted) setResult(response.data);
+            }
         } catch (failure) {
-            if (!controller.signal.aborted) setError(statusText(failure));
+            if (!controller.signal.aborted) setError(requestError(failure));
         } finally {
             if (request.current === controller) { request.current = null; setBusy(false); }
+        }
+    }
+
+    async function confirmOrder() {
+        if (!confirmation?.quote || confirming || busy) return;
+        setConfirming(true);
+        setError('');
+        try {
+            const { data } = await checkoutApi.post<{ orders: { OrderID: string }[] }>('/confirm', {
+                ...confirmation.input, quote: confirmation.quote, requestId: confirmation.requestId,
+            });
+            form.setFieldValue('items', [{ quantity: 1 }]);
+            form.setFieldValue('notes', undefined);
+            invalidate();
+            setReceipt('سفارش‌های ثبت‌شده ' + data.orders.map(order => order.OrderID).join('، '));
+        } catch (failure) {
+            setError(requestError(failure));
+        } finally {
+            setConfirming(false);
         }
     }
 
@@ -194,34 +304,44 @@ export default function OrderSimulator() {
     const partyOptions = lookup.parties.map((item) => ({ value: Number(item.PartyID), label: item.DisplayName }));
     const byLine = new Map(result?.lines.map((line) => [Number(line.LineID), line]));
     const byRule = new Map(result?.discounts.map((discount) => [Number(discount.RuleID), discount]));
-    const percentageForLine = (lineId: number) => result?.allocations.flatMap((entry) => {
-        const discount = byRule.get(Number(entry.RuleID));
-        return Number(entry.LineID) === lineId && entry.AllocatedRial != null && discount?.Kind === 'PERCENT'
-            ? [decimal.format(Number(discount.DefinedValue)) + '٪'] : [];
-    }).join('، ');
+    const percentageForLine = (lineId: number) => {
+        const order = orderResults.find(item => item.result.lines.some(line => Number(line.LineID) === lineId))?.result;
+        return (order ?? result)?.allocations.flatMap((entry) => {
+            const discount = order ? order.discounts.find(row => Number(row.RuleID) === Number(entry.RuleID)) : byRule.get(Number(entry.RuleID));
+            return Number(entry.LineID) === lineId && entry.AllocatedRial != null && discount?.Kind === 'PERCENT' && discount.DefinedValue != null
+                ? [decimal.format(Number(discount.DefinedValue)) + '٪'] : [];
+        }).join('، ');
+    };
+
+    const partyField = <Form.Item name="party" label="مشتری" rules={required}>
+        <Select labelInValue showSearch filterOption={false} onSearch={setPartySearch} style={{ minWidth: 240 }}
+            placeholder="جست‌وجوی طرف‌حساب" options={withSelected(partyOptions, party)} />
+    </Form.Item>;
 
     return <MainLayout>
-        <Head title="شبیه‌ساز سفارش فروش" />
+        <Head title={title} />
         <section dir="rtl">
-            <PageHeader title="شبیه‌ساز سفارش فروش" icon={<CalculatorOutlined />} />
+            <PageHeader title={title} icon={checkout ? <ShoppingCartOutlined /> : <CalculatorOutlined />} />
             <Space direction="vertical" size="middle" style={{ width: '100%' }}>
                 {lookupError && <Alert type="error" showIcon message={lookupError} />}
                 {error && <Alert type="error" showIcon message={error} />}
-                <Card title="سفارش آزمایشی">
+                {receipt && <Alert type="success" showIcon message={receipt} />}
+                <Card title={checkout ? 'سفارش مشتری' : 'سفارش آزمایشی'}>
                     <Form form={form} layout="vertical" initialValues={{ items: [{ quantity: 1 }] }}
-                        onValuesChange={scheduleCalculation} onFinish={calculate}>
+                        disabled={confirming} onValuesChange={scheduleCalculation} onFinish={calculate}>
                         <Space wrap align="baseline">
-                            <Form.Item name="party" label="مشتری" rules={required}>
-                                <Select labelInValue showSearch filterOption={false} onSearch={setPartySearch} style={{ minWidth: 240 }}
-                                    placeholder="جست‌وجوی طرف‌حساب" options={withSelected(partyOptions, party)} />
-                            </Form.Item>
+                            {!checkout && partyField}
                             <Form.Item name="brand" label="برند"><Select allowClear showSearch optionFilterProp="label" style={{ minWidth: 150 }}
+                                onChange={() => { if (checkout) { form.setFieldValue('party', undefined); setPartySearch(''); setProductSearch(''); } }}
                                 options={lookup.brands.map((row) => ({ value: Number(row.BrandID), label: row.Name }))} /></Form.Item>
-                            <Form.Item name="date" label="تاریخ سفارش" rules={required}><SimulationDate /></Form.Item>
+                            {checkout && partyField}
+                            {checkout ? <Form.Item label="تاریخ سفارش"><Input aria-label="تاریخ سفارش" readOnly value={gregorianToJalaliDisplay(checkoutDate)} /></Form.Item>
+                                : <Form.Item name="date" label="تاریخ سفارش" rules={required}><SimulationDate /></Form.Item>}
                             <Form.Item name="payment" label="نحوه پرداخت" rules={[{ required: true, message: 'نحوه پرداخت را انتخاب کنید.' }]}>
                                 <Select placeholder="انتخاب کنید" style={{ minWidth: 135 }}
                                 options={[{ value: 'CASH', label: 'نقدی' }, { value: 'NON_CASH', label: 'غیرنقدی' }]} /></Form.Item>
                         </Space>
+                        {checkout && <Form.Item name="notes" label="توضیحات"><Input.TextArea maxLength={1000} autoSize={{ minRows: 1, maxRows: 4 }} /></Form.Item>}
                         <Form.List name="items">{(fields, { add, remove }) => <>
                             <Table dataSource={fields} rowKey="key" size="small" pagination={false} scroll={{ x: 1160 }}
                                 summary={() => <Table.Summary.Row style={{ fontWeight: 700 }}>
@@ -233,16 +353,17 @@ export default function OrderSimulator() {
                                         ? amount(BigInt(result.summary.PayableRial) + BigInt(result.summary.OrderDiscountRial)) : '—'}</Table.Summary.Cell>
                                     <Table.Summary.Cell index={9} />
                                 </Table.Summary.Row>}
-                                onRow={(_, index) => ({ style: byLine.get((index ?? 0) + 1)?.Price.Status === 'NO_VALID_PRICE' ? { background: 'rgba(255, 160, 58, 0.16)' } : undefined })}
+                                onRow={(_, index) => ({ style: byLine.get((index ?? 0) + 1)?.UnitPrice === null ? { background: 'rgba(255, 160, 58, 0.16)' } : undefined })}
                                 columns={[
                                     { title: 'ردیف', width: 55, render: (_, __, index) => number.format(index + 1) },
                                     { title: 'کالا', width: 215, render: (_, { name }) => <Form.Item name={[name, 'product']} rules={required} style={{ margin: 0 }}>
                                         <Select labelInValue showSearch filterOption={false} onSearch={setProductSearch} placeholder="جست‌وجوی کالا" disabled={lookupBrand !== brand}
                                             options={withSelected(productOptions, items?.[name]?.product)}
                                             onChange={(product: Option) => {
-                                                const unit = baseUnit(lookup.units, product.value);
+                                                const unit = baseUnit(lookup.units, product.value) ?? (checkout
+                                                    ? lookup.units.find(row => Number(row.ProductID) === product.value) : undefined);
                                                 form.setFieldValue(['items', name, 'unitId'], unit ? Number(unit.PackagingTypeID) : undefined);
-                                                form.setFieldValue(['items', name, 'quantity'], undefined);
+                                                form.setFieldValue(['items', name, 'quantity'], checkout ? 1 : undefined);
                                                 setSelectionRevision((revision) => revision + 1);
                                                 scheduleCalculation();
                                             }} />
@@ -253,7 +374,7 @@ export default function OrderSimulator() {
                                                 .map((unit) => ({ value: Number(unit.PackagingTypeID), label: unit.Name }))} />
                                     </Form.Item> },
                                     { title: 'تعداد', width: 85, render: (_, { name }) => <Form.Item name={[name, 'quantity']} rules={required} style={{ margin: 0 }}>
-                                        <QuantitySelect max={100} label={'تعداد ردیف ' + (name + 1)} />
+                                        <QuantitySelect max={100} label={'تعداد ردیف ' + (name + 1)} disabled={confirming} />
                                     </Form.Item> },
                                     { title: 'قیمت واحد (ریال)', width: 130, render: (_, __, index) => {
                                         const line = byLine.get(index + 1);
@@ -269,18 +390,22 @@ export default function OrderSimulator() {
                             <Space wrap style={{ marginTop: 12 }}>
                                 <Button icon={<PlusOutlined />} disabled={fields.length >= 500} onClick={() => { add({ quantity: 1 }); scheduleCalculation(); }}>افزودن قلم</Button>
                                 <Button type="primary" htmlType="submit" loading={busy}>محاسبه سفارش</Button>
-                                <Button onClick={() => { form.resetFields(); setProductSearch(''); setPartySearch(''); invalidate(); }}>بازنشانی</Button>
+                                <Button onClick={() => { form.resetFields(); setProductSearch(''); setPartySearch(''); setReceipt(''); invalidate(); }}>بازنشانی</Button>
+                                {checkout && <Button disabled={!confirmation?.quote || busy} loading={confirming} onClick={() => void confirmOrder()}>تأیید و ثبت سفارش‌ها</Button>}
                             </Space>
                         </>}</Form.List>
                     </Form>
                 </Card>
-                {result && <SimulationResult calculation={result} />}
+                {checkout ? orderResults.map(({ group, result }) => <Card key={group.BrandID} title={group.BrandName}
+                    extra={group.SupplierName + ' · ' + group.ResponsibleName}>
+                    <Space direction="vertical" style={{ width: '100%' }}><SimulationResult calculation={result} showConditions={false} /></Space>
+                </Card>) : result && <SimulationResult calculation={result} />}
             </Space>
         </section>
     </MainLayout>;
 }
 
-function SimulationResult({ calculation }: { calculation: Calculation }) {
+function SimulationResult({ calculation, showConditions = true }: { calculation: Calculation; showConditions?: boolean }) {
     const { summary, awards, discounts, allocations, giftTotals, giftParticipation, lines } = calculation;
     const [openGift, setOpenGift] = useState<React.Key>();
     const [openDiscount, setOpenDiscount] = useState<React.Key>();
@@ -325,8 +450,8 @@ function SimulationResult({ calculation }: { calculation: Calculation }) {
                     expandable={{ expandedRowRender: giftDetails, expandedRowKeys: openGift === undefined ? [] : [openGift], showExpandColumn: false }}
                     size="small" pagination={false} scroll={{ x: 850 }} columns={[
                         { title: 'کالای جایزه', dataIndex: 'GiftProductName' }, { title: 'واحد', dataIndex: 'GiftUnit' },
-                        { title: 'تعداد', dataIndex: 'GiftQuantity', render: amount }, { title: 'بخشنامه', render: (_, row) => <Button type="link" onClick={() => setCondition({ kind: 'gift', document: row.DocumentID, rule: row.RuleID })}>{row.DocumentID}</Button> },
-                        { title: 'مدل و نسخه', render: (_, row) => row.ModelTitle + ' · ' + row.VersionNumber },
+                        { title: 'تعداد', dataIndex: 'GiftQuantity', render: amount }, { title: 'بخشنامه', render: (_, row) => showConditions ? <Button type="link" onClick={() => setCondition({ kind: 'gift', document: row.DocumentID, rule: row.RuleID })}>{row.DocumentID}</Button> : row.DocumentID },
+                        { title: 'مدل و نسخه', render: (_, row) => row.ModelTitle ? row.ModelTitle + ' · ' + row.VersionNumber : row.ModelVersionID },
                         { title: 'قانون', dataIndex: 'RuleID' }, { title: 'پله', dataIndex: 'TierID' }, { title: 'اولویت', dataIndex: 'Priority' },
                         { title: 'عملیات', render: (_, row) => <Button size="small" onClick={() => setOpenGift(openGift === giftKey(row) ? undefined : giftKey(row))}>
                             {openGift === giftKey(row) ? 'بستن جزئیات' : 'جزئیات'}
@@ -340,8 +465,8 @@ function SimulationResult({ calculation }: { calculation: Calculation }) {
                             { title: 'مبنای محاسبه (ریال)', dataIndex: 'CalculationBase', render: amount },
                             { title: 'مقدار تعریف‌شده', render: (_, row) => row.DefinedValue == null ? '—' : row.Kind === 'PERCENT'
                                 ? decimal.format(Number(row.DefinedValue)) + '٪' : amount(row.DefinedValue.split('.')[0]) + ' ریال' },
-                            { title: 'تخفیف (ریال)', dataIndex: 'DiscountRial', render: amount }, { title: 'بخشنامه', render: (_, row) => <Button type="link" onClick={() => setCondition({ kind: 'discount', document: row.DocumentID, rule: row.RuleID })}>{row.DocumentID}</Button> },
-                            { title: 'مدل و نسخه', render: (_, row) => row.ModelTitle + ' · ' + row.VersionNumber },
+                            { title: 'تخفیف (ریال)', dataIndex: 'DiscountRial', render: amount }, { title: 'بخشنامه', render: (_, row) => showConditions ? <Button type="link" onClick={() => setCondition({ kind: 'discount', document: row.DocumentID, rule: row.RuleID })}>{row.DocumentID}</Button> : row.DocumentID },
+                            { title: 'مدل و نسخه', render: (_, row) => row.ModelTitle ? row.ModelTitle + ' · ' + row.VersionNumber : row.ModelVersionID },
                             { title: 'قانون', dataIndex: 'RuleID' }, { title: 'پله', dataIndex: 'TierID' }, { title: 'اولویت', dataIndex: 'Priority' },
                             { title: 'عملیات', render: (_, row) => <Button size="small" onClick={() => setOpenDiscount(openDiscount === row.RuleID ? undefined : row.RuleID)}>
                                 {openDiscount === row.RuleID ? 'بستن جزئیات' : 'جزئیات'}
@@ -358,13 +483,13 @@ function SimulationResult({ calculation }: { calculation: Calculation }) {
                     pagination={false} scroll={{ x: 700 }} columns={[
                         { title: 'ردیف', dataIndex: 'LineID' }, { title: 'کالا', dataIndex: 'ProductName' },
                         { title: 'نتیجه قیمت‌گذاری', render: (_, row) => row.UnitPrice == null ? <Tag color="orange">قیمت معتبر موجود نیست</Tag>
-                            : ruleLabel[row.Price.PriceReason!] || 'قیمت معتبر' },
-                        { title: 'بخشنامه قیمت', render: (_, row) => row.Price.SaleDocumentID && row.Price.SaleItemID
-                            ? <Button type="link" onClick={() => setCondition({ kind: 'price', document: row.Price.SaleDocumentID!, rule: row.Price.SaleItemID! })}>{row.Price.SaleDocumentID}</Button> : '—' },
-                        { title: 'قلم قیمت', render: (_, row) => row.Price.SaleItemID ?? '—' },
-                        { title: 'مجموع تعداد کالا برای قیمت‌گذاری', render: (_, row) => amount(row.Price.BaseQuantity) },
+                            : ruleLabel[row.Price?.PriceReason!] || 'قیمت معتبر' },
+                        { title: 'بخشنامه قیمت', render: (_, row) => showConditions && row.Price?.SaleDocumentID && row.Price?.SaleItemID
+                            ? <Button type="link" onClick={() => setCondition({ kind: 'price', document: row.Price.SaleDocumentID!, rule: row.Price.SaleItemID! })}>{row.Price.SaleDocumentID}</Button> : row.Price?.SaleDocumentID ?? '—' },
+                        { title: 'قلم قیمت', render: (_, row) => row.Price?.SaleItemID ?? '—' },
+                        { title: 'مجموع تعداد کالا برای قیمت‌گذاری', render: (_, row) => amount(row.Price?.BaseQuantity) },
                     ]} />
-                    {(awards.length > 0 || discounts.length > 0) && <Space wrap>
+                    {showConditions && (awards.length > 0 || discounts.length > 0) && <Space wrap>
                         {awards.map((row) => <Button key={'gift-' + giftKey(row)} onClick={() => setCondition({ kind: 'gift', document: row.DocumentID, rule: row.RuleID })}>
                             شرایط جایزه · بخشنامه {row.DocumentID} · قانون {row.RuleID}
                         </Button>)}

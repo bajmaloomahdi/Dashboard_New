@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Crm;
 
+use App\Services\RequestPermissions;
+
 use App\Http\Controllers\Controller;
 use App\Services\Crm\Exceptions\CrmDuplicateNameException;
 use App\Services\Crm\Exceptions\CrmException;
@@ -16,9 +18,6 @@ use Illuminate\Support\Facades\DB;
  */
 abstract class CrmApiController extends Controller
 {
-    /** @var array<int,string[]> */
-    private array $permissionCache = [];
-
     protected function actorId(): int
     {
         return (int) Auth::id();
@@ -29,12 +28,7 @@ abstract class CrmApiController extends Controller
     {
         $userId = (int) Auth::id();
 
-        if (! isset($this->permissionCache[$userId])) {
-            $rows = DB::select('EXEC sp_GetUserPermissions @UserID = ?', [$userId]);
-            $this->permissionCache[$userId] = collect($rows)->pluck('PermissionCode')->all();
-        }
-
-        return $this->permissionCache[$userId];
+        return collect(RequestPermissions::rows($userId))->pluck('PermissionCode')->all();
     }
 
     protected function userCan(string $code): bool

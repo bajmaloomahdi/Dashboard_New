@@ -1,0 +1,147 @@
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+final class AttachmentBatch
+{
+    public static function store(array $files, string $directory, callable $write): mixed
+    {
+        $prepared = [];
+        try {
+            foreach ($files as $file) {
+                $extension = $file->guessExtension();
+                $name = Str::random(40) . ($extension ? '.' . $extension : '');
+                $prepared[] = self::prepare($file, $directory, $name, 'public') + [
+                    'name' => $file->getClientOriginalName(),
+                    'extension' => $file->getClientOriginalExtension(),
+                    'size' => $file->getSize(),
+                ];
+            }
+
+            return DB::transaction(fn () => $write($prepared));
+        } catch (\Throwable $error) {
+            foreach ($prepared as $file) {
+                self::cleanup($file['uploadId']);
+            }
+            throw $error;
+        }
+    }
+
+    /** @return array{uploadId:string,path:string} */
+    public static function prepare(UploadedFile $file, string $directory, string $name, string $disk): array
+    {
+        $path = $directory . '/' . $name;
+        $uploadId = self::track($disk, $path);
+        try {
+            if (!$file->storeAs($directory, $name, $disk)) {
+                throw ValidationException::withMessages(['attachments' => 'ذخیرهٔ فایل روی سرور انجام نشد.']);
+            }
+        } catch (\Throwable $error) {
+            self::cleanup($uploadId);
+            throw $error;
+        }
+
+        return ['uploadId' => $uploadId, 'path' => $path];
+    }
+
+    public static function discard(array $files, bool $alreadyScheduled = false): void
+    {
+        foreach ($files as $file) {
+            self::cleanup($file['uploadId'], $alreadyScheduled);
+        }
+    }
+
+    public static function scheduleDiscard(array $files): void
+    {
+        foreach ($files as $file) {
+            self::requestCleanup($file['uploadId']);
+        }
+    }
+
+    public static function commit(string $uploadId): void
+    {
+        DB::statement('EXEC dbo.sp_CommitAttachmentUpload @UploadID = ?', [$uploadId]);
+    }
+
+    public static function retire(string $disk, ?string $path): ?string
+    {
+        return $path !== null && self::managedPath($disk, $path) ? self::track($disk, $path) : null;
+    }
+
+    private static function track(string $disk, string $path): string
+    {
+        $uploadId = (string) Str::uuid();
+        DB::statement('EXEC dbo.sp_TrackAttachmentUpload @UploadID = ?, @FilePath = ?, @DiskName = ?', [$uploadId, $path, $disk]);
+
+        return $uploadId;
+    }
+
+    private static function managedPath(string $disk, string $path): bool
+    {
+        $prefix = match ($disk) {
+            'public' => '(?:messages/(?:uploads|[0-9]+)|projects/[0-9]+)',
+            'local' => '(?:commerce/products|calendar/event-attachments/[0-9]+|crm/(?:brands|(?:party-images|party-attachments)/[0-9]+|interactions/(?:uploads|[0-9]+)))',
+            default => null,
+        };
+
+        return $prefix !== null && preg_match('~\A'.$prefix.'/[A-Za-z0-9]{40}(?:\.[A-Za-z0-9]+)?\z~', $path) === 1;
+    }
+
+    public static function cleanup(?string $uploadId = null, bool $alreadyScheduled = false): void
+    {
+        $owner = (string) Str::uuid();
+        try {
+            if ($uploadId !== null && !$alreadyScheduled) {
+                self::requestCleanup($uploadId);
+            }
+            $rows = $uploadId === null
+                ? DB::select('EXEC dbo.sp_ClaimAttachmentCleanup @Owner = ?', [$owner])
+                : self::claimOne($owner, $uploadId);
+            foreach ($rows as $row) {
+                if (!self::managedPath($row->DiskName, $row->FilePath)) {
+                    report(new \RuntimeException('Unexpected pending attachment path.'));
+                    continue;
+                }
+                $disk = Storage::disk($row->DiskName);
+                if ($disk->delete($row->FilePath) || !$disk->exists($row->FilePath)) {
+                    DB::statement('EXEC dbo.sp_CompleteAttachmentCleanup @Owner = ?, @UploadID = ?', [$owner, $row->UploadID]);
+                }
+            }
+        } catch (\Throwable $error) {
+            report($error);
+        }
+    }
+
+    private static function requestCleanup(string $uploadId): void
+    {
+        DB::statement('EXEC dbo.sp_RequestAttachmentCleanup @UploadID = ?', [$uploadId]);
+    }
+
+    private static function claimOne(string $owner, string $uploadId): array
+    {
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                return DB::select('EXEC dbo.sp_ClaimAttachmentCleanupOne @Owner = ?, @UploadID = ?', [$owner, $uploadId]);
+            } catch (QueryException $error) {
+                if ($attempt === 3 || (int) ($error->errorInfo[1] ?? 0) !== 1222) {
+                    throw $error;
+                }
+                usleep(random_int(15_000, 40_000));
+            }
+        }
+    }
+
+    public static function requireSuccess(?object $result, string $field = 'attachments'): void
+    {
+        if (empty($result->Success)) {
+            throw ValidationException::withMessages([$field => $result->Message ?? 'ثبت ضمیمه انجام نشد.']);
+        }
+    }
+}

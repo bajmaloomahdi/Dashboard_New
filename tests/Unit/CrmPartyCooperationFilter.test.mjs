@@ -20,6 +20,7 @@ const result = await build({
     },
     bundle: true,
     write: false,
+    loader: { '.css': 'empty' },
     platform: 'node',
     format: 'cjs',
     jsx: 'automatic',
@@ -39,6 +40,7 @@ const result = await build({
                 NotificationModal: `export default function NotificationModal() { return null; }`,
                 CrmDeleteButton: `export default function CrmDeleteButton() { return null; }`,
                 ListViewToggle: `import { getFixture } from 'crm-render-fixture';
+                    export { useCardPage } from '${root.replaceAll('\\', '/')}/resources/js/Components/Crm/ListViewToggle.tsx';
                     export function useListViewMode() { return [getFixture().viewMode, () => {}]; }
                     export default function ListViewToggle() { return null; }`,
                 crmApi: `export function crmApi() { throw new Error('Unexpected HTTP request'); }`,
@@ -49,7 +51,7 @@ const result = await build({
                     : args.path.split('/').at(-1);
                 return Object.hasOwn(stubs, key) ? { path: key, namespace: 'fixture' } : undefined;
             });
-            builder.onLoad({ filter: /.*/, namespace: 'fixture' }, (args) => ({ contents: stubs[args.path], loader: 'js' }));
+            builder.onLoad({ filter: /.*/, namespace: 'fixture' }, (args) => ({ contents: stubs[args.path], loader: 'js', resolveDir: root }));
         },
     }],
 });
@@ -119,7 +121,7 @@ for (const [value, label] of [[null, 'همه'], [false, 'فعال'], [true, 'پ�
 
     test(`table cooperation filter is independent of toolbar selection ${label}`, () => {
         const html = renderPage('grid', value);
-        assertSelect(html, 'cooperation-filter', 'وضعیت همکاری', label);
+        assert.ok(!html.includes('data-testid="cooperation-filter"'), 'Grid mode hides the card toolbar');
         const header = html.match(/<thead\b[^>]*>([\s\S]*?)<\/thead>/)?.[1];
         assert.ok(header, 'The grid must render an actual table header');
         assertSelect(header, 'cooperation-filter-table', 'وضعیت همکاری جدول');
@@ -140,7 +142,12 @@ test('all five dropdown headers render multi-select comboboxes', () => {
     for (const name of ['ماهیت جدول', 'گروه', 'زیرگروه', 'وضعیت رکورد جدول', 'وضعیت همکاری جدول']) {
         assert.match(header, new RegExp(`<input\\b(?=[^>]*role="combobox")(?=[^>]*aria-label="${name}")[^>]*>`));
     }
-    assert.equal((header.match(/ant-select-multiple\b/g) || []).length, 5);
+    const cells = Array.from(header.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g), ([, cell]) => cell);
+    for (const name of ['ماهیت جدول', 'گروه', 'زیرگروه', 'وضعیت رکورد جدول', 'وضعیت همکاری جدول']) {
+        const cell = cells.find((content) => content.includes('aria-label="' + name + '"'));
+        assert.ok(cell, 'Missing filter cell for ' + name);
+        assert.match(cell, /\bant-select-multiple(?=[\s"])/);
+    }
 });
 
 test('category filters use OR within columns, AND across columns, and match beyond the first page', () => {

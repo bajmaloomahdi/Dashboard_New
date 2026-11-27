@@ -25,6 +25,10 @@ class CalendarRecurrenceOccurrenceTest extends PushTestCase
 
     private function create(int $as, array $data): int
     {
+        if ($data['RecurrenceType'] !== 'NONE') {
+            $data['RecurrenceEndDate'] = Carbon::parse($data['StartDateTime'])->addYear()->toDateString();
+        }
+
         return (int) $this->actingAs(User::find($as))->postJson('/calendar/events', $data + ['Title' => 'جلسهٔ تکراری'])->assertOk()->json('eventId');
     }
 

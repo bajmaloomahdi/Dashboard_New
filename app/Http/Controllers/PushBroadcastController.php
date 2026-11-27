@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\RequestPermissions;
+
 use App\Services\Push\PushBroadcastText;
 use App\Services\Push\PushStore;
 use Illuminate\Http\JsonResponse;
@@ -28,7 +30,7 @@ class PushBroadcastController extends Controller
 
     private function authorizeBroadcast(): void
     {
-        $codes = collect(DB::select('EXEC sp_GetUserPermissions @UserID = ?', [(int) Auth::id()]))->pluck('PermissionCode')->all();
+        $codes = collect(RequestPermissions::rows((int) Auth::id()))->pluck('PermissionCode')->all();
         if (! in_array(self::PERMISSION, $codes, true)) {
             abort(403, 'شما دسترسی لازم برای ارسالِ اعلانِ عمومی را ندارید.');
         }

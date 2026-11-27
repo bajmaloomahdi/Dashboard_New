@@ -2,6 +2,8 @@
 
 namespace App\Services\Crm\Support;
 
+use App\Services\AttachmentBatch;
+
 use App\Services\Crm\Exceptions\CrmValidationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -28,17 +30,12 @@ class CrmBrandLogo
         'webp' => 'image/webp',
     ];
 
-    /** @return array{path: string, mime: string} */
+    /** @return array{uploadId: string, path: string, mime: string} */
     public function store(UploadedFile $file): array
     {
         $mime = $this->validate($file);
         $extension = ['image/png' => 'png', 'image/jpeg' => 'jpg', 'image/webp' => 'webp'][$mime];
-        $path = $file->storeAs(self::DIRECTORY, Str::random(40) . '.' . $extension, self::DISK);
-        if ($path === false) {
-            throw new CrmValidationException('ذخیرهٔ فایلِ لوگو ممکن نشد.');
-        }
-
-        return ['path' => $path, 'mime' => $mime];
+        return AttachmentBatch::prepare($file, self::DIRECTORY, Str::random(40) . '.' . $extension, self::DISK) + ['mime' => $mime];
     }
 
     public function delete(?string $path): void

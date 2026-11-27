@@ -105,6 +105,10 @@
     "src": "node_modules/@neshan-maps-platform/maplibre-sdk/dist/neshan-maplibre-sdk.js",
     "isDynamicEntry": true
   },
+  "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs": {
+    "file": "assets/maplibre-gl-worker-BZdkatZW.mjs",
+    "src": "node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs"
+  },
   "resources/css/app.css": {
     "file": "assets/app-6zskJpN4.css",
     "src": "resources/css/app.css",
@@ -114,16 +118,34 @@
     "file": "assets/raga360-logo-DwJRW0aG.webp",
     "src": "resources/images/raga360-logo.webp"
   },
+  "resources/js/Components/GeoMap/RegionMap.tsx": {
+    "file": "assets/RegionMap-BdKf32qp.js",
+    "name": "RegionMap",
+    "src": "resources/js/Components/GeoMap/RegionMap.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "resources/js/app.tsx"
+    ],
+    "css": [
+      "assets/RegionMap-AgMWWGR8.css"
+    ],
+    "assets": [
+      "assets/maplibre-gl-worker-BZdkatZW.mjs"
+    ]
+  },
   "resources/js/app.tsx": {
-    "file": "assets/app-_uZRqcGQ.js",
+    "file": "assets/app-DAxmoDoY.js",
     "name": "app",
     "src": "resources/js/app.tsx",
     "isEntry": true,
     "dynamicImports": [
+      "resources/js/Components/GeoMap/RegionMap.tsx",
+      "resources/js/Components/GeoMap/RegionMap.tsx",
+      "resources/js/Components/GeoMap/RegionMap.tsx",
       "node_modules/@neshan-maps-platform/maplibre-sdk/dist/neshan-maplibre-sdk.js"
     ],
     "css": [
-      "assets/app-azx4VdBU.css"
+      "assets/app-CqwXFVc7.css"
     ],
     "assets": [
       "assets/raga360-logo-DwJRW0aG.webp",

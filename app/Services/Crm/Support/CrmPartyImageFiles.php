@@ -2,6 +2,8 @@
 
 namespace App\Services\Crm\Support;
 
+use App\Services\AttachmentBatch;
+
 use App\Services\Crm\Exceptions\CrmValidationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -61,7 +63,7 @@ class CrmPartyImageFiles
         }
     }
 
-    /** @return array{path: string, mime: string} */
+    /** @return array{uploadId: string, path: string, mime: string} */
     public function store(UploadedFile $file, int $partyId): array
     {
         $this->validate($file);
@@ -71,12 +73,7 @@ class CrmPartyImageFiles
         $diskExtension = $extension === 'jpeg' ? 'jpg' : $extension;
 
         // نامِ رویِ دیسک همیشه تصادفی است — هرگز از ورودیِ خامِ کاربر (نامِ اصلیِ فایل) ساخته نمی‌شود
-        $path = $file->storeAs(self::DIRECTORY . '/' . $partyId, Str::random(40) . '.' . $diskExtension, self::DISK);
-        if ($path === false) {
-            throw new CrmValidationException('ذخیرهٔ تصویر ممکن نشد.');
-        }
-
-        return ['path' => $path, 'mime' => $mime];
+        return AttachmentBatch::prepare($file, self::DIRECTORY . '/' . $partyId, Str::random(40) . '.' . $diskExtension, self::DISK) + ['mime' => $mime];
     }
 
     public function exists(?string $path): bool

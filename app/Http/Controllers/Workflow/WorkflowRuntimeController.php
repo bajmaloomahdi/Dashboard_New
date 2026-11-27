@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Workflow;
 
+use Illuminate\Support\Facades\DB;
+
 use App\Services\Message\MessageAccessChecker;
 use App\Services\Workflow\Dto\StartWorkflowRequest;
 use App\Services\Workflow\Exceptions\WorkflowValidationException;
@@ -115,6 +117,7 @@ class WorkflowRuntimeController extends WorkflowApiController
         $validated = $request->validate([
             'definitionId'     => 'required|integer|min:1',
             'letterTemplateId' => 'required|integer|min:1',
+            'RequestID'        => 'nullable|uuid',
             'formValues'       => 'nullable|array',
             'Subject'          => 'nullable|string|max:500',
             'MessageText'      => 'nullable|string|max:5000',
@@ -125,7 +128,7 @@ class WorkflowRuntimeController extends WorkflowApiController
             'DueDate'          => 'nullable|date',
         ]);
 
-        return $this->runWorkflow(function () use ($validated) {
+        $start = function () use ($validated) {
             $starterId = $this->actorId();
             $definitionId = (int) $validated['definitionId'];
             $templateId = (int) $validated['letterTemplateId'];
@@ -171,6 +174,29 @@ class WorkflowRuntimeController extends WorkflowApiController
                 'instanceStatus' => $result->instanceStatus,
                 'recipients' => $context->recipients,
             ];
+        };
+
+        return $this->runWorkflow(function () use ($validated, $start) {
+            $requestId = $validated['RequestID'] ?? null;
+            if ($requestId === null) {
+                return $start();
+            }
+
+            return DB::transaction(function () use ($requestId, $start) {
+                $key = [$this->actorId(), $requestId];
+                $previous = DB::selectOne('EXEC dbo.sp_Wf_LetterRequest @UserID = ?, @RequestID = ?', $key);
+                if ($previous !== null) {
+                    return json_decode($previous->ResponseJson, true, flags: JSON_THROW_ON_ERROR);
+                }
+
+                $result = $start();
+                DB::statement(
+                    'EXEC dbo.sp_Wf_LetterRequest @UserID = ?, @RequestID = ?, @ResponseJson = ?',
+                    [...$key, json_encode($result, JSON_THROW_ON_ERROR)],
+                );
+
+                return $result;
+            });
         });
     }
 

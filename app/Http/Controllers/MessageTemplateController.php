@@ -50,6 +50,7 @@ class MessageTemplateController extends Controller
             'CopyUserIDs.*'      => 'integer',
             'CopyDescription'    => 'nullable|string|max:1000',
             'DueDate'            => 'nullable|date',
+            'RequestID'          => 'nullable|uuid',
         ]);
 
         try {
@@ -64,7 +65,7 @@ class MessageTemplateController extends Controller
             return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => $e->errors], 422);
         }
 
-        // مرحلهٔ ۲ — همان مسیرِ نوشتنیِ MessageController::store()، بدونِ تغییرِ sp_InsertMessage.
+        // مرحلهٔ ۲ — همان مسیرِ نوشتنیِ MessageController::store().
         // اگر کاربر موضوع/متنِ Renderشده را در فرم دستی ویرایش کرده باشد، همان مقدارِ
         // ویرایش‌شده ذخیره می‌شود؛ در غیرِ این صورت همان خروجیِ TemplateRenderer.
         $result = $this->composer->insert([
@@ -79,6 +80,7 @@ class MessageTemplateController extends Controller
             'SenderUserID'     => Auth::id(),
             'CreateUserID'     => Auth::id(),
             'DueDate'          => $validated['DueDate'] ?? null,
+            'RequestID'        => $validated['RequestID'] ?? null,
         ]);
 
         if (! $result['success']) {

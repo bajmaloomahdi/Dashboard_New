@@ -11,6 +11,7 @@ use App\Services\Workflow\WorkflowEngine;
 use App\Services\Workflow\WorkflowQueryService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use Tests\Concerns\CreatesWorkflowLetterStaff;
 use Tests\TestCase;
 
 /**
@@ -25,12 +26,8 @@ use Tests\TestCase;
  */
 class WorkflowLetterConditionTest extends TestCase
 {
-    use DatabaseTransactions;
+    use CreatesWorkflowLetterStaff, DatabaseTransactions;
 
-    private const STARTER = 2; // مهدی
-    private const U_MANAGER = 4; // محسن — DIRECT_MANAGERِ کاربرِ ۲
-    private const U_A = 3; // علی
-    private const U_C = 14; // دمو
 
     private WorkflowDefinitionService $defs;
     private WorkflowEngine $engine;
@@ -41,6 +38,7 @@ class WorkflowLetterConditionTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->createWorkflowLetterStaff();
         $this->defs = $this->app->make(WorkflowDefinitionService::class);
         $this->engine = $this->app->make(WorkflowEngine::class);
         $this->query = $this->app->make(WorkflowQueryService::class);
@@ -62,7 +60,7 @@ class WorkflowLetterConditionTest extends TestCase
             $this->conditionFields->save([
                 'latinName' => 'AMOUNT', 'displayName' => 'مبلغ',
                 'dataType' => 'DECIMAL', 'sourceType' => 'START_CONTEXT', 'sourceKey' => 'amount',
-            ], self::STARTER);
+            ], $this->starterId);
         }
     }
 
@@ -91,9 +89,9 @@ class WorkflowLetterConditionTest extends TestCase
     public function test_a_no_condition_behaves_exactly_as_before(): void
     {
         $code = $this->newCode('COND_A');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -106,22 +104,22 @@ class WorkflowLetterConditionTest extends TestCase
                 ['code' => 'T1', 'fromStepCode' => 'START', 'toStepCode' => 'TASK', 'isDefault' => true],
                 ['code' => 'T2', 'fromStepCode' => 'TASK', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
-        $preview = $this->engine->previewAssignment($definitionId, self::STARTER);
+        $preview = $this->engine->previewAssignment($definitionId, $this->starterId);
         $this->assertTrue($preview['resolved']);
         $this->assertNull($preview['reason']);
-        $this->assertSame([self::U_MANAGER], array_column($preview['users'], 'userId'), 'گیرنده باید همان لحظهٔ Preview (بدونِ CONDITION) مشخص باشد.');
+        $this->assertSame([$this->managerId], array_column($preview['users'], 'userId'), 'گیرنده باید همان لحظهٔ Preview (بدونِ CONDITION) مشخص باشد.');
 
         $before = $this->messagesCount();
-        $result = $this->engine->startWithNewTaskMessage($definitionId, self::STARTER, 'درخواست تست A');
+        $result = $this->engine->startWithNewTaskMessage($definitionId, $this->starterId, 'درخواست تست A');
         $this->assertSame(1, $this->messagesCount() - $before);
         $this->assertSame('RUNNING', $result->instanceStatus);
 
         $messageId = $result->createdMessageIds[0];
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::U_MANAGER], $to);
+        $this->assertSame([$this->managerId], $to);
     }
 
     /* ==================== Test B — START → CONDITION → USER_TASK ==================== */
@@ -130,9 +128,9 @@ class WorkflowLetterConditionTest extends TestCase
     {
         $this->ensureAmountField();
         $code = $this->newCode('COND_B');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -150,17 +148,17 @@ class WorkflowLetterConditionTest extends TestCase
                 ['code' => 'T1_ELSE', 'fromStepCode' => 'COND', 'toStepCode' => 'TASK', 'priority' => 999, 'isDefault' => true],
                 ['code' => 'T2', 'fromStepCode' => 'TASK', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         // Preview نباید مسدود کند؛ فقط می‌گوید بعداً مشخص می‌شود
-        $preview = $this->engine->previewAssignment($definitionId, self::STARTER);
+        $preview = $this->engine->previewAssignment($definitionId, $this->starterId);
         $this->assertFalse($preview['resolved']);
         $this->assertSame('CONDITION', $preview['reason']);
 
         $before = $this->messagesCount();
         $result = $this->engine->startWithNewTaskMessage(
-            $definitionId, self::STARTER, 'درخواست مساعده', formValues: ['amount' => '5000']
+            $definitionId, $this->starterId, 'درخواست مساعده', formValues: ['amount' => '5000']
         );
 
         $this->assertSame(1, $this->messagesCount() - $before, 'دقیقاً یک Message — نه برایِ Adoptِ اولیه، نه برایِ Taskِ واقعی.');
@@ -169,10 +167,10 @@ class WorkflowLetterConditionTest extends TestCase
 
         $messageId = $result->createdMessageIds[0];
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::U_MANAGER], $to, 'گیرندهٔ واقعیِ Task (بعدِ CONDITION) باید مدیرِ مستقیم باشد.');
+        $this->assertSame([$this->managerId], $to, 'گیرندهٔ واقعیِ Task (بعدِ CONDITION) باید مدیرِ مستقیم باشد.');
 
         $msg = DB::selectOne('SELECT SenderUserID FROM Messages WHERE MessageID = ?', [$messageId]);
-        $this->assertSame(self::STARTER, (int) $msg->SenderUserID);
+        $this->assertSame($this->starterId, (int) $msg->SenderUserID);
 
         $si = DB::selectOne('SELECT StepInstanceID, StepCode FROM WorkflowStepInstances WHERE MessageID = ?', [$messageId]);
         $this->assertSame('TASK', $si->StepCode);
@@ -184,9 +182,9 @@ class WorkflowLetterConditionTest extends TestCase
     {
         $this->ensureAmountField();
         $code = $this->newCode('COND_C');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -205,12 +203,12 @@ class WorkflowLetterConditionTest extends TestCase
                 ['code' => 'T2_ELSE', 'fromStepCode' => 'COND2', 'toStepCode' => 'TASK', 'priority' => 999, 'isDefault' => true],
                 ['code' => 'T3', 'fromStepCode' => 'TASK', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         $before = $this->messagesCount();
         $result = $this->engine->startWithNewTaskMessage(
-            $definitionId, self::STARTER, 'درخواست تست C', formValues: ['amount' => '5000']
+            $definitionId, $this->starterId, 'درخواست تست C', formValues: ['amount' => '5000']
         );
         $this->assertSame(1, $this->messagesCount() - $before);
         $this->assertSame('RUNNING', $result->instanceStatus);
@@ -227,9 +225,9 @@ class WorkflowLetterConditionTest extends TestCase
     {
         $this->ensureAmountField();
         $code = $this->newCode('COND_DE');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -243,8 +241,8 @@ class WorkflowLetterConditionTest extends TestCase
                 ['stepCode' => 'TASK_LOW', 'code' => 'APPROVE', 'kind' => 'APPROVE', 'label' => 'تأیید', 'sortOrder' => 0],
             ],
             'assignments' => [
-                ['stepCode' => 'TASK_HIGH', 'assigneeType' => 'USER', 'refId' => self::U_A],
-                ['stepCode' => 'TASK_LOW', 'assigneeType' => 'USER', 'refId' => self::U_C],
+                ['stepCode' => 'TASK_HIGH', 'assigneeType' => 'USER', 'refId' => $this->secondaryId],
+                ['stepCode' => 'TASK_LOW', 'assigneeType' => 'USER', 'refId' => $this->otherId],
             ],
             'transitions' => [
                 ['code' => 'T0', 'fromStepCode' => 'START', 'toStepCode' => 'COND', 'isDefault' => true],
@@ -253,8 +251,8 @@ class WorkflowLetterConditionTest extends TestCase
                 ['code' => 'T_END_HIGH', 'fromStepCode' => 'TASK_HIGH', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
                 ['code' => 'T_END_LOW', 'fromStepCode' => 'TASK_LOW', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         return $definitionId;
     }
@@ -263,26 +261,26 @@ class WorkflowLetterConditionTest extends TestCase
     {
         $definitionId = $this->publishTwoBranchDefinition();
         $result = $this->engine->startWithNewTaskMessage(
-            $definitionId, self::STARTER, 'مبلغِ بالا', formValues: ['amount' => '5000']
+            $definitionId, $this->starterId, 'مبلغِ بالا', formValues: ['amount' => '5000']
         );
         $messageId = $result->createdMessageIds[0];
         $si = DB::selectOne('SELECT StepCode FROM WorkflowStepInstances WHERE MessageID = ?', [$messageId]);
         $this->assertSame('TASK_HIGH', $si->StepCode);
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::U_A], $to);
+        $this->assertSame([$this->secondaryId], $to);
     }
 
     public function test_e_condition_routes_to_branch_b_with_its_own_assignment(): void
     {
         $definitionId = $this->publishTwoBranchDefinition();
         $result = $this->engine->startWithNewTaskMessage(
-            $definitionId, self::STARTER, 'مبلغِ پایین', formValues: ['amount' => '10']
+            $definitionId, $this->starterId, 'مبلغِ پایین', formValues: ['amount' => '10']
         );
         $messageId = $result->createdMessageIds[0];
         $si = DB::selectOne('SELECT StepCode FROM WorkflowStepInstances WHERE MessageID = ?', [$messageId]);
         $this->assertSame('TASK_LOW', $si->StepCode);
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::U_C], $to);
+        $this->assertSame([$this->otherId], $to);
     }
 
     /* ==================== Test F — Task مقصد Assignee ندارد → Fail کامل، Rollback ==================== */
@@ -291,9 +289,9 @@ class WorkflowLetterConditionTest extends TestCase
     {
         $this->ensureAmountField();
         $code = $this->newCode('COND_F');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -310,8 +308,8 @@ class WorkflowLetterConditionTest extends TestCase
                 ['code' => 'T1', 'fromStepCode' => 'COND', 'toStepCode' => 'TASK', 'isDefault' => true],
                 ['code' => 'T2', 'fromStepCode' => 'TASK', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         $beforeMessages = $this->messagesCount();
         $beforeInstances = (int) DB::selectOne('SELECT COUNT(*) c FROM WorkflowInstances')->c;
@@ -322,7 +320,7 @@ class WorkflowLetterConditionTest extends TestCase
         $this->expectException(WorkflowValidationException::class);
         try {
             $this->engine->startWithNewTaskMessage(
-                $definitionId, self::U_MANAGER, 'درخواستِ بدونِ گیرنده', formValues: []
+                $definitionId, $this->managerId, 'درخواستِ بدونِ گیرنده', formValues: []
             );
         } finally {
             $this->assertSame($beforeMessages, $this->messagesCount(), 'هیچ Messageای — حتی ناقص — نباید باقی بماند.');
@@ -336,9 +334,9 @@ class WorkflowLetterConditionTest extends TestCase
     {
         $this->ensureAmountField();
         $code = $this->newCode('COND_G');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -348,24 +346,24 @@ class WorkflowLetterConditionTest extends TestCase
             ],
             'actions' => [['stepCode' => 'TASK', 'code' => 'APPROVE', 'kind' => 'APPROVE', 'label' => 'تأیید', 'sortOrder' => 0]],
             'assignments' => [
-                ['stepCode' => 'TASK', 'assigneeType' => 'USER', 'refId' => self::U_A],
-                ['stepCode' => 'TASK', 'assigneeType' => 'USER', 'refId' => self::U_C],
+                ['stepCode' => 'TASK', 'assigneeType' => 'USER', 'refId' => $this->secondaryId],
+                ['stepCode' => 'TASK', 'assigneeType' => 'USER', 'refId' => $this->otherId],
             ],
             'transitions' => [
                 ['code' => 'T0', 'fromStepCode' => 'START', 'toStepCode' => 'COND', 'isDefault' => true],
                 ['code' => 'T1', 'fromStepCode' => 'COND', 'toStepCode' => 'TASK', 'isDefault' => true],
                 ['code' => 'T2', 'fromStepCode' => 'TASK', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         $before = $this->messagesCount();
-        $result = $this->engine->startWithNewTaskMessage($definitionId, self::STARTER, 'درخواستِ چندگیرنده');
+        $result = $this->engine->startWithNewTaskMessage($definitionId, $this->starterId, 'درخواستِ چندگیرنده');
         $this->assertSame(1, $this->messagesCount() - $before, 'چند Assignee = همچنان فقط یک Message.');
 
         $messageId = $result->createdMessageIds[0];
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ? ORDER BY ToUserID', [$messageId]));
-        $this->assertSame([self::U_A, self::U_C], $to);
+        $this->assertSame([$this->secondaryId, $this->otherId], $to);
     }
 
     /* ==================== Test H — بدونِ CONDITION و بدونِ Assignee: Regressionِ رفتارِ قبلی ==================== */
@@ -373,9 +371,9 @@ class WorkflowLetterConditionTest extends TestCase
     public function test_h_no_condition_and_no_assignee_still_fails_as_before(): void
     {
         $code = $this->newCode('COND_H');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -388,14 +386,14 @@ class WorkflowLetterConditionTest extends TestCase
                 ['code' => 'T1', 'fromStepCode' => 'START', 'toStepCode' => 'TASK', 'isDefault' => true],
                 ['code' => 'T2', 'fromStepCode' => 'TASK', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         $before = $this->messagesCount();
         $this->expectException(WorkflowValidationException::class);
         try {
             // محسن به‌عنوانِ آغازگر، بدونِ DIRECT_MANAGER
-            $this->engine->startWithNewTaskMessage($definitionId, self::U_MANAGER, 'بدونِ گیرنده');
+            $this->engine->startWithNewTaskMessage($definitionId, $this->managerId, 'بدونِ گیرنده');
         } finally {
             $this->assertSame($before, $this->messagesCount());
         }
@@ -413,24 +411,24 @@ class WorkflowLetterConditionTest extends TestCase
         $this->app->make(\App\Services\Workflow\TemplateParameterService::class)->save([
             'latinName' => $paramLatinName, 'caption' => 'مبلغ', 'sourceType' => 'FORM', 'sourceKey' => 'amount',
             'dataType' => 'DECIMAL', 'entityType' => 'MESSAGE',
-        ], self::STARTER);
+        ], $this->starterId);
 
         $templateRes = $this->app->make(\App\Services\Workflow\LetterTemplateService::class)->save([
             'code' => $this->newCode('LT'), 'name' => 'قالبِ تست', 'entityType' => 'MESSAGE', 'definitionId' => $definitionId,
             'subjectTemplate' => 'درخواستِ مبلغ {{USER_FULL_NAME}}', 'bodyTemplate' => "مبلغِ درخواستی: {{{$paramLatinName}}}",
-        ], self::STARTER);
+        ], $this->starterId);
 
         $before = $this->messagesCount();
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', [
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', [
             'definitionId' => $definitionId,
             'letterTemplateId' => (int) $templateRes->LetterTemplateID,
             'formValues' => ['amount' => '5000'],
             'msgPriorityID' => 1,
             // تلاشِ Clientِ فرضی برایِ دستکاریِ گیرنده — باید کاملاً نادیده گرفته شود
-            'RecipientUserIDs' => [self::U_C],
+            'RecipientUserIDs' => [$this->otherId],
             'RecipientType' => 2,
-            'SenderUserID' => self::U_C,
+            'SenderUserID' => $this->otherId,
         ]);
 
         $res->assertOk();
@@ -438,9 +436,9 @@ class WorkflowLetterConditionTest extends TestCase
         $messageId = (int) $res->json('messageId');
 
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::U_A], $to, 'گیرندهٔ واقعی باید نتیجهٔ CONDITION+AssignmentResolver باشد (علی)، نه چیزی که Client فرستاد (دمو).');
+        $this->assertSame([$this->secondaryId], $to, 'گیرندهٔ واقعی باید نتیجهٔ CONDITION+AssignmentResolver باشد (علی)، نه چیزی که Client فرستاد (دمو).');
         $sender = (int) DB::selectOne('SELECT SenderUserID FROM Messages WHERE MessageID = ?', [$messageId])->SenderUserID;
-        $this->assertSame(self::STARTER, $sender, 'فرستنده باید همان آغازگرِ واقعی (مهدی) باشد، نه SenderUserIDِ جعلیِ ارسالی.');
+        $this->assertSame($this->starterId, $sender, 'فرستنده باید همان آغازگرِ واقعی (مهدی) باشد، نه SenderUserIDِ جعلیِ ارسالی.');
     }
 
     /* ==================== Test J — یک Message برایِ کلِ Instance، حتی با دو Taskِ پشتِ‌سرِهم ==================== */
@@ -449,9 +447,9 @@ class WorkflowLetterConditionTest extends TestCase
     {
         $this->ensureAmountField();
         $code = $this->newCode('COND_J');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -466,7 +464,7 @@ class WorkflowLetterConditionTest extends TestCase
             ],
             'assignments' => [
                 ['stepCode' => 'TASK1', 'assigneeType' => 'DIRECT_MANAGER'],
-                ['stepCode' => 'TASK2', 'assigneeType' => 'USER', 'refId' => self::U_A],
+                ['stepCode' => 'TASK2', 'assigneeType' => 'USER', 'refId' => $this->secondaryId],
             ],
             'transitions' => [
                 ['code' => 'T0', 'fromStepCode' => 'START', 'toStepCode' => 'COND', 'isDefault' => true],
@@ -474,20 +472,20 @@ class WorkflowLetterConditionTest extends TestCase
                 ['code' => 'T2', 'fromStepCode' => 'TASK1', 'toStepCode' => 'TASK2', 'triggerActionCode' => 'APPROVE'],
                 ['code' => 'T3', 'fromStepCode' => 'TASK2', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         $before = $this->messagesCount();
-        $result = $this->engine->startWithNewTaskMessage($definitionId, self::STARTER, 'درخواستِ مساعدهٔ دومرحله‌ای');
+        $result = $this->engine->startWithNewTaskMessage($definitionId, $this->starterId, 'درخواستِ مساعدهٔ دومرحله‌ای');
         $messageId = $result->createdMessageIds[0];
 
         // محسن (TASK1) تأیید می‌کند
         $this->engine->performAction(new \App\Services\Workflow\Dto\TaskActionRequest(
-            messageId: $messageId, userId: self::U_MANAGER, actionCode: 'APPROVE', comment: null,
+            messageId: $messageId, userId: $this->managerId, actionCode: 'APPROVE', comment: null,
         ));
         // علی (TASK2) تکمیل می‌کند
         $finalResult = $this->engine->performAction(new \App\Services\Workflow\Dto\TaskActionRequest(
-            messageId: $messageId, userId: self::U_A, actionCode: 'APPROVE', comment: null,
+            messageId: $messageId, userId: $this->secondaryId, actionCode: 'APPROVE', comment: null,
         ));
 
         $this->assertSame('COMPLETED', $finalResult->instanceStatus);
@@ -504,9 +502,9 @@ class WorkflowLetterConditionTest extends TestCase
     {
         $this->ensureAmountField();
         $code = $this->newCode('COND_K');
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'ت', 'entityType' => 'MESSAGE'], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
         $this->defs->saveGraph((int) $ver->VersionID, [
             'steps' => [
                 ['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0],
@@ -521,7 +519,7 @@ class WorkflowLetterConditionTest extends TestCase
             ],
             'assignments' => [
                 ['stepCode' => 'TASK1', 'assigneeType' => 'DIRECT_MANAGER'],
-                ['stepCode' => 'TASK2', 'assigneeType' => 'USER', 'refId' => self::U_A],
+                ['stepCode' => 'TASK2', 'assigneeType' => 'USER', 'refId' => $this->secondaryId],
             ],
             'transitions' => [
                 ['code' => 'T0', 'fromStepCode' => 'START', 'toStepCode' => 'COND', 'isDefault' => true],
@@ -529,25 +527,25 @@ class WorkflowLetterConditionTest extends TestCase
                 ['code' => 'T2', 'fromStepCode' => 'TASK1', 'toStepCode' => 'TASK2', 'triggerActionCode' => 'APPROVE'],
                 ['code' => 'T3', 'fromStepCode' => 'TASK2', 'toStepCode' => 'END', 'triggerActionCode' => 'APPROVE'],
             ],
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
-        $result = $this->engine->startWithNewTaskMessage($definitionId, self::STARTER, 'درخواستِ گردش');
+        $result = $this->engine->startWithNewTaskMessage($definitionId, $this->starterId, 'درخواستِ گردش');
         $messageId = $result->createdMessageIds[0];
 
         $this->engine->performAction(new \App\Services\Workflow\Dto\TaskActionRequest(
-            messageId: $messageId, userId: self::U_MANAGER, actionCode: 'APPROVE', comment: null,
+            messageId: $messageId, userId: $this->managerId, actionCode: 'APPROVE', comment: null,
         ));
         $this->engine->performAction(new \App\Services\Workflow\Dto\TaskActionRequest(
-            messageId: $messageId, userId: self::U_A, actionCode: 'APPROVE', comment: null,
+            messageId: $messageId, userId: $this->secondaryId, actionCode: 'APPROVE', comment: null,
         ));
 
         $rows = collect(DB::select('EXEC sp_GetMessageDetailsList @MessageID = ?', [$messageId]))->sortBy('MessageDetailID')->values();
         $this->assertCount(2, $rows);
-        $this->assertSame(self::STARTER, (int) $rows[0]->FromUserID, 'ردیفِ اول: از آغازگر به Actorِ Step۱.');
-        $this->assertSame(self::U_MANAGER, (int) $rows[0]->ToUserID);
-        $this->assertSame(self::U_MANAGER, (int) $rows[1]->FromUserID, 'ردیفِ دوم: از Actorِ Step۱ به Actorِ Step۲.');
-        $this->assertSame(self::U_A, (int) $rows[1]->ToUserID);
+        $this->assertSame($this->starterId, (int) $rows[0]->FromUserID, 'ردیفِ اول: از آغازگر به Actorِ Step۱.');
+        $this->assertSame($this->managerId, (int) $rows[0]->ToUserID);
+        $this->assertSame($this->managerId, (int) $rows[1]->FromUserID, 'ردیفِ دوم: از Actorِ Step۱ به Actorِ Step۲.');
+        $this->assertSame($this->secondaryId, (int) $rows[1]->ToUserID);
     }
 
     /* ==================== Test L — جداکنندهٔ سه‌رقمی در متنِ نامه؛ Context خام می‌ماند ==================== */
@@ -567,17 +565,17 @@ class WorkflowLetterConditionTest extends TestCase
         $this->app->make(\App\Services\Workflow\TemplateParameterService::class)->save([
             'latinName' => $paramLatinName, 'caption' => 'مبلغ', 'sourceType' => 'FORM', 'sourceKey' => 'amount',
             'dataType' => 'DECIMAL', 'entityType' => 'MESSAGE',
-        ], self::STARTER);
+        ], $this->starterId);
 
         $templateRes = $this->app->make(\App\Services\Workflow\LetterTemplateService::class)->save([
             'code' => $this->newCode('LT'), 'name' => 'قالبِ تست', 'entityType' => 'MESSAGE', 'definitionId' => $definitionId,
             'subjectTemplate' => 'درخواستِ مبلغ {{USER_FULL_NAME}}',
             'bodyTemplate' => "مبلغِ درخواستی: {{{$paramLatinName}}} ریال",
-        ], self::STARTER);
+        ], $this->starterId);
 
         $rawAmount = '12500000.50';
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', [
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', [
             'definitionId' => $definitionId,
             'letterTemplateId' => (int) $templateRes->LetterTemplateID,
             'formValues' => ['amount' => $rawAmount],
@@ -635,19 +633,19 @@ class WorkflowLetterConditionTest extends TestCase
         $this->app->make(\App\Services\Workflow\TemplateParameterService::class)->save([
             'latinName' => $paramLatinName, 'caption' => 'مبلغ', 'sourceType' => 'FORM', 'sourceKey' => 'amount',
             'dataType' => 'INTEGER', 'entityType' => 'MESSAGE',
-        ], self::STARTER);
+        ], $this->starterId);
 
         $templateRes = $this->app->make(\App\Services\Workflow\LetterTemplateService::class)->save([
             'code' => $this->newCode('LT'), 'name' => 'قالبِ تست', 'entityType' => 'MESSAGE', 'definitionId' => $definitionId,
             'subjectTemplate' => 'درخواستِ مبلغ {{USER_FULL_NAME}}',
             'bodyTemplate' => "با سلام، مبلغِ درخواستی: {{{$paramLatinName}}} ریال",
-        ], self::STARTER);
+        ], $this->starterId);
 
         $rawAmount = '3000000'; // دقیقاً همان سناریویِ گزارش‌شده («مساعده» با مبلغِ ۳٬۰۰۰٬۰۰۰)
 
         // دقیقاً هم‌الگو با joinSegments/tokenSubmitValueِ (اصلاح‌شدهٔ) Create.tsx — Client
         // خودش Subject/MessageText را می‌سازد و با مقدارِ از‌قبل‌فرمت‌شده ارسال می‌کند.
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', [
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', [
             'definitionId' => $definitionId,
             'letterTemplateId' => (int) $templateRes->LetterTemplateID,
             'formValues' => ['amount' => $rawAmount], // دقیقاً خام — هم‌زمان جداگانه برایِ Context ارسال می‌شود

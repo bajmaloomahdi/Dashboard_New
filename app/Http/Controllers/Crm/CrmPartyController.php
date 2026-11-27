@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Crm;
 
+use App\Services\AttachmentDownload;
+
 use App\Services\Crm\CrmMasterDataService;
 use App\Services\Crm\CrmPartyService;
 use App\Services\Crm\Exceptions\CrmValidationException;
@@ -9,7 +11,6 @@ use App\Services\Crm\Support\CrmPartyAttachmentFiles;
 use App\Services\Crm\Support\CrmPartyImageFiles;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 
 /**
@@ -404,12 +405,12 @@ class CrmPartyController extends CrmApiController
         $file = $this->parties->getPartyAttachmentFile($attachmentId);
         abort_if(! $file, 404, 'فایل یافت نشد.');
 
-        return Storage::disk(CrmPartyAttachmentFiles::DISK)->download($file['path'], $file['name'], [
+        return AttachmentDownload::open(CrmPartyAttachmentFiles::DISK, $file['path'], $file['name'], [
             'Content-Type' => 'application/octet-stream',
             'X-Content-Type-Options' => 'nosniff',
             'Cache-Control' => 'private, no-store',
             'Content-Security-Policy' => "default-src 'none'",
-        ]);
+        ], 'attachment');
     }
 
     /* ---------- اطلاعاتِ تکمیلیِ طرف‌حساب (CrmPartySupplementaryInfo — تبِ «ضمائم و سایر ویژگی‌ها») ---------- */
@@ -460,7 +461,7 @@ class CrmPartyController extends CrmApiController
         $file = $this->parties->getPartyImageFile($imageId);
         abort_if(! $file, 404);
 
-        return Storage::disk(CrmPartyImageFiles::DISK)->response($file['path'], null, [
+        return AttachmentDownload::open(CrmPartyImageFiles::DISK, $file['path'], null, [
             'Content-Type' => $file['mime'],
             'Content-Disposition' => 'inline',
             'Cache-Control' => 'private, max-age=31536000, immutable',

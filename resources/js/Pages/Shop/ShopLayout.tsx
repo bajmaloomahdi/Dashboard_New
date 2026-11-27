@@ -1,19 +1,22 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { AppstoreOutlined, FileTextOutlined, HomeOutlined, TagsOutlined, PictureOutlined, ShopOutlined, ShoppingCartOutlined, UserOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, FileTextOutlined, HomeOutlined, TagsOutlined, PictureOutlined, ShoppingCartOutlined, UserOutlined } from '@ant-design/icons';
 import { Button, ConfigProvider, Drawer, Input, Select } from 'antd';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import './shop.css';
 import QuantitySelect from '../../Components/QuantitySelect';
 
-export const shopTheme = { name: 'فروشگاه راگا', accent: '#591990' };
+export const shopTheme = { name: 'اقیانوس آبی', accent: '#591990' };
 export const digits = new Intl.NumberFormat('fa-IR');
 export type Unit = { PackagingTypeID: number; Name: string };
 export type Product = { ProductID: number; ProductCode: string; Name: string; BrandName?: string; CategoryName?: string;
+    ShortName?: string | null; BaseSaleAmount?: string | null;
     ImageID?: number | null; units: Unit[]; Description?: string | null; Barcode?: string | null; images?: number[] };
 type CartLine = { product: Pick<Product, 'ProductID' | 'Name' | 'ImageID'>; unit: Unit; quantity: number };
 type Cart = { lines: CartLine[]; payment?: string; notes?: string };
 const empty: Cart = { lines: [] };
-const CartContext = createContext<{ add: (product: Product, unit: Unit, quantity: number) => void } | null>(null);
+const CartContext = createContext<{ cart: Cart; add: (product: Product, unit: Unit, quantity: number) => void; complete: (confirmed: Cart) => void } | null>(null);
+export const useShopCart = () => useContext(CartContext)?.cart ?? empty;
+export const useCompleteShopCart = () => useContext(CartContext)?.complete;
 const maxQuantity = 1000;
 function readCart(key: string): Cart {
     try {
@@ -66,7 +69,7 @@ function AccountShop({ account, children, onCategories, search }: { account: num
     const [loggingOut, setLoggingOut] = useState(false);
     const key = 'raga-shop-cart:' + account;
     const [cart, setCart] = useState(() => readCart(key));
-    const [open, setOpen] = useState<'cart' | 'account' | 'orders'>();
+    const [open, setOpen] = useState<'cart' | 'account'>();
     const navCart = () => setOpen('cart');
     const count = cart.lines.length;
     const lineKey = (line: CartLine) => line.product.ProductID + ':' + line.unit.PackagingTypeID;
@@ -90,10 +93,18 @@ function AccountShop({ account, children, onCategories, search }: { account: num
     }
 
     return <ConfigProvider direction="rtl" theme={{ token: { colorPrimary: shopTheme.accent, borderRadius: 12 } }}>
-        <CartContext.Provider value={{ add }}>
+        <CartContext.Provider value={{ cart, add, complete: (confirmed) => {
+            if (JSON.stringify(readCart(key)) === JSON.stringify(confirmed) || cart === confirmed) {
+                const latest = readCart(key);
+                if (!latest.lines.length || JSON.stringify(latest) === JSON.stringify(confirmed)) changeCart(empty);
+            }
+        } }}>
             <div className="shop" dir="rtl">
                 <header className="shop-header"><div className="shop-shell shop-header-inner">
-                    <Link href="/shop" className="shop-brand"><span className="shop-logo"><ShopOutlined /></span><strong>{shopTheme.name}</strong></Link>
+                    <Link href="/dashboard" className="shop-brand" aria-label={shopTheme.name + '، بازگشت به سیستم اصلی'}>
+                        <span className="shop-logo" aria-hidden="true"><span className="shop-logo-wave" /></span>
+                        <strong>{shopTheme.name}</strong>
+                    </Link>
                     <nav className="shop-desktop-nav" aria-label="فروشگاه">
                         <Link href="/shop" className="shop-nav-home"><HomeOutlined /> خانه</Link>
                         {onCategories ? <button onClick={onCategories}>دسته‌بندی</button> : <Link href="/shop">دسته‌بندی</Link>}
@@ -110,11 +121,11 @@ function AccountShop({ account, children, onCategories, search }: { account: num
                     <Link href="/shop"><HomeOutlined />خانه</Link>
                     {onCategories ? <button onClick={onCategories}><AppstoreOutlined />دسته‌بندی</button> : <Link href="/shop"><AppstoreOutlined />دسته‌بندی</Link>}
                     <button onClick={navCart} className="shop-nav-cart"><ShoppingCartOutlined />سبد{count ? ' · ' + digits.format(count) : ''}</button>
-                    <button onClick={() => setOpen('orders')}><FileTextOutlined />سفارشات</button>
+                    <Link href="/shop/orders"><FileTextOutlined />سفارش‌ها</Link>
                     <button onClick={() => setOpen('account')}><UserOutlined />حساب من</button>
                 </nav>
                 <Drawer open={!!open} onClose={() => setOpen(undefined)} placement="left" width="min(100%, 490px)"
-                    title={open === 'cart' ? 'سبد خرید' : open === 'orders' ? 'سفارشات من' : 'حساب من'}>
+                    title={open === 'cart' ? 'سبد خرید' : 'حساب من'}>
                     {open === 'cart' ? <>
                         {!count && <p className="shop-muted">سبد خرید خالی است.</p>}
                         {cart.lines.map((item) => <div key={lineKey(item)} className="shop-cart-line">
@@ -129,13 +140,12 @@ function AccountShop({ account, children, onCategories, search }: { account: num
                             <label>نحوه پرداخت<Select aria-label="نحوه پرداخت" allowClear value={cart.payment} onChange={(payment) => changeCart({ ...cart, payment })}
                                 options={[{ value: 'CASH', label: 'نقدی' }, { value: 'NON_CASH', label: 'غیرنقدی' }]} /></label>
                             <label>توضیحات سفارش<Input.TextArea value={cart.notes} maxLength={1000} onChange={(event) => changeCart({ ...cart, notes: event.target.value })} /></label>
-                            <Button block type="primary" disabled>ثبت نهایی سفارش</Button>
-                            <small className="shop-muted">ثبت سفارش در این مرحله فعال نیست.</small>
+                            <Button block type="primary" onClick={() => { setOpen(undefined); router.visit('/shop/checkout'); }}>بازبینی سفارش</Button>
                         </div>}
-                    </> : open === 'orders' ? <p className="shop-muted">ثبت و پیگیری سفارش هنوز فعال نشده است.</p>
-                        : <div className="shop-account-panel">
+                    </> : <div className="shop-account-panel">
                             <strong>{userName}</strong>
                             <Link href="/profile">مشاهده پروفایل راگا</Link>
+                            <Link href="/shop/orders">سفارش‌های من</Link>
                             <Button danger loading={loggingOut} onClick={() => router.post('/logout', {}, {
                                 onStart: () => setLoggingOut(true),
                                 onFinish: () => setLoggingOut(false),

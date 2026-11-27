@@ -100,7 +100,7 @@ class CalendarEventStatusTest extends PushTestCase
     {
         $owner = $this->user();
         $eventId = $this->event($owner, ['StartDateTime' => '2099-08-01 10:00:00', 'EndDateTime' => '2099-08-01 10:30:00', 'Color' => '#ff0000',
-            'RecurrenceType' => 'WEEKLY', 'ReminderOffsetMinutes' => 15]);
+            'RecurrenceType' => 'WEEKLY', 'RecurrenceEndDate' => '2099-12-31', 'ReminderOffsetMinutes' => 15]);
 
         // فرمِ ویرایش فقط تاریخ/ساعت و وضعیت را می‌فرستد؛ حتی اگر عنوان/متن فرستاده شود، تغییر نمی‌کند
         $this->actingAs(User::find($owner))->putJson("/calendar/events/{$eventId}", [

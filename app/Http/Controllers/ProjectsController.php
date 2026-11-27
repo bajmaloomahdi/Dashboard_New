@@ -2,6 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\RequestPermissions;
+
+use App\Services\AttachmentDownload;
+
 use App\Services\Crm\CrmPartyService;
 use App\Services\Crm\Exceptions\CrmException;
 use App\Services\Crm\Exceptions\CrmValidationException;
@@ -9,7 +13,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
+use App\Services\AttachmentBatch;
 use Inertia\Inertia;
 
 class ProjectsController extends Controller
@@ -84,10 +88,9 @@ class ProjectsController extends Controller
         }
 
         $members = DB::select('EXEC sp_GetProjectMembers @ProjectID = ?', [$id]);
-        $this->attachPositionTitles($members);
 
         $users = DB::select('EXEC sp_GetUsers @SearchText = NULL, @IsActive = 1');
-        $this->attachPositionTitles($users);
+        $this->attachPositionTitles([...$members, ...$users]);
 
         $msgPriorities = DB::select('EXEC sp_GetMsgPriorities @SearchText = NULL, @IsActive = 1');
 
@@ -118,7 +121,7 @@ class ProjectsController extends Controller
             // همهٔ برندهایِ فعال — گزینه‌هایِ برند وقتی طرف‌حساب انتخاب نشده (پروژهٔ داخلی)
             'allBrands'        => $this->brandOptions(DB::select('EXEC sp_Crm_GetBrands @SearchText = NULL, @IsActive = 1')),
             // پچِ ۱۳۸ — تبِ «رویدادها»: پنجرهٔ جزئیاتِ رویداد همان مجوزهایِ تقویمِ کاربر را لازم دارد
-            'calendarPermissions' => collect(DB::select('EXEC sp_GetUserPermissions @UserID = ?', [Auth::id()]))
+            'calendarPermissions' => collect(RequestPermissions::rows(Auth::id()))
                 ->pluck('PermissionCode')->filter(fn ($c) => str_starts_with((string) $c, 'CALENDAR_'))->values()->all(),
         ]);
     }
@@ -242,12 +245,7 @@ class ProjectsController extends Controller
             abort(404, 'فایل مورد نظر یافت نشد.');
         }
 
-        $disk = Storage::disk('public');
-        if (!$disk->exists($attachment->FilePath)) {
-            abort(404, 'فایل روی سرور یافت نشد.');
-        }
-
-        return $disk->response($attachment->FilePath, $attachment->FileName);
+        return AttachmentDownload::open('public', $attachment->FilePath, $attachment->FileName);
     }
 
     /**
@@ -279,34 +277,27 @@ class ProjectsController extends Controller
             ]);
         }
 
-        if ($hasComment) {
-            $result = DB::select(
-                'EXEC sp_InsertProjectComment @ProjectID = ?, @UserID = ?, @Comment = ?',
-                [$id, Auth::id(), $comment]
-            );
-            $response = (array) ($result[0] ?? []);
-            if (empty($response['Success'])) {
-                return response()->json([
-                    'success' => false,
-                    'message' => $response['Message'] ?? 'خطا در ثبت نظر.',
-                ]);
-            }
-        }
+        AttachmentBatch::store($request->file('attachments', []), 'projects/' . $id,
+            function (array $prepared) use ($id, $hasComment, $comment) {
+                if ($hasComment) {
+                    $result = DB::selectOne(
+                        'EXEC sp_InsertProjectComment @ProjectID = ?, @UserID = ?, @Comment = ?',
+                        [$id, Auth::id(), $comment]
+                    );
+                    AttachmentBatch::requireSuccess($result, 'Comment');
+                }
 
-        if ($hasFiles) {
-            foreach ($request->file('attachments') as $file) {
-                $originalName = $file->getClientOriginalName();
-                $extension = $file->getClientOriginalExtension();
-                $size = $file->getSize();
-                $path = $file->store('projects/' . $id, 'public');
-
-                DB::select(
-                    'EXEC sp_InsertProjectAttachment
-                        @ProjectID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @CreateUser = ?',
-                    [$id, $originalName, $extension, $size, $path, Auth::id()]
-                );
+                foreach ($prepared as $file) {
+                    $result = DB::selectOne(
+                        'EXEC sp_InsertProjectAttachment
+                            @ProjectID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @CreateUser = ?',
+                        [$id, $file['name'], $file['extension'], $file['size'], $file['path'], Auth::id()]
+                    );
+                    AttachmentBatch::requireSuccess($result);
+                    AttachmentBatch::commit($file['uploadId']);
+                }
             }
-        }
+        );
 
         $message = $hasComment && $hasFiles
             ? 'نظر و ضمیمه با موفقیت ثبت شد.'
@@ -529,7 +520,7 @@ class ProjectsController extends Controller
 
     private function canLinkProjectCrm(): bool
     {
-        return collect(DB::select('EXEC sp_GetUserPermissions @UserID = ?', [Auth::id()]))
+        return collect(RequestPermissions::rows(Auth::id()))
             ->contains('PermissionCode', 'CRM_VIEW');
     }
 
@@ -584,6 +575,7 @@ class ProjectsController extends Controller
             'ProjectPriorityID' => 'nullable|integer',
             'ProgressPercent'  => 'nullable|numeric|min:0|max:100',
             'IsActive'         => 'boolean',
+            'EditVersion'      => 'sometimes|required|regex:/\A[0-9a-fA-F]{16}\z/',
             'ResponsibleUserID' => 'required_with:MemberUserIDs|integer|min:1',
             'MemberUserIDs'     => 'array',
             'MemberUserIDs.*'   => 'integer|min:1|distinct',
@@ -643,7 +635,8 @@ class ProjectsController extends Controller
                 'EXEC sp_UpdateProject
                     @ProjectID = ?, @ProjectCode = ?, @ProjectTitle = ?, @Description = ?,
                     @StartDate = ?, @PlannedEndDate = ?, @ActualEndDate = ?, @ProjectStatusID = ?, @ProjectPriorityID = ?,
-                    @ProgressPercent = ?, @IsActive = ?, @ModifyUser = ?, @ParentProjectID = ?, @SetParentProject = ?, @DepartmentID = ?, @SetDepartment = ?',
+                    @ProgressPercent = ?, @IsActive = ?, @ModifyUser = ?, @ParentProjectID = ?, @SetParentProject = ?, @DepartmentID = ?, @SetDepartment = ?,
+                    @ExpectedEditVersion = ?',
                 [
                     $id,
                     $current->ProjectCode,
@@ -661,11 +654,15 @@ class ProjectsController extends Controller
                     (int) array_key_exists('ParentProjectID', $validated),
                     $validated['DepartmentID'] ?? null,
                     (int) array_key_exists('DepartmentID', $validated),
+                    $validated['EditVersion'] ?? $current->EditVersion,
                 ]
             );
 
             $response = (array) ($result[0] ?? []);
             if (empty($response['Success'])) {
+                if (!empty($response['VersionConflict']) && request()->expectsJson()) {
+                    abort(409, $response['Message']);
+                }
                 throw \Illuminate\Validation\ValidationException::withMessages([
                     (!empty($response['DepartmentError']) ? 'DepartmentID' : (!empty($response['ParentError']) ? 'ParentProjectID' : ($statusOnly ? 'ProjectStatusID' : 'ProjectTitle'))) => $response['Message'] ?? 'خطا در ویرایش پروژه',
                 ]);
@@ -1014,32 +1011,29 @@ class ProjectsController extends Controller
             if ($request->has('attachments') && ! $hasFiles) {
                 throw new CrmValidationException('هیچ فایلی برایِ پیوست انتخاب نشده است.');
             }
-            if ($hasFiles) {
-                if (! is_array($descriptions)) {
-                    throw new CrmValidationException('توضیحاتِ پیوست نامعتبر است.');
-                }
-                // پیش از ثبتِ تعامل — فایلِ نامعتبر یعنی هیچ چیز ثبت نشود
-                $this->crmParties->validateInteractionAttachments($files, $descriptions);
+            if ($hasFiles && !is_array($descriptions)) {
+                throw new CrmValidationException('توضیحاتِ پیوست نامعتبر است.');
             }
 
-            $res = $this->crmParties->saveInteraction($validated, Auth::id());
-            $interactionId = (int) $res->InteractionID;
+            $prepared = $hasFiles ? $this->crmParties->prepareInteractionAttachments($files, $descriptions) : [];
+            try {
+                $interactionId = DB::transaction(function () use ($validated, $prepared) {
+                    $actor = (int) Auth::id();
+                    $interaction = $this->crmParties->saveInteraction($validated, $actor);
+                    $interactionId = (int) $interaction->InteractionID;
 
-            // متنِ موفقیتِ این مسیر عمداً ثابت است (نه پیامِ مشترکِ SP) — طبقِ درخواستِ کاربر، فقط برایِ
-            // ثبتِ تعامل از Project→Contractor، مستقل از پیامِ عمومیِ sp_Crm_SaveInteraction.
-            $message = 'تعامل با موفقیت ثبت شد.';
-            if ($hasFiles) {
-                try {
-                    $this->crmParties->addInteractionAttachments($interactionId, $files, $descriptions, (int) Auth::id());
-                } catch (\Throwable $e) {
-                    report($e);
-                    $message = 'تعامل ثبت شد، ولی ذخیرهٔ پیوست‌ها ناموفق بود؛ از صفحهٔ طرف‌حساب دوباره پیوست کنید.';
-                }
+                    $this->crmParties->savePreparedInteractionAttachments($interactionId, $prepared, $actor);
+
+                    return $interactionId;
+                });
+            } catch (\Throwable $error) {
+                AttachmentBatch::discard($prepared);
+                throw $error;
             }
 
             return response()->json([
                 'success' => true,
-                'message' => $message,
+                'message' => 'تعامل با موفقیت ثبت شد.',
                 'interactionId' => $interactionId,
             ]);
         } catch (CrmException $e) {

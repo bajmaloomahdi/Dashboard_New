@@ -4,6 +4,8 @@ import { ClockCircleOutlined, MailOutlined } from '@ant-design/icons';
 import { router, usePage } from '@inertiajs/react';
 import ReminderNotificationModal, { DueReminder } from './ReminderNotificationModal';
 import { gregorianToJalaliDateTimeDisplay } from '../Utils/jalali';
+import { pollWhileVisible } from '../Utils/pollWhileVisible';
+import { messageRequestId } from '../Utils/messageRequestId';
 import { NOTIFY_DURATION_MS, NOTIFY_DURATION_SECONDS, NOTIFY_HOOK_CONFIG } from '../Utils/notify';
 
 const POLL_MS = 20000;
@@ -158,6 +160,8 @@ export default function ReminderWatcher() {
     const [audioBlocked, setAudioBlocked] = useState(false);
 
     const knownIds = useRef<Set<string>>(new Set()); // کلیدِ نسخه (ReminderID:RemindAt)
+    const [reminderOwner] = useState(messageRequestId);
+    const reminderPollInFlight = useRef(false);
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const audioUnlocked = useRef(false);
 
@@ -244,11 +248,12 @@ export default function ReminderWatcher() {
     const settledAt = useRef<Map<number, number>>(new Map());
 
     const poll = useCallback(async () => {
-        if (!isAuthed || stopped.current) return;
+        if (!isAuthed || stopped.current || document.hidden || reminderPollInFlight.current) return;
+        reminderPollInFlight.current = true;
         const startedAt = Date.now();
         try {
             const res = await fetch('/calendar/reminders/due', {
-                headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
+                headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json', 'X-Reminder-Owner': reminderOwner },
                 credentials: 'same-origin',
             });
             if (res.status === 401 || res.status === 403 || res.status === 419) {
@@ -259,6 +264,11 @@ export default function ReminderWatcher() {
             if (!res.ok) return;
             const data = await res.json();
             const due: DueReminder[] = data.reminders || [];
+            const activeKeys = new Set(due.map(reminderKey));
+            knownIds.current.forEach((key) => {
+                if (!activeKeys.has(key)) knownIds.current.delete(key);
+            });
+            setQueue((current) => current.filter((reminder) => activeKeys.has(reminderKey(reminder))));
 
             const dismissed = loadSeenInvites(REMINDERS_DISMISSED_KEY);
             const fresh = due.filter(
@@ -277,8 +287,10 @@ export default function ReminderWatcher() {
             playSound();
         } catch {
             /* بی‌صدا — تلاشِ بعدی */
+        } finally {
+            reminderPollInFlight.current = false;
         }
-    }, [isAuthed, playSound]);
+    }, [isAuthed, playSound, reminderOwner]);
 
     // دعوت‌هایِ تازه به جلسه — اعلانِ داخلِ برنامه (مستقل از UserNotifications)
     const invitesStopped = useRef(false);
@@ -430,9 +442,7 @@ export default function ReminderWatcher() {
             pollNotices();
             pollActivity();
         };
-        poll();
-        const id = window.setInterval(poll, INVITE_POLL_MS);
-        return () => window.clearInterval(id);
+        return pollWhileVisible(poll, INVITE_POLL_MS);
     }, [isAuthed, pollInvites, pollNotices, pollActivity]);
 
     // نامه/وظیفهٔ تازه یا تغییر رویِ آن (توضیح، وضعیت، ارجاع، رونوشت) — اعلانِ داخلِ برنامه؛ نخستین بار در این مرورگر،
@@ -497,14 +507,7 @@ export default function ReminderWatcher() {
 
     useEffect(() => {
         if (!isAuthed) return;
-        pollMessages();
-        const id = window.setInterval(pollMessages, MESSAGE_POLL_MS);
-        const onFocus = () => pollMessages();
-        window.addEventListener('focus', onFocus);
-        return () => {
-            window.clearInterval(id);
-            window.removeEventListener('focus', onFocus);
-        };
+        return pollWhileVisible(pollMessages, MESSAGE_POLL_MS);
     }, [isAuthed, pollMessages]);
 
     // پچِ ۱۳۲: اعلان‌هایِ تعویق‌شده که زمانشان رسیده — یک‌بار نمایش (سرور «نمایش داده شد» را ثبت می‌کند) و دوباره قابلِ تعویق
@@ -561,14 +564,7 @@ export default function ReminderWatcher() {
 
     useEffect(() => {
         if (!isAuthed) return;
-        pollSnoozes();
-        const id = window.setInterval(pollSnoozes, POLL_MS);
-        const onFocus = () => pollSnoozes();
-        window.addEventListener('focus', onFocus);
-        return () => {
-            window.clearInterval(id);
-            window.removeEventListener('focus', onFocus);
-        };
+        return pollWhileVisible(pollSnoozes, POLL_MS);
     }, [isAuthed, pollSnoozes]);
 
     // دکمهٔ «… دقیقه بعد» رویِ اعلانِ گوشیِ نامه/دعوت/… صفحه را با ?psnooze={PushOutboxID}&minutes={n} باز می‌کند
@@ -621,14 +617,7 @@ export default function ReminderWatcher() {
 
     useEffect(() => {
         if (!isAuthed) return;
-        poll();
-        const id = window.setInterval(poll, POLL_MS);
-        const onFocus = () => poll();
-        window.addEventListener('focus', onFocus);
-        return () => {
-            window.clearInterval(id);
-            window.removeEventListener('focus', onFocus);
-        };
+        return pollWhileVisible(poll, POLL_MS);
     }, [isAuthed, poll]);
 
     const acknowledge = useCallback(async () => {

@@ -5,7 +5,8 @@ namespace App\Http\Controllers\Commerce;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
+use App\Services\AttachmentBatch;
+use App\Services\AttachmentDownload;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
@@ -86,7 +87,27 @@ class ProductController
             unset($file->StorageKey);
             return $file;
         }, DB::select('EXEC dbo.sp_GetCommerceProductFiles ?', [$product]));
-        return ['product' => $products[0], 'levels' => $levels, 'files' => $files];
+        $visibility = DB::selectOne('EXEC dbo.sp_GetCommerceProductShopVisibility ?', [$product]);
+        return ['product' => $products[0], 'levels' => $levels, 'files' => $files, 'shopVisibility' => [
+            'featured' => (bool) $visibility?->ShowInShopFeatured,
+            'recent' => (bool) $visibility?->ShowInShopRecent,
+        ]];
+    }
+
+    public function shopVisibility(Request $request, int $product)
+    {
+        $actor = $this->actor($request);
+        $values = $request->validate([
+            'featured' => 'required|boolean', 'recent' => 'required|boolean',
+            'expectedFeatured' => 'required|boolean', 'expectedRecent' => 'required|boolean',
+        ]);
+        $result = DB::selectOne('EXEC dbo.sp_SetCommerceProductShopVisibility ?,?,?,?,?,?', [
+            $product, (int) $values['featured'], (int) $values['recent'],
+            (int) $values['expectedFeatured'], (int) $values['expectedRecent'], $actor,
+        ]);
+        abort_unless((int) $result->Applied === 1, 409, 'تنظیمات نمایش تغییر کرده‌اند. صفحه کالا را دوباره باز کنید.');
+
+        return $this->show($request, $product);
     }
 
     public function save(Request $request, ?int $product = null)
@@ -144,17 +165,17 @@ class ProductController
             'file.mimes' => 'فرمت‌های مجاز تصویر JPG، JPEG، PNG و WebP هستند.',
             'file.extensions' => 'پسوندهای مجاز jpg، jpeg، png و webp هستند.',
         ])['file'];
-        $path = $file->store('commerce/products', 'local');
-        if (!is_string($path)) {
-            throw ValidationException::withMessages(['file' => 'تصویر در فضای ذخیره‌سازی سرور ذخیره نشد. دسترسی پوشهٔ تصاویر را بررسی کنید.']);
-        }
+        $prepared = AttachmentBatch::prepare($file, 'commerce/products', $file->hashName(), 'local');
         try {
-            $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile ?,?,?,?,?,?,?,?,?', [
-                $product, 'add', $actor, null, 1,
-                mb_substr($file->getClientOriginalName(), 0, 255), $path, $file->getMimeType(), $file->getSize(),
-            ]));
+            DB::transaction(function () use ($prepared, $product, $actor, $file) {
+                $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile ?,?,?,?,?,?,?,?,?', [
+                    $product, 'add', $actor, null, 1,
+                    mb_substr($file->getClientOriginalName(), 0, 255), $prepared['path'], $file->getMimeType(), $file->getSize(),
+                ]));
+                AttachmentBatch::commit($prepared['uploadId']);
+            });
         } catch (\Throwable $error) {
-            Storage::disk('local')->delete($path);
+            AttachmentBatch::discard([$prepared]);
             throw $error;
         }
         return $this->show($request, $product);
@@ -164,18 +185,24 @@ class ProductController
     {
         $this->actor($request);
         $row = DB::selectOne('EXEC dbo.sp_GetCommerceProductFiles ?,?', [$product, $file]);
-        abort_unless($row && Storage::disk('local')->exists($row->StorageKey), 404);
+        abort_unless($row, 404);
         $headers = ['Content-Type' => $row->MimeType, 'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'private, no-store'];
         return (int) $row->IsImage === 1
-            ? Storage::disk('local')->response($row->StorageKey, null, $headers)
-            : Storage::disk('local')->download($row->StorageKey, $row->OriginalName, $headers);
+            ? AttachmentDownload::open('local', $row->StorageKey, null, $headers)
+            : AttachmentDownload::open('local', $row->StorageKey, $row->OriginalName, $headers, 'attachment');
     }
 
     public function removeFile(Request $request, int $product, int $file)
     {
         $actor = $this->actor($request);
-        $row = $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile ?,?,?,?', [$product, 'delete', $actor, $file]));
-        Storage::disk('local')->delete($row->StorageKey);
+        $retired = DB::transaction(function () use ($product, $actor, $file) {
+            $row = $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile ?,?,?,?', [$product, 'delete', $actor, $file]));
+
+            return AttachmentBatch::retire('local', $row->StorageKey);
+        });
+        if ($retired !== null) {
+            DB::afterCommit(fn () => AttachmentBatch::cleanup($retired));
+        }
         return $this->show($request, $product);
     }
 

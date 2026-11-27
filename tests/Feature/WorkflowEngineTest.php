@@ -16,6 +16,7 @@ use App\Services\Workflow\WorkflowEngine;
 use App\Services\Workflow\WorkflowQueryService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Tests\Concerns\RegistersTestEntityType;
+use Tests\Concerns\AssertsWorkflowCartable;
 use Tests\TestCase;
 
 /**
@@ -31,7 +32,7 @@ use Tests\TestCase;
  */
 class WorkflowEngineTest extends TestCase
 {
-    use DatabaseTransactions;
+    use AssertsWorkflowCartable, DatabaseTransactions;
     use RegistersTestEntityType;
 
     private const USER_A = 2;   // مهدی باج مالو
@@ -256,7 +257,7 @@ class WorkflowEngineTest extends TestCase
         $this->assertSame('REJECTED', collect($d['assignees'])->firstWhere('UserID', self::USER_A)->Decision);
         // نتیجهٔ رد ⇒ کارتابل «انجام نخواهد شد» (نه «انجام شده») و از کارتابل خارج
         $this->assertSame('انجام نخواهد شد', $this->personalStatus((int) $task->MessageID, self::USER_A));
-        $this->assertFalse($this->inCartable(self::USER_A, (int) $task->MessageID));
+        $this->assertInactiveWorkflowCartable(self::USER_A, (int) $task->MessageID);
     }
 
     public function test_return_marks_all_assignees_wont_do(): void
@@ -340,7 +341,7 @@ class WorkflowEngineTest extends TestCase
         $this->assertSame('انجام نخواهد شد', $this->personalStatus((int) $task->MessageID, self::USER_C));
         // هیچ‌کدام دیگر در کارتابل نیستند
         foreach ([self::USER_A, self::USER_B, self::USER_C] as $u) {
-            $this->assertFalse($this->inCartable($u, (int) $task->MessageID));
+            $this->assertInactiveWorkflowCartable($u, (int) $task->MessageID);
         }
     }
 
@@ -995,7 +996,7 @@ class WorkflowEngineTest extends TestCase
         // StepInstance مربوط SKIP شده و پیامِ کارتابل با «انجام نخواهد شد» بسته شده (نه «انجام شده»)
         $this->assertSame('SKIPPED', collect($inst['tasks'])->firstWhere('MessageID', $messageId)->Status);
         $this->assertSame('انجام نخواهد شد', $this->personalStatus($messageId, self::USER_A));
-        $this->assertFalse($this->inCartable(self::USER_A, $messageId));
+        $this->assertInactiveWorkflowCartable(self::USER_A, $messageId);
         $this->assertSame(0, $this->openTaskCount($instanceId));
         // مرحلهٔ فعال SKIP شده
         $this->assertNotContains('ACTIVE', collect($inst['steps'])->pluck('Status')->all());
@@ -1213,7 +1214,7 @@ class WorkflowEngineTest extends TestCase
         // کارتابل: A → «انجام نخواهد شد» (۶)، B → «ارسال شده» (۱)
         $this->assertSame('انجام نخواهد شد', $this->personalStatus($messageId, self::USER_A));
         $this->assertSame('ارسال شده', $this->personalStatus($messageId, self::USER_B));
-        $this->assertFalse($this->inCartable(self::USER_A, $messageId));
+        $this->assertInactiveWorkflowCartable(self::USER_A, $messageId);
         $this->assertTrue($this->inCartable(self::USER_B, $messageId));
 
         $this->assertContains('TASK_FORWARDED', $this->historyCodes($instanceId));
@@ -1466,7 +1467,7 @@ class WorkflowEngineTest extends TestCase
         $this->assertSame('انجام نخواهد شد', $this->personalStatus($messageId, self::USER_B));
         $this->assertSame('ارسال شده', $this->personalStatus($messageId, self::USER_A));
         $this->assertTrue($this->inCartable(self::USER_A, $messageId));
-        $this->assertFalse($this->inCartable(self::USER_B, $messageId));
+        $this->assertInactiveWorkflowCartable(self::USER_B, $messageId);
 
         $this->assertContains('TASK_DELEGATION_REVOKED', $this->historyCodes($instanceId));
 
@@ -1619,7 +1620,7 @@ class WorkflowEngineTest extends TestCase
         $this->assertSame('END_NO', $res->enteredStepCode);
         $this->assertSame('انجام نخواهد شد', $this->personalStatus($messageId, self::USER_B));
         $this->assertSame('انجام نخواهد شد', $this->personalStatus($messageId, self::USER_A));
-        $this->assertFalse($this->inCartable(self::USER_B, $messageId));
+        $this->assertInactiveWorkflowCartable(self::USER_B, $messageId);
     }
 
     public function test_delegate_then_approve_marks_delegate_done(): void
@@ -1685,7 +1686,7 @@ class WorkflowEngineTest extends TestCase
         $this->assertSame(0, (int) $bRow->IsActive);
         $this->assertNull($bRow->Decision); // Decisionِ تاریخی دست‌نخورده
         $this->assertSame('انجام نخواهد شد', $this->personalStatus($messageId, self::USER_B));
-        $this->assertFalse($this->inCartable(self::USER_B, $messageId));
+        $this->assertInactiveWorkflowCartable(self::USER_B, $messageId);
     }
 
     /* ==================================================================== */
@@ -1720,16 +1721,16 @@ class WorkflowEngineTest extends TestCase
         $this->assertTrue($this->inCartable(self::USER_A, $messageId));
 
         $this->engine->forward($messageId, self::USER_A, self::USER_B, null);
-        $this->assertFalse($this->inCartable(self::USER_A, $messageId));
+        $this->assertInactiveWorkflowCartable(self::USER_A, $messageId);
         $this->assertTrue($this->inCartable(self::USER_B, $messageId));
 
         $this->engine->delegate($messageId, self::USER_B, self::USER_C, null);
-        $this->assertFalse($this->inCartable(self::USER_B, $messageId));
+        $this->assertInactiveWorkflowCartable(self::USER_B, $messageId);
         $this->assertTrue($this->inCartable(self::USER_C, $messageId));
 
         $this->engine->revokeDelegation($messageId, self::USER_C, self::USER_B);
         $this->assertTrue($this->inCartable(self::USER_B, $messageId));
-        $this->assertFalse($this->inCartable(self::USER_C, $messageId));
+        $this->assertInactiveWorkflowCartable(self::USER_C, $messageId);
     }
 
     public function test_task_leaves_every_cartable_after_completion_following_forward(): void
@@ -1744,7 +1745,7 @@ class WorkflowEngineTest extends TestCase
         $this->act($this->taskFor($messageId), self::USER_B, 'APPROVE'); // ANY → COMPLETED
 
         foreach ([self::USER_A, self::USER_B, self::USER_C] as $u) {
-            $this->assertFalse($this->inCartable($u, $messageId), "کاربر {$u} نباید تسکِ بسته‌شده را ببیند.");
+            $this->assertInactiveWorkflowCartable($u, $messageId);
         }
     }
 

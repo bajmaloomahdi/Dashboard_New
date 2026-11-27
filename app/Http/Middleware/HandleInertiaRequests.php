@@ -18,7 +18,7 @@ class HandleInertiaRequests extends Middleware
 
         return array_merge(parent::share($request), [
             // شماره نسخه برای نمایش در هدر
-            'appVersion' => config('app.version', '1.0.1'),
+            'appVersion' => config('app.version'),
 
             // قابلیت‌هایِ دارایِ Feature Flag — UI فقط وقتی true است آن‌ها را نشان می‌دهد
             'features' => [

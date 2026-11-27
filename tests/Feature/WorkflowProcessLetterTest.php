@@ -11,6 +11,7 @@ use App\Services\Workflow\WorkflowDefinitionService;
 use App\Services\Workflow\WorkflowHistoryRecorder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use Tests\Concerns\CreatesWorkflowLetterStaff;
 use Tests\TestCase;
 
 /**
@@ -20,15 +21,12 @@ use Tests\TestCase;
  * در سرور دوباره حساب می‌کند؛ نامه یک Message «وظیفه» است؛ در هر خطا هیچ Message/Instance/Notificationی
  * باقی نمی‌ماند؛ و محدودیت‌های CONDITION / N_OF_M فقط مسیرِ نامه را می‌بندند.
  *
- * دادهٔ واقعی: کاربر ۲ (WORKFLOW_* کامل) مدیرِ مستقیمش کاربر ۴ است؛ کاربر ۱۴ برایِ چندگیرنده/رونوشت.
+ * کاربران، سمت‌ها و رابطهٔ مدیر در همان تراکنش آزمایشی ساخته می‌شوند.
  */
 class WorkflowProcessLetterTest extends TestCase
 {
-    use DatabaseTransactions;
+    use CreatesWorkflowLetterStaff, DatabaseTransactions;
 
-    private const STARTER = 2;
-    private const MANAGER = 4;
-    private const OTHER = 14;
 
     private WorkflowDefinitionService $defs;
     private LetterTemplateService $templates;
@@ -36,6 +34,7 @@ class WorkflowProcessLetterTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->createWorkflowLetterStaff();
         $this->defs = $this->app->make(WorkflowDefinitionService::class);
         $this->templates = $this->app->make(LetterTemplateService::class);
     }
@@ -51,9 +50,9 @@ class WorkflowProcessLetterTest extends TestCase
     private function publish(array $assignments, string $policy = 'ANY', ?int $required = null, string $entityType = 'MESSAGE', bool $conditionFirst = false): int
     {
         $code = 'LTR_' . strtoupper(bin2hex(random_bytes(4)));
-        $def = $this->defs->save(['latinName' => $code, 'name' => 'نامهٔ فرایندی ' . $code, 'entityType' => $entityType], self::STARTER);
+        $def = $this->defs->save(['latinName' => $code, 'name' => 'نامهٔ فرایندی ' . $code, 'entityType' => $entityType], $this->starterId);
         $definitionId = (int) $def->DefinitionID;
-        $ver = $this->defs->createDraft($definitionId, self::STARTER);
+        $ver = $this->defs->createDraft($definitionId, $this->starterId);
 
         $steps = [['code' => 'START', 'name' => 'شروع', 'stepType' => 'START', 'sortOrder' => 0]];
         $transitions = [];
@@ -76,8 +75,8 @@ class WorkflowProcessLetterTest extends TestCase
             'actions' => [['stepCode' => 'REVIEW', 'code' => 'APPROVE', 'kind' => 'APPROVE', 'label' => 'تأیید', 'sortOrder' => 0]],
             'assignments' => array_map(fn ($a) => ['stepCode' => 'REVIEW'] + $a, $assignments),
             'transitions' => $transitions,
-        ], self::STARTER);
-        $this->defs->publish((int) $ver->VersionID, self::STARTER);
+        ], $this->starterId);
+        $this->defs->publish((int) $ver->VersionID, $this->starterId);
 
         return $definitionId;
     }
@@ -91,7 +90,7 @@ class WorkflowProcessLetterTest extends TestCase
             'definitionId' => $definitionId,
             'subjectTemplate' => 'درخواست {{USER_FULL_NAME}}',
             'bodyTemplate' => 'از تاریخ {{FROM_DATE}} تا {{TO_DATE}} — ثبت در {{TODAY}}',
-        ], self::STARTER);
+        ], $this->starterId);
 
         return (int) $res->LetterTemplateID;
     }
@@ -135,24 +134,24 @@ class WorkflowProcessLetterTest extends TestCase
     {
         $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']]);
 
-        $res = $this->as(self::STARTER)->getJson("/workflow/definitions/{$defId}/preview-assignees");
+        $res = $this->as($this->starterId)->getJson("/workflow/definitions/{$defId}/preview-assignees");
 
         $res->assertOk()->assertJsonPath('success', true)
             ->assertJsonPath('startable', true)
             ->assertJsonPath('resolved', true)
-            ->assertJsonPath('starter.userId', self::STARTER)
+            ->assertJsonPath('starter.userId', $this->starterId)
             ->assertJsonPath('step.code', 'REVIEW')
             ->assertJsonPath('step.assignPolicy', 'ANY');
         $this->assertNotEmpty($res->json('starter.fullName'));
-        $this->assertSame([self::MANAGER], array_column($res->json('users'), 'userId'));
+        $this->assertSame([$this->managerId], array_column($res->json('users'), 'userId'));
     }
 
     public function test_context_blocks_when_no_recipient_and_gives_persian_message(): void
     {
         $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']]);
-        DB::update('UPDATE UserPositions SET IsActive = 0 WHERE UserID = ?', [self::STARTER]); // فقط داخلِ Transaction تست
+        DB::update('UPDATE UserPositions SET IsActive = 0 WHERE UserID = ?', [$this->starterId]); // فقط داخلِ Transaction تست
 
-        $res = $this->as(self::STARTER)->getJson("/workflow/definitions/{$defId}/preview-assignees");
+        $res = $this->as($this->starterId)->getJson("/workflow/definitions/{$defId}/preview-assignees");
 
         $res->assertOk()->assertJsonPath('startable', false)->assertJsonPath('reason', 'NO_ASSIGNEE_FOUND');
         $this->assertStringContainsString('گیرنده', $res->json('message'));
@@ -166,7 +165,7 @@ class WorkflowProcessLetterTest extends TestCase
     {
         $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']], conditionFirst: true);
 
-        $res = $this->as(self::STARTER)->getJson("/workflow/definitions/{$defId}/preview-assignees");
+        $res = $this->as($this->starterId)->getJson("/workflow/definitions/{$defId}/preview-assignees");
         $res->assertOk()
             ->assertJsonPath('startable', true)
             ->assertJsonPath('reason', 'CONDITION')
@@ -181,7 +180,7 @@ class WorkflowProcessLetterTest extends TestCase
         $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']]);
         $tplId = $this->template($defId);
 
-        $res = $this->as(self::STARTER)->postJson("/workflow/templates/{$tplId}/resolve-preview");
+        $res = $this->as($this->starterId)->postJson("/workflow/templates/{$tplId}/resolve-preview");
 
         $res->assertOk()->assertJsonPath('success', true);
         $this->assertArrayHasKey('USER_FULL_NAME', $res->json('resolved'));
@@ -197,11 +196,27 @@ class WorkflowProcessLetterTest extends TestCase
         $tplId = $this->template($defId);
 
         // رفتارِ قدیمیِ render() بدونِ تغییر: بدونِ مقدارِ FORM، خطا می‌دهد
-        $this->as(self::STARTER)->postJson("/workflow/templates/{$tplId}/render", ['formValues' => []])
+        $this->as($this->starterId)->postJson("/workflow/templates/{$tplId}/render", ['formValues' => []])
             ->assertStatus(422);
     }
 
     /* ============================ POST /workflow/letters ============================ */
+
+    public function test_letter_retry_returns_the_original_message_and_instance(): void
+    {
+        $definitionId = $this->publish([['assigneeType' => 'USER', 'refId' => $this->starterId]]);
+        $templateId = $this->template($definitionId);
+        $payload = $this->payload($definitionId, $templateId, [
+            'RequestID' => (string) \Illuminate\Support\Str::uuid(),
+        ]);
+
+        $first = $this->as($this->starterId)->postJson('/workflow/letters', $payload)->assertOk();
+        $afterFirst = $this->counts();
+        $retry = $this->as($this->starterId)->postJson('/workflow/letters', $payload)->assertOk();
+
+        $retry->assertExactJson($first->json());
+        $this->assertSame($afterFirst, $this->counts());
+    }
 
     public function test_letter_creates_single_task_message_for_real_recipient_and_starts_workflow(): void
     {
@@ -209,7 +224,7 @@ class WorkflowProcessLetterTest extends TestCase
         $tplId = $this->template($defId);
         $before = $this->counts();
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defId, $tplId));
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defId, $tplId));
 
         $res->assertOk()->assertJsonPath('success', true)->assertJsonPath('instanceStatus', 'RUNNING');
         $messageId = (int) $res->json('messageId');
@@ -221,20 +236,20 @@ class WorkflowProcessLetterTest extends TestCase
         $msg = DB::selectOne('SELECT m.SenderUserID, m.Subject, m.MessageText, mt.MessageTypeName
             FROM Messages m JOIN MessageTypes mt ON mt.MessageTypeID = m.MessageTypeID WHERE m.MessageID = ?', [$messageId]);
         $this->assertSame('وظیفه', $msg->MessageTypeName);
-        $this->assertSame(self::STARTER, (int) $msg->SenderUserID);
+        $this->assertSame($this->starterId, (int) $msg->SenderUserID);
         $this->assertStringNotContainsString('{{', $msg->Subject . $msg->MessageText);
         $this->assertMatchesRegularExpression('#\d{4}/\d{2}/\d{2}#', $msg->MessageText, 'تاریخ‌ها به شمسی رندر شوند.');
 
         // تحویل: فقط به گیرندهٔ واقعی؛ فرستنده گیرنده نیست
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::MANAGER], $to);
+        $this->assertSame([$this->managerId], $to);
 
         // Task واقعیِ Step اول به همین Message وصل است
         $si = DB::selectOne('SELECT StepInstanceID, StepCode FROM WorkflowStepInstances WHERE MessageID = ?', [$messageId]);
         $this->assertNotNull($si);
         $this->assertSame('REVIEW', $si->StepCode);
         $assignees = array_map(fn ($r) => (int) $r->UserID, DB::select('SELECT UserID FROM WorkflowTaskAssignees WHERE StepInstanceID = ?', [$si->StepInstanceID]));
-        $this->assertSame([self::MANAGER], $assignees);
+        $this->assertSame([$this->managerId], $assignees);
     }
 
     public function test_letter_ignores_recipient_and_starter_supplied_by_client(): void
@@ -242,29 +257,29 @@ class WorkflowProcessLetterTest extends TestCase
         $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']]);
         $tplId = $this->template($defId);
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defId, $tplId, [
-            'RecipientUserIDs' => [self::OTHER],
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defId, $tplId, [
+            'RecipientUserIDs' => [$this->otherId],
             'RecipientType' => 2,
-            'SenderUserID' => self::OTHER,
-            'starter' => ['userId' => self::OTHER],
-            'recipients' => [['userId' => self::OTHER]],
+            'SenderUserID' => $this->otherId,
+            'starter' => ['userId' => $this->otherId],
+            'recipients' => [['userId' => $this->otherId]],
         ]));
 
         $res->assertOk();
         $messageId = (int) $res->json('messageId');
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::MANAGER], $to);
-        $this->assertSame(self::STARTER, (int) DB::selectOne('SELECT SenderUserID s FROM Messages WHERE MessageID = ?', [$messageId])->s);
+        $this->assertSame([$this->managerId], $to);
+        $this->assertSame($this->starterId, (int) DB::selectOne('SELECT SenderUserID s FROM Messages WHERE MessageID = ?', [$messageId])->s);
     }
 
     public function test_no_recipient_returns_422_and_writes_nothing(): void
     {
         $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']]);
         $tplId = $this->template($defId);
-        DB::update('UPDATE UserPositions SET IsActive = 0 WHERE UserID = ?', [self::STARTER]);
+        DB::update('UPDATE UserPositions SET IsActive = 0 WHERE UserID = ?', [$this->starterId]);
         $before = $this->counts();
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defId, $tplId));
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defId, $tplId));
 
         $res->assertStatus(422)->assertJsonPath('success', false);
         $this->assertStringContainsString('گیرنده', $res->json('message'));
@@ -282,22 +297,22 @@ class WorkflowProcessLetterTest extends TestCase
         $tplId = $this->template($defId);
         $before = $this->counts();
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defId, $tplId));
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defId, $tplId));
         $res->assertOk()->assertJsonPath('success', true)->assertJsonPath('instanceStatus', 'RUNNING');
         $this->assertSame(1, $this->counts()['messages'] - $before['messages']);
 
         $messageId = (int) $res->json('messageId');
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ?', [$messageId]));
-        $this->assertSame([self::MANAGER], $to, 'گیرندهٔ واقعیِ بعدِ CONDITION باید مدیرِ مستقیم باشد.');
+        $this->assertSame([$this->managerId], $to, 'گیرندهٔ واقعیِ بعدِ CONDITION باید مدیرِ مستقیم باشد.');
 
         // رفتارِ عمومیِ Engine (مسیرِ عادی /workflow/instances) هم همچنان دست‌نخورده است
         $msg = DB::selectOne(
             "EXEC sp_InsertMessage @MessageTypeID = 1, @msgPriorityID = 1, @Subject = N'نامهٔ عادی', @MessageText = NULL,
                 @RecipientType = 1, @RecipientUserIDs = ?, @CopyUserIDs = NULL, @CopyDescription = NULL,
                 @SenderUserID = ?, @Year = 1405, @CreateUser = ?, @DueDate = NULL",
-            [(string) self::MANAGER, self::STARTER, self::STARTER]
+            [(string) $this->managerId, $this->starterId, $this->starterId]
         );
-        $this->as(self::STARTER)->postJson('/workflow/instances', [
+        $this->as($this->starterId)->postJson('/workflow/instances', [
             'definitionId' => $defId, 'entityType' => 'MESSAGE', 'entityId' => (int) $msg->NewMessageID, 'context' => [],
         ])->assertOk()->assertJsonPath('success', true);
     }
@@ -308,36 +323,36 @@ class WorkflowProcessLetterTest extends TestCase
         $tplFew = $this->template($tooFew);
         $before = $this->counts();
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($tooFew, $tplFew));
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($tooFew, $tplFew));
         $res->assertStatus(422)->assertJsonPath('success', false);
         $this->assertStringContainsString('تأیید', $res->json('message'));
         $this->assertNothingWritten($before);
 
         $enough = $this->publish(
-            [['assigneeType' => 'DIRECT_MANAGER'], ['assigneeType' => 'USER', 'refId' => self::OTHER]],
+            [['assigneeType' => 'DIRECT_MANAGER'], ['assigneeType' => 'USER', 'refId' => $this->otherId]],
             policy: 'N_OF_M',
             required: 2
         );
         $tplEnough = $this->template($enough);
-        $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($enough, $tplEnough))->assertOk();
+        $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($enough, $tplEnough))->assertOk();
     }
 
     public function test_multiple_assignments_deliver_one_message_to_all_unique_recipients(): void
     {
         $defId = $this->publish(
-            [['assigneeType' => 'DIRECT_MANAGER'], ['assigneeType' => 'USER', 'refId' => self::OTHER], ['assigneeType' => 'USER', 'refId' => self::MANAGER]],
+            [['assigneeType' => 'DIRECT_MANAGER'], ['assigneeType' => 'USER', 'refId' => $this->otherId], ['assigneeType' => 'USER', 'refId' => $this->managerId]],
             policy: 'ALL'
         );
         $tplId = $this->template($defId);
         $before = $this->counts();
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defId, $tplId));
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defId, $tplId));
 
         $res->assertOk();
         $this->assertSame(1, $this->counts()['messages'] - $before['messages']);
         $messageId = (int) $res->json('messageId');
         $to = array_map(fn ($r) => (int) $r->ToUserID, DB::select('SELECT ToUserID FROM MessageDetails WHERE MessageID = ? ORDER BY ToUserID', [$messageId]));
-        $this->assertSame([self::MANAGER, self::OTHER], $to);
+        $this->assertSame([$this->managerId, $this->otherId], $to);
         $si = DB::selectOne('SELECT AssignPolicy FROM WorkflowStepInstances WHERE MessageID = ?', [$messageId]);
         $this->assertSame('ALL', $si->AssignPolicy);
     }
@@ -349,7 +364,7 @@ class WorkflowProcessLetterTest extends TestCase
         $tplOfB = $this->template($defB);
         $before = $this->counts();
 
-        $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defA, $tplOfB))->assertStatus(422);
+        $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defA, $tplOfB))->assertStatus(422);
         $this->assertNothingWritten($before);
     }
 
@@ -359,7 +374,7 @@ class WorkflowProcessLetterTest extends TestCase
         $tplId = $this->template($defId);
         $before = $this->counts();
 
-        $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defId, $tplId, ['formValues' => ['FROM_DATE' => '2026-10-01']]))
+        $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defId, $tplId, ['formValues' => ['FROM_DATE' => '2026-10-01']]))
             ->assertStatus(422);
         $this->assertNothingWritten($before);
     }
@@ -368,15 +383,16 @@ class WorkflowProcessLetterTest extends TestCase
     {
         $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']], entityType: 'PROJECT');
 
-        $this->as(self::STARTER)->getJson("/workflow/definitions/{$defId}/preview-assignees")
+        $this->as($this->starterId)->getJson("/workflow/definitions/{$defId}/preview-assignees")
             ->assertOk()->assertJsonPath('startable', false)->assertJsonPath('reason', 'ENTITY_TYPE_MISMATCH');
     }
 
     public function test_failure_after_message_creation_rolls_everything_back(): void
     {
-        $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']]);
+        $defId = $this->publish([['assigneeType' => 'USER', 'refId' => $this->starterId]]);
         $tplId = $this->template($defId);
         $before = $this->counts();
+        $requestId = (string) \Illuminate\Support\Str::uuid();
 
         // Adopt را عمداً شکست می‌دهیم (Messageِ «وظیفه» قبلاً ساخته شده و Instance ایجاد شده است)
         $this->app->instance(TaskService::class, new class($this->app->make(WorkflowStore::class), $this->app->make(WorkflowHistoryRecorder::class)) extends TaskService {
@@ -386,8 +402,14 @@ class WorkflowProcessLetterTest extends TestCase
             }
         });
 
-        $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defId, $tplId))->assertStatus(409);
+        $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defId, $tplId, [
+            'RequestID' => $requestId,
+        ]))->assertStatus(409);
         $this->assertNothingWritten($before);
+        $this->assertNull(DB::selectOne(
+            'SELECT RequestID FROM dbo.WorkflowLetterRequests WHERE UserID = ? AND RequestID = ?',
+            [$this->starterId, $requestId]
+        ));
     }
 
     public function test_letter_requires_workflow_start_permission(): void
@@ -423,8 +445,8 @@ class WorkflowProcessLetterTest extends TestCase
         $defId = $this->publish([['assigneeType' => 'DIRECT_MANAGER']]);
         $tplId = $this->template($defId);
 
-        $res = $this->as(self::STARTER)->postJson('/workflow/letters', $this->payload($defId, $tplId, [
-            'CopyUserIDs' => [self::OTHER, self::STARTER, self::OTHER, 999999],
+        $res = $this->as($this->starterId)->postJson('/workflow/letters', $this->payload($defId, $tplId, [
+            'CopyUserIDs' => [$this->otherId, $this->starterId, $this->otherId, 999999],
             'CopyDescription' => 'جهتِ اطلاع',
         ]));
 
@@ -434,20 +456,20 @@ class WorkflowProcessLetterTest extends TestCase
         // همان قواعدِ sp_InsertMessage: یکتا، فقط کاربرِ فعال، بدونِ فرستنده
         $copies = DB::select('SELECT UserID, Description FROM MessageCopies WHERE MessageID = ?', [$messageId]);
         $this->assertCount(1, $copies);
-        $this->assertSame(self::OTHER, (int) $copies[0]->UserID);
+        $this->assertSame($this->otherId, (int) $copies[0]->UserID);
         $this->assertSame('جهتِ اطلاع', $copies[0]->Description);
 
         // اعلان: یک بار برایِ گیرنده و یک بار برایِ رونوشت
         $notified = array_map(fn ($r) => (int) $r->UserID, DB::select('SELECT UserID FROM UserNotifications WHERE MessageID = ? ORDER BY UserID', [$messageId]));
-        $this->assertSame([self::MANAGER, self::OTHER], $notified);
+        $this->assertSame([$this->managerId, $this->otherId], $notified);
 
         // دسترسی: رونوشت‌گیرنده مشارکت‌کننده است (مثلِ سایرِ Messageها) و غیرمرتبط نه
         $checker = $this->app->make(\App\Services\Message\MessageAccessChecker::class);
-        $this->assertTrue($checker->isParticipant($messageId, self::OTHER));
-        $this->assertTrue($checker->isParticipant($messageId, self::MANAGER));
+        $this->assertTrue($checker->isParticipant($messageId, $this->otherId));
+        $this->assertTrue($checker->isParticipant($messageId, $this->managerId));
 
         // رونوشت‌گیرنده در لیستِ پیام‌ها (Mode=1) همان Message را می‌بیند
-        $list = DB::select('EXEC sp_GetMessages @UserID = ?, @Mode = 1', [self::OTHER]);
+        $list = DB::select('EXEC sp_GetMessages @UserID = ?, @Mode = 1', [$this->otherId]);
         $this->assertNotNull(collect($list)->firstWhere('MessageID', $messageId), 'رونوشت باید در لیستِ پیام‌هایِ گیرندهٔ رونوشت دیده شود.');
     }
 
@@ -456,7 +478,7 @@ class WorkflowProcessLetterTest extends TestCase
         // Backward-compat: بدونِ CC، هیچ پارامترِ اضافه‌ای به SP ارسال نمی‌شود (SP قدیمی هم کار می‌کند).
         $store = $this->app->make(WorkflowStore::class);
         $msg = $store->createTaskMessage([
-            'subject' => 'بدونِ رونوشت', 'senderUserId' => self::STARTER, 'assigneeUserIds' => [self::MANAGER], 'createUser' => self::STARTER,
+            'subject' => 'بدونِ رونوشت', 'senderUserId' => $this->starterId, 'assigneeUserIds' => [$this->managerId], 'createUser' => $this->starterId,
         ]);
         $this->assertSame([], DB::select('SELECT 1 x FROM MessageCopies WHERE MessageID = ?', [(int) $msg->MessageID]));
     }

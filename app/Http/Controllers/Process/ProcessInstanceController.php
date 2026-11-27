@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Process;
 
+use App\Services\RequestPermissions;
+
 use App\Http\Controllers\Controller;
 use App\Services\Workflow\WorkflowDefinitionService;
 use App\Services\Workflow\WorkflowQueryService;
@@ -112,7 +114,7 @@ class ProcessInstanceController extends Controller
      */
     private function workflowPermissions(int $userId): array
     {
-        $rows = DB::select('EXEC sp_GetUserPermissions @UserID = ?', [$userId]);
+        $rows = RequestPermissions::rows($userId);
 
         return collect($rows)
             ->pluck('PermissionCode')

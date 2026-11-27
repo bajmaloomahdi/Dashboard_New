@@ -2,6 +2,8 @@
 
 namespace App\Services\Crm\Support;
 
+use App\Services\AttachmentBatch;
+
 use App\Services\Crm\Exceptions\CrmValidationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -56,20 +58,15 @@ class CrmInteractionAttachmentFiles
         }
     }
 
-    /** @return array{path: string, name: string, extension: ?string, size: int} */
-    public function store(UploadedFile $file, int $interactionId): array
+    /** @return array{uploadId: string, path: string, name: string, extension: ?string, size: int} */
+    public function store(UploadedFile $file, ?int $interactionId): array
     {
         $name = $this->cleanName($file->getClientOriginalName());
         $extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
         $extension = preg_match('/^[a-z0-9]{1,20}$/', $extension) ? $extension : null;
 
         $diskName = Str::random(40) . ($extension ? '.' . $extension : '');
-        $path = $file->storeAs(self::DIRECTORY . '/' . $interactionId, $diskName, self::DISK);
-        if ($path === false) {
-            throw new CrmValidationException("ذخیرهٔ فایلِ «{$name}» ممکن نشد.");
-        }
-
-        return ['path' => $path, 'name' => $name, 'extension' => $extension, 'size' => (int) $file->getSize()];
+        return AttachmentBatch::prepare($file, self::DIRECTORY . '/' . ($interactionId ?? 'uploads'), $diskName, self::DISK) + ['name' => $name, 'extension' => $extension, 'size' => (int) $file->getSize()];
     }
 
     public function delete(?string $path): void

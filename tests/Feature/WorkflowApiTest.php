@@ -10,6 +10,7 @@ use App\Services\Workflow\Dto\StartWorkflowRequest;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Tests\Concerns\RegistersTestEntityType;
+use Tests\Concerns\AssertsWorkflowCartable;
 use Tests\TestCase;
 use Tests\Concerns\CreatesPermissionlessUser;
 
@@ -26,7 +27,7 @@ use Tests\Concerns\CreatesPermissionlessUser;
  */
 class WorkflowApiTest extends TestCase
 {
-    use CreatesPermissionlessUser, DatabaseTransactions;
+    use AssertsWorkflowCartable, CreatesPermissionlessUser, DatabaseTransactions;
     use RegistersTestEntityType;
 
     private const USER_FULL = 2;
@@ -610,7 +611,7 @@ class WorkflowApiTest extends TestCase
             ->postJson("/workflow/messages/{$messageId}/actions", ['actionCode' => 'APPROVE', 'rowVersion' => $rv])
             ->assertOk()->assertJson(['instanceStatus' => 'COMPLETED']);
 
-        $this->assertNotContains($messageId, $this->cartableMessageIds(self::USER_FULL));
+        $this->assertInactiveWorkflowCartable(self::USER_FULL, $messageId);
     }
 
     public function test_task_detail_returns_hex_rowversion_and_actions(): void
@@ -935,7 +936,10 @@ class WorkflowApiTest extends TestCase
             ->assertJson(['success' => true, 'instanceStatus' => 'RUNNING']);
 
         $this->assertContains($messageId, $this->cartableMessageIds(self::USER_FULL2));
-        $this->assertNotContains($messageId, $this->cartableMessageIds(self::USER_FULL));
+        $this->assertContains($messageId, $this->cartableMessageIds(self::USER_FULL));
+        $this->as(self::USER_FULL)->postJson("/workflow/messages/{$messageId}/actions", ['actionCode' => 'APPROVE'])
+            ->assertStatus(409)->assertJson(['success' => false]);
+        $this->assertInactiveWorkflowCartable(self::USER_FULL, $messageId);
 
         $forwarded = collect($this->query->instance($instanceId)['history'])->firstWhere('EventCode', 'TASK_FORWARDED');
         $this->assertSame(self::USER_FULL, (int) $forwarded->ActorUserID);
@@ -1014,14 +1018,14 @@ class WorkflowApiTest extends TestCase
             ->postJson("/workflow/messages/{$messageId}/delegate", ['targetUserId' => self::USER_FULL2])
             ->assertOk()->assertJson(['success' => true]);
         $this->assertContains($messageId, $this->cartableMessageIds(self::USER_FULL2));
-        $this->assertNotContains($messageId, $this->cartableMessageIds(self::USER_FULL));
+        $this->assertInactiveWorkflowCartable(self::USER_FULL, $messageId);
 
         // بدونِ ارسالِ delegateUserId — از رویِ context حل می‌شود
         $this->as(self::USER_FULL)
             ->postJson("/workflow/messages/{$messageId}/revoke-delegation", [])
             ->assertOk()->assertJson(['success' => true]);
         $this->assertContains($messageId, $this->cartableMessageIds(self::USER_FULL));
-        $this->assertNotContains($messageId, $this->cartableMessageIds(self::USER_FULL2));
+        $this->assertInactiveWorkflowCartable(self::USER_FULL2, $messageId);
 
         $codes = $this->historyCodes($instanceId);
         $this->assertContains('TASK_DELEGATED', $codes);

@@ -46,6 +46,7 @@ interface MenuFormModalProps {
 // لیست آیکون‌های Ant Design (پرکاربردترین‌ها)
 const ICON_OPTIONS = [
     { value: 'DashboardOutlined', label: '📊 Dashboard' },
+    { value: 'EnvironmentOutlined', label: '📍 نقشه' },
     { value: 'AppstoreOutlined', label: '⬛ Appstore' },
     { value: 'FolderOutlined', label: '📁 Folder' },
     { value: 'FileTextOutlined', label: '📄 FileText' },

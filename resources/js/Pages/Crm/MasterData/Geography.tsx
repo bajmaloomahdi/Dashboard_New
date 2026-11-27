@@ -7,6 +7,7 @@ import PageHeader from '../../../Components/PageHeader';
 import ChipTabs from '../../../Components/ChipTabs';
 import MasterDataManager, { MasterDataRow } from '../../../Components/Crm/MasterDataManager';
 import { STYLES } from '../../../theme';
+import MappingGrid from '../../../Components/GeoMap/MappingGrid';
 
 interface PageProps {
     provinces: (MasterDataRow & { ProvinceID: number; Population: number | string | null })[];
@@ -15,27 +16,30 @@ interface PageProps {
     neighborhoods: (MasterDataRow & { NeighborhoodID: number; CityID: number; CityName: string; CountyID: number; CountyName: string })[];
     municipalZones: MasterDataRow[];
     canManage: boolean;
+    canManageMap?: boolean;
     canDelete?: boolean;
 }
 
-type TabKey = 'provinces' | 'counties' | 'cities' | 'neighborhoods' | 'municipalZones';
+type TabKey = 'provinces' | 'counties' | 'cities' | 'neighborhoods' | 'municipalZones' | 'map';
 
 /**
  * جغرافیایِ آدرس: استان → شهرستان → شهر → محله + منطقهٔ شهرداری (کاملاً مستقل).
  * فرمِ هر سطح فقط والدِ مستقیمِ خودش را می‌پرسد؛ سطحِ بالاتر فقط در نوارِ فیلترِ گرید است.
  */
 export default function CrmGeographyPage() {
-    const { provinces, counties, cities, neighborhoods, municipalZones, canManage, canDelete = false } = usePage().props as unknown as PageProps;
+    const { provinces, counties, cities, neighborhoods, municipalZones, canManage, canManageMap, canDelete = false } = usePage().props as unknown as PageProps;
     const [activeTab, setActiveTab] = useState<TabKey>('provinces');
+    const [mapCounts, setMapCounts] = useState<{ provinces: number; counties: number; cities: number }>();
     const [population, setPopulation] = useState<number>();
     const showsPopulation = activeTab === 'provinces' || activeTab === 'counties' || activeTab === 'cities';
 
     const tabDefs = [
-        { key: 'provinces' as const, label: 'استان', icon: <GlobalOutlined />, count: (provinces || []).length },
-        { key: 'counties' as const, label: 'شهرستان', icon: <EnvironmentOutlined />, count: (counties || []).length },
-        { key: 'cities' as const, label: 'شهر', icon: <BankOutlined />, count: (cities || []).length },
+        { key: 'provinces' as const, label: 'استان', icon: <GlobalOutlined />, count: mapCounts?.provinces ?? (provinces || []).length },
+        { key: 'counties' as const, label: 'شهرستان', icon: <EnvironmentOutlined />, count: mapCounts?.counties ?? (counties || []).length },
+        { key: 'cities' as const, label: 'شهر', icon: <BankOutlined />, count: mapCounts?.cities ?? (cities || []).length },
         { key: 'neighborhoods' as const, label: 'محله', icon: <HomeOutlined />, count: (neighborhoods || []).length },
         { key: 'municipalZones' as const, label: 'منطقهٔ شهرداری', icon: <CompassOutlined />, count: (municipalZones || []).length },
+        ...(canManageMap ? [{ key: 'map' as const, label: 'اتصال به نقشه', icon: <EnvironmentOutlined /> }] : []),
     ];
 
     return (
@@ -54,6 +58,8 @@ export default function CrmGeographyPage() {
             />
 
             <ChipTabs items={tabDefs} activeKey={activeTab} onChange={tab => { if (tab !== activeTab) { setPopulation(undefined); setActiveTab(tab); } }} />
+
+            {activeTab === 'map' && canManageMap && <MappingGrid onCounts={setMapCounts} />}
 
             {activeTab === 'provinces' && (
                 <Card style={STYLES.card}>

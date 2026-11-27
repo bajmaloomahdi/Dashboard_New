@@ -91,14 +91,14 @@ class CalendarMeetingUpdateTest extends PushTestCase
             'زمانِ شروع' => fn () => ['StartDateTime' => $this->sqlTime(1560), 'EndDateTime' => $this->sqlTime(1620)],
             'مدت' => fn () => ['EndDateTime' => $this->sqlTime(1530)],
             'تمام‌روز' => fn () => ['IsAllDay' => true],
-            'نوعِ تکرار' => fn () => ['RecurrenceType' => 'WEEKLY'],
+            'نوعِ تکرار' => fn () => ['RecurrenceType' => 'WEEKLY', 'RecurrenceEndDate' => substr($this->sqlTime(30 * 1440), 0, 10)],
             'فاصلهٔ تکرار' => fn () => ['RecurrenceInterval' => 2],
             'پایانِ تکرار' => fn () => ['RecurrenceEndDate' => '2099-12-31'],
         ];
         $creator = $this->calendarUser();
         foreach ($cases as $label => $change) {
             [$yes, $no, $maybe, $silent] = [$this->calendarUser(['CALENDAR_VIEW']), $this->calendarUser(['CALENDAR_VIEW']), $this->calendarUser(['CALENDAR_VIEW']), $this->calendarUser(['CALENDAR_VIEW'])];
-            $recurring = in_array($label, ['فاصلهٔ تکرار', 'پایانِ تکرار'], true) ? ['RecurrenceType' => 'DAILY'] : [];
+            $recurring = in_array($label, ['فاصلهٔ تکرار', 'پایانِ تکرار'], true) ? ['RecurrenceType' => 'DAILY', 'RecurrenceEndDate' => substr($this->sqlTime(30 * 1440), 0, 10)] : [];
             $eventId = $this->meeting($creator, [$yes, $no, $maybe, $silent], $recurring);
             $this->respond($yes, $eventId, 'ACCEPTED');
             $this->respond($no, $eventId, 'REJECTED');

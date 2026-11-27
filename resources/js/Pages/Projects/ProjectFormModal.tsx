@@ -20,6 +20,7 @@ interface Project {
     ParentProjectID?: number | string | null;
     HasParentProject?: boolean | number | string;
     ProjectID: number;
+    EditVersion?: string;
     ProjectCode: string;
     ProjectTitle: string;
     Description: string | null;
@@ -85,6 +86,7 @@ export default function ProjectFormModal({
 
     const { data, setData, post, put, transform, processing, errors, reset, clearErrors } = useForm({
         ProjectCode: '',
+        EditVersion: undefined as string | undefined,
         ParentProjectID: null as string | null,
         DepartmentID: null as number | null,
         ProjectTitle: '',
@@ -107,6 +109,7 @@ export default function ProjectFormModal({
             if (editingProject) {
                 const d = {
                     ProjectCode: editingProject.ProjectCode || '',
+                    EditVersion: editingProject.EditVersion,
                     ParentProjectID: editingProject.ParentProjectID == null ? null : String(editingProject.ParentProjectID),
                     DepartmentID: editingProject.DepartmentID == null ? null : Number(editingProject.DepartmentID),
                     ProjectTitle: editingProject.ProjectTitle || '',
@@ -136,7 +139,9 @@ export default function ProjectFormModal({
             setCodeError('');
             clearErrors();
         }
-    }, [open, editingProject]);
+    // Keep the open draft and its original version when Inertia refreshes the
+    // project props after a rejected save.
+    }, [open, editingProject?.ProjectID]);
 
     useEffect(() => {
         setTeam(null);

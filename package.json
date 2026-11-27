@@ -29,6 +29,7 @@
         "echarts": "^6.1.0",
         "exceljs": "^4.4.0",
         "file-saver": "^2.0.5",
+        "maplibre-gl": "^6.19.0",
         "react": "^19.2.8",
         "react-dom": "^19.2.8",
         "react-multi-date-picker": "^4.5.2",

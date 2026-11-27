@@ -383,9 +383,9 @@ class WorkflowOneMessagePerInstanceTest extends TestCase
         $this->assertSame($doneId, (int) $byUser[self::U_A]->MessageStatusID, 'خودِ ردیفِ اقدام‌کننده باید Done باشد (این قبلاً هم درست بود).');
         $this->assertSame($wontDoId, (int) $byUser[self::U_C]->MessageStatusID, 'ردیفِ Assigneeِ بدونِ‌اقدام باید WontDo باشد.');
 
-        // نکتهٔ اصلیِ باگ: لیستِ «ارسالی» (Mode=2) — که فرستنده (مهدی) وضعیتِ کلیِ Message را می‌بیند —
+        // این پیام بسته شده است و وضعیت نهایی آن در بایگانی ارسالی دیده می‌شود.
         // نباید با تساویِ CreateDate به‌طورِ اتفاقی WontDo را انتخاب کند.
-        $sent = collect(DB::select('EXEC sp_GetMessages @UserID = ?, @Mode = 2', [self::STARTER]))->firstWhere('MessageID', $m2);
+        $sent = collect(DB::select('EXEC sp_GetMessages @UserID = ?, @Mode = 2, @IsArchive = 1', [self::STARTER]))->firstWhere('MessageID', $m2);
         $this->assertNotNull($sent);
         $this->assertSame('انجام شده', $sent->MessageStatusName, 'وضعیتِ نهاییِ Message در لیستِ ارسالی باید «انجام شده» باشد، نه «انجام نخواهد شد».');
         $this->assertSame($doneId, (int) $sent->MessageStatusID);

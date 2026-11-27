@@ -10,12 +10,15 @@ RUN apt-get update \
         ca-certificates \
         libzip-dev \
         libpng-dev \
+        libjpeg62-turbo-dev \
+        libwebp-dev \
         libonig-dev \
         libxml2-dev \
         unixodbc-dev \
         libltdl-dev \
         libtool \
         $PHPIZE_DEPS \
+    && docker-php-ext-configure gd --with-jpeg --with-webp \
     && docker-php-ext-install \
         pdo \
         mbstring \

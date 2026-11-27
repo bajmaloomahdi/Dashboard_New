@@ -14,11 +14,11 @@ type Customer = { PartyID: number; DisplayName: string };
 type CriterionKind = 'CUSTOMER' | 'TYPE' | 'ACTIVITY';
 type SavedCriterion = { DisplayName: string; IsActive: boolean | number };
 type Criterion = SavedCriterion & { kind: CriterionKind; id: number };
-type Rule = { RuleID: number; BrandID: number; BrandName: string; AccessMode: Mode; IsActive: boolean | number; Types: (SavedCriterion & { PartyTypeID: number })[]; Activities: (SavedCriterion & { ActivityID: number })[]; Customers: (Customer & SavedCriterion)[] };
+type Rule = { RuleID: number; BrandID: number | null; BrandName: string; AccessMode: Mode; IsActive: boolean | number; Types: (SavedCriterion & { PartyTypeID: number })[]; Activities: (SavedCriterion & { ActivityID: number })[]; Customers: (Customer & SavedCriterion)[] };
 type Master = { rules: Rule[]; brands: { BrandID: number; Name: string }[];
     types: { PartyTypeID: number; DisplayName: string }[]; activities: { ActivityID: number; DisplayName: string }[] };
 const empty: Master = { rules: [], brands: [], types: [], activities: [] };
-const newRule = () => ({ brand: undefined as number | undefined, mode: 'SELECTED' as Mode,
+const newRule = () => ({ brands: [] as number[], mode: 'SELECTED' as Mode,
     types: [] as number[], activities: [] as number[], active: true });
 
 export default function OrderCustomerAccess({ partyId, personId, name, onClose }: {
@@ -53,10 +53,10 @@ export default function OrderCustomerAccess({ partyId, personId, name, onClose }
 
     useEffect(() => {
         setCandidates([]);
-        if (!draft.brand || draft.mode !== 'SELECTED') return;
+        if (draft.mode !== 'SELECTED') return;
         const abort = new AbortController();
         const timer = setTimeout(() => {
-            const params = new URLSearchParams({ brand: String(draft.brand), search });
+            const params = new URLSearchParams({ search });
             crmApi(path + '/candidates?' + params, 'GET', undefined, abort.signal).then((result) => {
                 if (abort.signal.aborted) return;
                 if (!result.ok) throw new Error(result.message);
@@ -64,7 +64,7 @@ export default function OrderCustomerAccess({ partyId, personId, name, onClose }
             }).catch((failure) => { if (!abort.signal.aborted) setError(failure.message); });
         }, 200);
         return () => { clearTimeout(timer); abort.abort(); };
-    }, [draft.brand, draft.mode, path, search]);
+    }, [draft.mode, path, search]);
 
     async function change(endpoint: string, payload: { action: 'SAVE' | 'TOGGLE' | 'DELETE' | 'SETITEM' | 'REMOVE'; [key: string]: unknown }, reset = false) {
         setBusy(true);
@@ -75,7 +75,7 @@ export default function OrderCustomerAccess({ partyId, personId, name, onClose }
             const refreshed = await crmApi(path);
             apply(refreshed);
             if (reset) {
-                setDraft({ ...newRule(), brand: draft.brand, mode: draft.mode });
+                setDraft({ ...newRule(), brands: draft.brands, mode: draft.mode });
                 setCustomers([]);
                 setSearch('');
             }
@@ -105,25 +105,21 @@ export default function OrderCustomerAccess({ partyId, personId, name, onClose }
         <Card size="small" style={{ marginBottom: 12 }}>شخص مرتبط · <strong>{name}</strong></Card>
         {error && <Alert type="error" showIcon message={error} />}
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
-                <label>برند *
-                    <Select<number> aria-label="برند قانون" value={draft.brand} disabled={busy || !ready} allowClear
-                        showSearch={{ optionFilterProp: 'label' }} style={{ width: '100%' }}
+                <label>برند (اختیاری)
+                    <Select<number[]> aria-label="برند قانون" value={draft.brands} disabled={busy || !ready} allowClear mode="multiple" maxCount={100}
+                        placeholder="همه برندهای این تأمین‌کننده" showSearch={{ optionFilterProp: 'label' }} style={{ width: '100%' }}
                         options={data.brands.map((item) => ({ value: Number(item.BrandID), label: item.Name }))}
-                        onChange={(brand) => {
-                            setCustomers([]);
-                            setSearch('');
-                            setDraft({ ...newRule(), brand, mode: draft.mode });
-                        }} />
+                        onChange={brands => setDraft({ ...draft, brands })} />
                 </label>
                 <Radio.Group aria-label="روش دسترسی" value={draft.mode} disabled={busy || !ready}
-                    onChange={(event) => { setCustomers([]); setSearch(''); setDraft({ ...newRule(), brand: draft.brand, mode: event.target.value }); }}>
+                    onChange={(event) => { setCustomers([]); setSearch(''); setDraft({ ...newRule(), brands: draft.brands, mode: event.target.value }); }}>
                     <Space direction="vertical">{Object.entries(modes).filter(([value]) => value !== 'OWN').map(([value, label]) => <Radio key={value} value={value}>{label}</Radio>)}</Space>
                 </Radio.Group>
                 {draft.mode === 'SELECTED' && <label style={{ display: 'block', width: '100%' }}>طرف‌حساب‌ها
                     <Select<{ value: number; label: string }[]> aria-label="جست‌وجو و انتخاب طرف‌حساب‌ها"
-                    placeholder={draft.brand ? 'نام طرف‌حساب را تایپ کنید و از فهرست انتخاب کنید' : 'ابتدا برند را انتخاب کنید'}
+                    placeholder="نام طرف‌حساب را تایپ کنید و از فهرست انتخاب کنید"
                     style={{ width: '100%' }}
-                    mode="multiple" labelInValue allowClear maxCount={500} disabled={busy || !draft.brand}
+                    mode="multiple" labelInValue allowClear maxCount={500} disabled={busy || !ready}
                     showSearch={{ onSearch: setSearch, filterOption: false }}
                     notFoundContent="طرف‌حسابی پیدا نشد"
                     value={customers.map((row) => ({ value: Number(row.PartyID), label: row.DisplayName }))}
@@ -144,7 +140,7 @@ export default function OrderCustomerAccess({ partyId, personId, name, onClose }
                         onChange={(activities) => setDraft({ ...draft, activities })} /></label>
                 </>}
                 <Space>
-                    <Button type="primary" loading={busy} disabled={!draft.brand || (draft.mode === 'SELECTED' && !customers.length) || (draft.mode === 'CLASSIFIED' && !draft.types.length && !draft.activities.length)}
+                    <Button type="primary" loading={busy} disabled={!ready || (draft.mode === 'SELECTED' && !customers.length) || (draft.mode === 'CLASSIFIED' && !draft.types.length && !draft.activities.length)}
                         onClick={() => void change('/rules', { ...draft, action: 'SAVE', customers: draft.mode === 'SELECTED' ? customers.map((row) => Number(row.PartyID)) : [] }, true)}>ذخیره</Button>
                 </Space>
                 <Table rowKey="key" size="small" scroll={{ x: 700 }} dataSource={rows} loading={!ready && !error} pagination={false} columns={[

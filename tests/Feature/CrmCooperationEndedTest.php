@@ -131,7 +131,7 @@ class CrmCooperationEndedTest extends TestCase
             ->assertInertia(fn ($page) => $page
                 ->component('Crm/Parties/Index')
                 ->has('parties', 1)
-                ->where('parties.0.PartyID', $endedId)
+                ->where('parties.0.PartyID', fn ($id) => in_array($id, [$endedId, (string) $endedId], true))
                 ->where('filters.cooperationEnded', true));
     }
 

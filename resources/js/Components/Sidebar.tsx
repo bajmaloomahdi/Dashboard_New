@@ -11,6 +11,7 @@ import {
     AppstoreOutlined,
     CalendarOutlined,
     NotificationOutlined,
+    EnvironmentOutlined,
 } from '@ant-design/icons';
 import { useMemo } from 'react';
 import type { Menu as MenuType, MenuTree } from '../Types';
@@ -18,6 +19,8 @@ import { buildMenuTree } from '../Utils/menuHelpers';
 import raga360Logo from '../../images/raga360-logo.webp';
 
 const { Sider } = Layout;
+const geoMapPath = '/geo-map';
+const geoMapMenuTarget = '/geo-map?view=interactive';
 
 interface SidebarProps {
     menus: MenuType[];
@@ -58,7 +61,7 @@ const buildAntMenuItems = (tree: MenuTree[]): any[] => {
         const item: any = {
             key: isFolder ? `folder-${node.MenuID}` : (node.Url || `menu-${node.MenuID}`),
             label: node.MenuTitle,
-            icon: getMenuIcon(node.MenuCode),
+            icon: node.Icon === 'EnvironmentOutlined' ? <EnvironmentOutlined /> : getMenuIcon(node.MenuCode),
         };
 
         if (node.children && node.children.length > 0) {
@@ -90,21 +93,22 @@ export function SidebarMenu({ menus, currentUrl, collapsed = false, onNavigate }
     const menuItems = useMemo(() => buildAntMenuItems(menuTree), [menuTree]);
 
     // پیدا کردن منوی فعال
-    const selectedKeys = [currentUrl];
+    const currentMenuUrl = currentUrl === geoMapMenuTarget ? geoMapPath : currentUrl;
+    const selectedKeys = [currentMenuUrl];
 
     // باز نگه داشتن منوی والد اگر فرزندش انتخاب شده
     const openKeys = useMemo(() => {
         const keys: string[] = [];
         menuTree.forEach((node) => {
             if (node.children && node.children.length > 0) {
-                const hasActiveChild = node.children.some((child) => child.Url === currentUrl);
+                const hasActiveChild = node.children.some((child) => child.Url === currentMenuUrl);
                 if (hasActiveChild) {
                     keys.push(`folder-${node.MenuID}`);
                 }
             }
         });
         return keys;
-    }, [menuTree, currentUrl]);
+    }, [menuTree, currentMenuUrl]);
 
     /**
      * هندلر کلیک روی منو
@@ -120,8 +124,8 @@ export function SidebarMenu({ menus, currentUrl, collapsed = false, onNavigate }
             return;
         }
 
-        // navigate به آدرس
-        router.visit(key);
+        // Use a fresh URL for browsers that retained the old permanent directory redirect.
+        router.visit(key === geoMapPath ? geoMapMenuTarget : key);
         onNavigate?.();
     };
 

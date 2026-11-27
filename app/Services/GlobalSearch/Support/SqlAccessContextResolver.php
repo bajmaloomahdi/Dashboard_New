@@ -2,6 +2,8 @@
 
 namespace App\Services\GlobalSearch\Support;
 
+use App\Services\RequestPermissions;
+
 use App\Services\GlobalSearch\AccessContext;
 use App\Services\GlobalSearch\Contracts\AccessContextResolver;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -20,7 +22,7 @@ final class SqlAccessContextResolver implements AccessContextResolver
 
         $permissions = [];
         if ($userId > 0 && $isActive) {
-            $rows = DB::select('EXEC sp_GetUserPermissions @UserID = ?', [$userId]);
+            $rows = RequestPermissions::rows($userId);
             $permissions = array_values(array_unique(array_map(fn ($r) => (string) $r->PermissionCode, $rows)));
         }
 

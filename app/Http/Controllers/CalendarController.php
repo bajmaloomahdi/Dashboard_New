@@ -2,6 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\RequestPermissions;
+
+use App\Services\AttachmentBatch;
+use App\Services\AttachmentDownload;
+
 use App\Services\Calendar\CalendarAttachmentFiles;
 use App\Services\Calendar\CalendarOccurrenceStatuses;
 use App\Services\Calendar\CalendarReminderRoller;
@@ -32,9 +37,6 @@ class CalendarController extends Controller
      * @var array<int, array>
      */
     private array $unitsCache = [];
-
-    /** @var array<int, string[]> کدهایِ دسترسیِ هر کاربر */
-    private array $permissionCache = [];
 
     // ================= صفحات و لیست‌ها =================
 
@@ -471,7 +473,7 @@ class CalendarController extends Controller
 
     public function crmEvents(Request $request, string $kind, int $id)
     {
-        $permissions = collect(DB::select('EXEC sp_GetUserPermissions @UserID = ?', [Auth::id()]))
+        $permissions = collect(RequestPermissions::rows(Auth::id()))
             ->pluck('PermissionCode');
         abort_unless($permissions->contains('CRM_VIEW') && $permissions->contains('CALENDAR_VIEW'), 403);
         $range = $request->validate(['from' => 'required|date', 'to' => 'required|date|after_or_equal:from']);
@@ -483,9 +485,16 @@ class CalendarController extends Controller
         $rows = DB::select('EXEC dbo.sp_Calendar_GetCrmEvents @EntityID = ?, @LinkType = ?, @FromDate = ?, @ToDate = ?, @ViewerID = ?',
             [$id, strtoupper($kind), $from->toDateTimeString(), $to->toDateTimeString(), $actor]);
         $canViewOthers = $permissions->contains('CALENDAR_VIEW_OTHERS');
+        $shareCandidates = $canViewOthers ? [] : collect($rows)
+            ->filter(fn ($row) => (int) $row->IsBusyOnly !== 1 && $row->MyRelation === 'NONE')
+            ->pluck('EventID')->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $shareAttendees = $shareCandidates === [] ? collect() : collect(DB::select(
+            'EXEC dbo.sp_GetCalendarEventAttendeesBatch ?',
+            [json_encode($shareCandidates, JSON_THROW_ON_ERROR)]
+        ))->groupBy('EventID');
         $visible = array_filter($rows, fn ($row) => (int) $row->IsBusyOnly !== 1
             && ($row->MyRelation !== 'NONE' || $canViewOthers
-                || $this->hasReadShareFor($row, DB::select('EXEC sp_GetCalendarEventAttendees @EventID = ?', [$row->EventID]))));
+                || $this->hasReadShareFor($row, $shareAttendees->get($row->EventID, collect())->all())));
 
         return response()->json([
             'events' => array_values($this->withAttendeeNames($this->expandRows($visible, $from, $to))),
@@ -757,10 +766,12 @@ class CalendarController extends Controller
         $originalStart = $this->activityOccurrence($request, $id, $event);
         $saved = [];
         try {
-            DB::transaction(function () use ($files, $id, $store, $description, $originalStart, &$saved) {
-                foreach ($files as $file) {
-                    $s = $store->store($file, $id);
-                    $saved[] = $s['path'];
+            foreach ($files as $file) {
+                $saved[] = $store->store($file, $id);
+            }
+
+            DB::transaction(function () use ($saved, $id, $description, $originalStart) {
+                foreach ($saved as $s) {
                     $res = (array) (DB::select(
                         'EXEC sp_Calendar_AddEventAttachment @EventID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @UserID = ?, @Description = ?, @OriginalStart = ?',
                         [$id, $s['name'], $s['extension'], $s['size'], $s['path'], Auth::id(), $description, $originalStart]
@@ -768,12 +779,11 @@ class CalendarController extends Controller
                     if (empty($res['Success'])) {
                         throw new \RuntimeException($res['Message'] ?? 'ثبتِ فایل ناموفق بود.');
                     }
+                    AttachmentBatch::commit($s['uploadId']);
                 }
             });
         } catch (\Throwable $e) {
-            foreach ($saved as $path) {
-                $store->delete($path);
-            }
+            AttachmentBatch::discard($saved);
             if ($e instanceof \Illuminate\Validation\ValidationException) {
                 throw $e;
             }
@@ -794,15 +804,14 @@ class CalendarController extends Controller
     {
         $this->authorizeCalendar('CALENDAR_VIEW');
         $row = DB::select('EXEC sp_Calendar_GetEventAttachment @AttachmentID = ?', [$attachmentId])[0] ?? null;
-        $store = app(CalendarAttachmentFiles::class);
-        abort_if(!$row || !$this->canViewEventDetails((int) $row->EventID) || !$store->exists($row->FilePath), 404, 'فایل یافت نشد.');
+        abort_if(!$row || !$this->canViewEventDetails((int) $row->EventID), 404, 'فایل یافت نشد.');
 
-        return \Illuminate\Support\Facades\Storage::disk(CalendarAttachmentFiles::DISK)->download($row->FilePath, $row->FileName, [
+        return AttachmentDownload::open(CalendarAttachmentFiles::DISK, $row->FilePath, $row->FileName, [
             'Content-Type' => 'application/octet-stream',
             'X-Content-Type-Options' => 'nosniff',
             'Cache-Control' => 'private, no-store',
             'Content-Security-Policy' => "default-src 'none'",
-        ]);
+        ], 'attachment');
     }
 
     // ================= CRUD رویداد =================
@@ -1496,11 +1505,23 @@ class CalendarController extends Controller
         ]);
     }
 
-    public function dueReminders()
+    public function dueReminders(Request $request)
     {
         // پچِ ۱۱۳: یادآوریِ تکرارشونده‌ای که وقوعش گذشته (بی «دیدم») اول به وقوعِ بعدی می‌رود — مستقل از روشن بودنِ Push
         app(CalendarReminderRoller::class)->roll((int) Auth::id());
         $rows = DB::select('EXEC sp_GetDueCalendarReminders @UserID = ?', [Auth::id()]);
+        $owner = $request->header('X-Reminder-Owner');
+        if ($owner !== null) {
+            abort_unless(\Illuminate\Support\Str::isUuid($owner), 422);
+            $rows = array_values(array_filter($rows, static function ($row) use ($owner) {
+                $claim = DB::selectOne(
+                    'EXEC dbo.sp_ClaimReminderPopup @UserID = ?, @ReminderID = ?, @DueAt = ?, @Owner = ?',
+                    [Auth::id(), $row->ReminderID, $row->SnoozedUntil ?? $row->RemindAt, $owner],
+                );
+
+                return (int) $claim->Claimed === 1;
+            }));
+        }
 
         // موضوع و متنِ یادآوری برایِ پنجرهٔ یادآوری — فقط با دسترسیِ خودِ کاربر به رویداد (همان قاعدهٔ جزئیاتِ رویداد)
         foreach ($rows as $row) {
@@ -1510,7 +1531,7 @@ class CalendarController extends Controller
             $row->Description = $content['description'];
         }
 
-        return response()->json(['reminders' => $rows]);
+        return response()->json(['reminders' => $rows])->header('Cache-Control', 'no-store');
     }
 
     /** پچِ ۱۱۳: اطلاع‌هایِ لغو/حذفِ جلسه‌هایی که کاربر در آن‌ها بوده (۷ روزِ اخیر) — برایِ اعلانِ داخلِ برنامه */
@@ -1597,8 +1618,22 @@ class CalendarController extends Controller
     /** بسط تکرارها و واکشی رویدادهای بازه */
     private function withAttendeeNames(array $events): array
     {
-        $namesByEvent = [];
-        $linksByEvent = [];
+        $ids = [];
+        foreach ($events as $event) {
+            $id = (int) ($event->EventID ?? 0);
+            if ($id > 0 && (int) ($event->IsBusyOnly ?? 0) !== 1) {
+                $ids[$id] = $id;
+            }
+        }
+        if ($ids === []) {
+            return $events;
+        }
+        $input = [json_encode(array_values($ids), JSON_THROW_ON_ERROR)];
+        $namesByEvent = collect(DB::select('EXEC dbo.sp_GetCalendarEventAttendeesBatch ?', $input))
+            ->reject(fn ($attendee) => $attendee->RelationType === 'ORGANIZER')
+            ->groupBy('EventID')
+            ->map(fn ($attendees) => $attendees->pluck('FullName')->filter()->unique()->values()->all());
+        $linksByEvent = collect(DB::select('EXEC dbo.sp_Calendar_GetEventLinksBatch ?', $input))->groupBy('EventID');
         $canViewCrm = $this->userCan('CRM_VIEW');
         $visibleProjects = null;
         foreach ($events as $event) {
@@ -1606,11 +1641,8 @@ class CalendarController extends Controller
             if ($id <= 0 || (int) ($event->IsBusyOnly ?? 0) === 1) {
                 continue;
             }
-            $namesByEvent[$id] ??= collect(DB::select('EXEC dbo.sp_GetCalendarEventAttendees @EventID = ?', [$id]))
-                ->reject(fn ($attendee) => $attendee->RelationType === 'ORGANIZER')
-                ->pluck('FullName')->filter()->unique()->values()->all();
-            $event->AttendeeNames = $namesByEvent[$id];
-            $links = $linksByEvent[$id] ??= collect(DB::select('EXEC dbo.sp_Calendar_GetEventLinks @EventID = ?', [$id]));
+            $event->AttendeeNames = $namesByEvent->get($id, []);
+            $links = $linksByEvent->get($id, collect());
             if ($visibleProjects === null && $links->contains('LinkType', 'PROJECT')) {
                 $visibleProjects = collect(DB::select('EXEC sp_GetProjects @UserID = ?', [Auth::id()]))
                     ->keyBy('ProjectID');
@@ -2080,12 +2112,7 @@ class CalendarController extends Controller
     private function loadPermissions(): array
     {
         $userId = (int) Auth::id();
-        if (!isset($this->permissionCache[$userId])) {
-            $rows = DB::select('EXEC sp_GetUserPermissions @UserID = ?', [$userId]);
-            $this->permissionCache[$userId] = collect($rows)->pluck('PermissionCode')->all();
-        }
-
-        return $this->permissionCache[$userId];
+        return collect(RequestPermissions::rows($userId))->pluck('PermissionCode')->all();
     }
 
     private function userCan(string $code): bool

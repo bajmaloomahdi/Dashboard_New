@@ -2,12 +2,17 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\RequestPermissions;
+
+use App\Services\AttachmentDownload;
+
 use App\Services\Message\MessageAccessChecker;
 use App\Services\Message\MessageComposer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Log;
+use App\Services\AttachmentBatch;
 use Inertia\Inertia;
 
 class MessageController extends Controller
@@ -168,11 +173,12 @@ class MessageController extends Controller
             'DueDate' => 'nullable|date',
             'attachments' => 'nullable|array',
             'attachments.*' => 'file|max:10240',
+            'RequestID' => 'nullable|uuid',
         ], [
             'msgPriorityID.required' => 'انتخاب اولویت پیام الزامی است.',
         ]);
 
-        $result = $this->composer->insert([
+        $fields = [
             'MessageTypeID'    => $validated['MessageTypeID'],
             'msgPriorityID'    => $validated['msgPriorityID'],
             'Subject'          => $validated['Subject'],
@@ -184,16 +190,33 @@ class MessageController extends Controller
             'SenderUserID'     => Auth::id(),
             'CreateUserID'     => Auth::id(),
             'DueDate'          => $validated['DueDate'] ?? null,
-        ]);
+            'RequestID'        => $validated['RequestID'] ?? null,
+        ];
+
+        $files = $request->file('attachments', []);
+        $result = $files === []
+            ? $this->composer->insert($fields)
+            : AttachmentBatch::store($files, 'messages/uploads', function (array $prepared) use ($fields) {
+                $result = $this->composer->insert($fields);
+                if (!$result['success']) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'Subject' => $result['message'] ?? 'خطا در ارسال پیام',
+                    ]);
+                }
+                if ($result['replayed']) {
+                    AttachmentBatch::scheduleDiscard($prepared);
+                    DB::afterCommit(fn () => AttachmentBatch::discard($prepared, alreadyScheduled: true));
+                } else {
+                    $this->composer->attachFiles((int) $result['messageId'], $prepared, (int) $fields['CreateUserID']);
+                }
+
+                return $result;
+            });
 
         if (! $result['success']) {
             return back()->withErrors([
                 'Subject' => $result['message'] ?? 'خطا در ارسال پیام',
             ]);
-        }
-
-        if ($result['messageId'] && $request->hasFile('attachments')) {
-            $this->composer->attachFiles((int) $result['messageId'], $request->file('attachments'), (int) Auth::id());
         }
 
         return redirect()->route('messages.index')
@@ -231,10 +254,14 @@ class MessageController extends Controller
 
         $comments = DB::select('EXEC sp_GetMessageComments @MessageID = ?', [$id]);
 
-        // ضمیمه‌های هر نظر
-        foreach ($comments as $i => $c) {
-            $commentAtts = DB::select('EXEC sp_GetMessageCommentAttachments @MessageCommentID = ?', [$c->MessageCommentID]);
-            $comments[$i]->attachments = $commentAtts;
+        if ($comments !== []) {
+            $commentIds = array_map(fn ($comment) => (int) $comment->MessageCommentID, $comments);
+            $byComment = collect(DB::select('EXEC dbo.sp_GetMessageCommentAttachmentsBatch ?', [
+                json_encode($commentIds, JSON_THROW_ON_ERROR),
+            ]))->groupBy('MessageCommentID');
+            foreach ($comments as $comment) {
+                $comment->attachments = $byComment->get($comment->MessageCommentID, collect())->all();
+            }
         }
 
         $lastDetail = !empty($details) ? $details[count($details) - 1] : null;
@@ -278,7 +305,7 @@ class MessageController extends Controller
     /** @return string[] کدهایِ WORKFLOW_* که کاربرِ جاری دارد (سمتِ UX — نه مرجعِ Authorization) */
     private function workflowPermissions(int $userId): array
     {
-        $rows = DB::select('EXEC sp_GetUserPermissions @UserID = ?', [$userId]);
+        $rows = RequestPermissions::rows($userId);
 
         return collect($rows)
             ->pluck('PermissionCode')
@@ -305,12 +332,7 @@ class MessageController extends Controller
             abort(404, 'فایل مورد نظر یافت نشد.');
         }
 
-        $disk = Storage::disk('public');
-        if (!$disk->exists($attachment->FilePath)) {
-            abort(404, 'فایل روی سرور یافت نشد.');
-        }
-
-        return $disk->response($attachment->FilePath, $attachment->FileName);
+        return AttachmentDownload::open('public', $attachment->FilePath, $attachment->FileName);
     }
 
     /**
@@ -322,6 +344,9 @@ class MessageController extends Controller
             abort(403, 'شما به این پیام دسترسی ندارید.');
         }
 
+        $comments = DB::select('EXEC sp_GetMessageComments @MessageID = ?', [$id]);
+        abort_unless(collect($comments)->contains(fn ($comment) => (int) $comment->MessageCommentID === $commentId), 404);
+
         $attachments = DB::select('EXEC sp_GetMessageCommentAttachments @MessageCommentID = ?', [$commentId]);
         $attachment = collect($attachments)->firstWhere('MessageCommentAttachmentID', $attachmentId);
 
@@ -329,12 +354,7 @@ class MessageController extends Controller
             abort(404, 'فایل مورد نظر یافت نشد.');
         }
 
-        $disk = Storage::disk('public');
-        if (!$disk->exists($attachment->FilePath)) {
-            abort(404, 'فایل روی سرور یافت نشد.');
-        }
-
-        return $disk->response($attachment->FilePath, $attachment->FileName);
+        return AttachmentDownload::open('public', $attachment->FilePath, $attachment->FileName);
     }
 
     /**
@@ -391,26 +411,43 @@ class MessageController extends Controller
         $validated = $request->validate([
             'ToUserID' => 'required|integer',
             'Description' => 'nullable|string|max:1000',
+            'RequestID' => 'nullable|uuid',
         ]);
 
         $result = DB::select(
             'EXEC sp_ForwardMessage
-                @MessageID = ?, @FromUserID = ?, @ToUserID = ?, @Description = ?, @CreateUser = ?',
+                @MessageID = ?, @FromUserID = ?, @ToUserID = ?, @Description = ?, @CreateUser = ?, @RequestID = ?',
             [
                 $id,
                 Auth::id(),
                 $validated['ToUserID'],
                 $validated['Description'] ?? null,
                 Auth::id(),
+                $validated['RequestID'] ?? null,
             ]
         );
 
         $response = (array) ($result[0] ?? []);
-
+        $json = $request->expectsJson() && !$request->header('X-Inertia');
         if (empty($response['Success'])) {
+            $sqlError = (int) ($response['ErrorNumber'] ?? 0);
+            $retryable = in_array($sqlError, [1205, 1222], true);
+            $message = $response['Message'] ?? 'خطا در ارجاع';
+            if ($sqlError !== 0) {
+                Log::warning('Message forwarding rolled back.', ['messageId' => (int) $id, 'sqlError' => $sqlError]);
+                $message = $retryable ? 'ارجاع ثبت نشد. لطفاً دوباره تلاش کنید.' : 'خطا در ارجاع وظیفه.';
+            }
+            if ($json) {
+                $status = $retryable ? 503 : ($sqlError !== 0 ? 500 : 422);
+                return response()->json(['success' => false, 'message' => $message, 'retryable' => $retryable], $status);
+            }
             return back()->withErrors([
-                'status' => $response['Message'] ?? 'خطا در ارجاع',
+                'status' => $message,
             ]);
+        }
+
+        if ($json) {
+            return response()->json(['success' => true, 'message' => $response['Message']]);
         }
 
         return redirect()->route('messages.show', $id)
@@ -440,43 +477,16 @@ class MessageController extends Controller
             ]);
         }
 
-        // ثبت توضیح (اگر فقط فایل است، متن پیش‌فرض می‌رود چون ستون NOT NULL است)
-        $result = DB::select(
-            'EXEC sp_InsertMessageComment @MessageID = ?, @UserID = ?, @Comment = ?',
-            [$id, Auth::id(), $hasComment ? $comment : 'ضمیمه اضافه شد']
-        );
-
-        $response = (array) ($result[0] ?? []);
-
-        if (empty($response['Success'])) {
-            return back()->withErrors([
-                'comment' => $response['Message'] ?? 'خطا در ثبت',
-            ]);
-        }
-
-        // ضمیمه‌ها → به ضمیمه اصلی پیام (MessageAttachments)
-        if ($hasFiles) {
-            foreach ($request->file('comment_attachments') as $file) {
-                $originalName = $file->getClientOriginalName();
-                $extension = $file->getClientOriginalExtension();
-                $size = $file->getSize();
-
-                $path = $file->store('messages/' . $id, 'public');
-
-                DB::select(
-                    'EXEC sp_InsertMessageAttachment
-                        @MessageID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @CreateUser = ?',
-                    [
-                        $id,
-                        $originalName,
-                        $extension,
-                        $size,
-                        $path,
-                        Auth::id(),
-                    ]
+        AttachmentBatch::store($request->file('comment_attachments', []), 'messages/' . $id,
+            function (array $prepared) use ($id, $hasComment, $comment) {
+                $result = DB::selectOne(
+                    'EXEC sp_InsertMessageComment @MessageID = ?, @UserID = ?, @Comment = ?',
+                    [$id, Auth::id(), $hasComment ? $comment : 'ضمیمه اضافه شد']
                 );
+                AttachmentBatch::requireSuccess($result, 'comment');
+                $this->composer->attachFiles($id, $prepared, (int) Auth::id());
             }
-        }
+        );
 
         // پیام موفقیت بر اساس محتوا
         $successMessage = $hasComment && $hasFiles

@@ -33,6 +33,7 @@ type Detail = {
     };
     levels: Level[];
     files: ProductFile[];
+    shopVisibility: { featured: boolean; recent: boolean };
 };
 type Lookups = { parties: Option[]; brands: Option[]; categories: Option[]; filterBrands: Option[] };
 type SelectionKey = 'party' | 'brand' | 'category' | 'active';
@@ -357,6 +358,19 @@ function ProductImages({ detail, busy, change }: {
 
     return <Space direction="vertical" size="large" style={{ width: '100%' }}>
         {holder}
+        <Card size="small" title="نمایش در صفحه اصلی فروشگاه">
+            <Space wrap size="middle">
+                {([['featured', 'نمایش در محصولات منتخب'], ['recent', 'نمایش در جدیدترین محصولات']] as const).map(([key, label]) =>
+                    <Checkbox key={key} checked={detail.shopVisibility[key]} disabled={busy}
+                        onChange={(event) => {
+                            const visibility = detail.shopVisibility;
+                            const checked = event.target.checked;
+                            void change(async () => (await api.put<Detail>(path + '/shop-visibility', {
+                                ...visibility, [key]: checked, expectedFeatured: visibility.featured, expectedRecent: visibility.recent,
+                            })).data);
+                        }}>{label}</Checkbox>)}
+            </Space>
+        </Card>
         <section>
             <h3>تصاویر ({number.format(images.length)} از ۱۰)</h3>
             <p id="product-image-limits">فرمت‌های مجاز JPG، JPEG، PNG و WebP هستند. حجم هر تصویر باید کمتر از ۵۰۰ کیلوبایت باشد.</p>

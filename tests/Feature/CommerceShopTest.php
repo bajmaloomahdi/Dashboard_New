@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -19,8 +20,8 @@ class CommerceShopTest extends TestCase
     public function test_catalog_passes_all_filters_and_attaches_only_the_matching_units(): void
     {
         $this->signIn();
-        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?', [
-            'بارکد', '["2","3"]', '["6"]', '2', 24, 1,
+        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?', [
+            'بارکد', '["2","3"]', '["6"]', '2', 24, 1, null,
         ])->andReturn([
             [(object) ['Total' => 25]],
             [(object) ['ProductID' => 10, 'ImageID' => 5]],
@@ -50,12 +51,42 @@ class CommerceShopTest extends TestCase
         $this->get('/shop/products/10/images/6')->assertNotFound();
     }
 
-    private function signIn(bool $canAccess = true): void
+    public function test_catalog_banners_keep_their_placement_through_edits_and_removal(): void
+    {
+        $this->signIn(manageBanners: true);
+        $disk = Storage::fake('local');
+        $legacy = '1234567890123456-'.str_repeat('a', 32).'.png';
+        $disk->put('shop/banners/'.$legacy, 'legacy image');
+
+        $response = $this->postJson('/commerce/shop-banners', [
+            'images' => [UploadedFile::fake()->image('catalog.png')],
+            'placement' => 'catalog',
+            'destination' => '/shop?view=products',
+        ])->assertCreated()->assertJsonCount(2, 'banners')
+            ->assertJsonPath('banners.0.placement', 'catalog')
+            ->assertJsonPath('banners.1.placement', 'home');
+        $id = $response->json('banners.0.id');
+        $url = '/commerce/shop-banners/'.$id;
+        $this->patchJson($url.'/order', ['order' => 2])->assertOk()
+            ->assertJsonPath('banners.0.order', 2)->assertJsonPath('banners.0.placement', 'catalog');
+        $this->get('/shop?view=products')->assertInertia(fn ($page) => $page
+            ->component('Shop/Catalog')->where('showAllProducts', true)->has('shopBanners', 2));
+        $this->deleteJson($url)->assertOk()->assertJsonCount(1, 'banners')
+            ->assertJsonPath('banners.0.id', $legacy);
+        $disk->assertMissing('shop/banners/'.$id.'.placement');
+        $disk->assertExists('shop/banners/'.$legacy);
+    }
+
+    private function signIn(bool $canAccess = true, bool $manageBanners = false): void
     {
         $user = new User;
         $user->UserID = 42;
         $this->actingAs($user);
+        $urls = $canAccess ? ['/commerce/products'] : [];
+        if ($manageBanners) {
+            $urls = [...$urls, '/commerce/shop-banners', '/users'];
+        }
         DB::shouldReceive('select')->with('EXEC dbo.sp_GetUserMenus @UserID=?', [42])
-            ->andReturn($canAccess ? [(object) ['Url' => '/commerce/products']] : []);
+            ->andReturn(array_map(fn ($url) => (object) ['Url' => $url], $urls));
     }
 }

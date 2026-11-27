@@ -79,6 +79,16 @@ class CrmRelationPrimaryPhoneTest extends TestCase
         return $row;
     }
 
+    private function freshLandline(): string
+    {
+        do {
+            $number = '021' . random_int(10000000, 99999999);
+            $exists = DB::table('CrmContacts')->where('ContactValue', $number)->exists();
+        } while ($exists);
+
+        return $number;
+    }
+
     public function test_person_without_numbers_shows_nothing(): void
     {
         $party = $this->party();
@@ -90,22 +100,24 @@ class CrmRelationPrimaryPhoneTest extends TestCase
 
     public function test_primary_contact_of_the_person_wins_over_mobile(): void
     {
+        $landline = $this->freshLandline();
         $party = $this->party();
         $person = $this->personRelatedTo($party);
         $this->contact(['personId' => $person], 'موبایل', $this->freshMobile());
-        $this->contact(['personId' => $person], 'تلفن', '02155955160', true, '204');
+        $this->contact(['personId' => $person], 'تلفن', $landline, true, '204');
 
         $row = $this->relationRow($party, $person);
-        $this->assertSame('02155955160', $row['PrimaryPhone']);
+        $this->assertSame($landline, $row['PrimaryPhone']);
         $this->assertSame('204', $row['PrimaryPhoneExtension']);
         $this->assertSame('تلفن', $row['PrimaryPhoneType']);
     }
 
     public function test_without_primary_mobile_is_preferred_and_inactive_is_ignored(): void
     {
+        $landline = $this->freshLandline();
         $party = $this->party();
         $person = $this->personRelatedTo($party);
-        $this->contact(['personId' => $person], 'تلفن', '02155955160');
+        $this->contact(['personId' => $person], 'تلفن', $landline);
         $mobile = $this->freshMobile();
         $this->contact(['personId' => $person], 'موبایل', $mobile);
 
@@ -114,7 +126,7 @@ class CrmRelationPrimaryPhoneTest extends TestCase
         $inactive = (int) DB::table('CrmContacts')->where('PersonID', $person)->where('ContactValue', $mobile)->value('ContactID');
         $this->as(self::USER_FULL)->postJson("/crm/contacts/{$inactive}/toggle")->assertOk()->assertJson(['success' => true]);
 
-        $this->assertSame('02155955160', $this->relationRow($party, $person)['PrimaryPhone']);
+        $this->assertSame($landline, $this->relationRow($party, $person)['PrimaryPhone']);
     }
 
     public function test_party_contact_linked_to_the_person_is_used_only_for_that_party(): void

@@ -2,10 +2,14 @@
 
 namespace App\Http\Controllers\Workflow;
 
+use App\Services\Workflow\Dto\EngineResult;
 use App\Services\Workflow\Dto\TaskActionRequest;
 use App\Services\Workflow\WorkflowEngine;
 use App\Services\Workflow\WorkflowQueryService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use PDOException;
 
 /**
  * «تسکِ مرحله»ی فرایند بر مبنای MessageID.
@@ -16,6 +20,8 @@ use Illuminate\Http\Request;
  */
 class WorkflowTaskController extends WorkflowApiController
 {
+    private const DEADLOCK_RETRY_LIMIT = 2;
+
     public function __construct(
         private WorkflowEngine $engine,
         private WorkflowQueryService $query,
@@ -64,7 +70,7 @@ class WorkflowTaskController extends WorkflowApiController
         ]);
 
         return $this->runWorkflow(function () use ($validated, $messageId, $request) {
-            $result = $this->engine->performAction(new TaskActionRequest(
+            $result = $this->performActionWithDeadlockRetry(new TaskActionRequest(
                 messageId: $messageId,
                 userId: $this->actorId(),                    // Actor هرگز از Request گرفته نمی‌شود
                 actionCode: $validated['actionCode'],
@@ -80,6 +86,40 @@ class WorkflowTaskController extends WorkflowApiController
                 'createdMessageIds' => $result->createdMessageIds,
             ];
         });
+    }
+
+    private function performActionWithDeadlockRetry(TaskActionRequest $action): EngineResult
+    {
+        for ($attempt = 0; ; $attempt++) {
+            if ($attempt > 0) {
+                $this->authorizeWorkflow('WORKFLOW_VIEW', refresh: true);
+            }
+
+            try {
+                // Re-enter before the engine reads the task, assignee, and current state.
+                return $this->engine->performAction($action);
+            } catch (PDOException $error) {
+                if ((int) ($error->errorInfo[1] ?? 0) !== 1205) {
+                    throw $error;
+                }
+
+                $connection = DB::connection();
+                if ($connection->transactionLevel() !== 0 || $connection->getPdo()->inTransaction()) {
+                    throw $error;
+                }
+
+                if ($attempt === self::DEADLOCK_RETRY_LIMIT) {
+                    Log::warning('Workflow action deadlock retries exhausted.', ['messageId' => $action->messageId]);
+                    abort(503, 'اقدام ثبت نشد. لطفاً دوباره تلاش کنید.', ['Retry-After' => '1']);
+                }
+
+                Log::notice('Retrying workflow action after SQL Server deadlock.', [
+                    'messageId' => $action->messageId,
+                    'retry' => $attempt + 1,
+                ]);
+                usleep(random_int(15_000, 50_000) * ($attempt + 1));
+            }
+        }
     }
 
     /**

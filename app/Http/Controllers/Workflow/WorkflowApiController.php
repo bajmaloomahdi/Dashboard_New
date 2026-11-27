@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Workflow;
 
+use App\Services\RequestPermissions;
+
 use App\Http\Controllers\Controller;
 use App\Services\Workflow\Exceptions\WorkflowConcurrencyException;
 use App\Services\Workflow\Exceptions\WorkflowException;
@@ -20,41 +22,27 @@ use Illuminate\Support\Facades\DB;
  */
 abstract class WorkflowApiController extends Controller
 {
-    /**
-     * کدهای دسترسی — بر اساسِ شناسهٔ کاربر کش می‌شوند.
-     * (کلیدگذاری با UserID لازم است چون Laravel نمونهٔ کنترلر را روی Route نگه می‌دارد
-     * و در تست‌ها یک نمونه چند درخواست با کاربرانِ متفاوت را سرویس می‌دهد.)
-     *
-     * @var array<int,string[]>
-     */
-    private array $permissionCache = [];
-
     protected function actorId(): int
     {
         return (int) Auth::id();
     }
 
     /** @return string[] */
-    protected function loadPermissions(): array
+    protected function loadPermissions(bool $refresh = false): array
     {
         $userId = (int) Auth::id();
 
-        if (! isset($this->permissionCache[$userId])) {
-            $rows = DB::select('EXEC sp_GetUserPermissions @UserID = ?', [$userId]);
-            $this->permissionCache[$userId] = collect($rows)->pluck('PermissionCode')->all();
-        }
-
-        return $this->permissionCache[$userId];
+        return collect(RequestPermissions::rows($userId, $refresh))->pluck('PermissionCode')->all();
     }
 
-    protected function userCan(string $code): bool
+    protected function userCan(string $code, bool $refresh = false): bool
     {
-        return in_array($code, $this->loadPermissions(), true);
+        return in_array($code, $this->loadPermissions($refresh), true);
     }
 
-    protected function authorizeWorkflow(string $code): void
+    protected function authorizeWorkflow(string $code, bool $refresh = false): void
     {
-        if (! $this->userCan($code)) {
+        if (! $this->userCan($code, $refresh)) {
             abort(403, 'شما دسترسی لازم برای این عملیات را ندارید.');
         }
     }

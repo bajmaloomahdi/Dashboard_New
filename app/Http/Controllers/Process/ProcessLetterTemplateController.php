@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Process;
 
+use App\Services\RequestPermissions;
+
 use App\Http\Controllers\Controller;
 use App\Services\Workflow\LetterTemplateService;
 use Illuminate\Http\Request;
@@ -66,7 +68,7 @@ class ProcessLetterTemplateController extends Controller
     /** @return string[] */
     private function workflowPermissions(int $userId): array
     {
-        $rows = DB::select('EXEC sp_GetUserPermissions @UserID = ?', [$userId]);
+        $rows = RequestPermissions::rows($userId);
 
         return collect($rows)
             ->pluck('PermissionCode')

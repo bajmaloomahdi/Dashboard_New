@@ -1,0 +1,12 @@
+{
+  "source": "https://download.geonames.org/export/dump/IR.zip",
+  "license": "CC BY 4.0",
+  "attribution": "GeoNames",
+  "sha256": "0ab13973f13a41478e5e4503a01773b8e5af5355f83843286b38d4b1084c133c",
+  "boundaryDataset": "irn-ocha-v01",
+  "counties": 429,
+  "populated": 73266,
+  "inside": 73197,
+  "adminConflict": 833,
+  "outsideOrAmbiguous": 69
+}

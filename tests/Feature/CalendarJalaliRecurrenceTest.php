@@ -31,6 +31,7 @@ class CalendarJalaliRecurrenceTest extends TestCase
     private function event(int $as, array $data): int
     {
         return (int) $this->actingAs(User::find($as))->postJson('/calendar/events', $data + [
+            'RecurrenceEndDate' => '2027-12-31',
             'Title' => 'جلسهٔ ماهانه', 'StartDateTime' => '2025-09-22 09:30:00', 'EndDateTime' => '2025-09-22 10:30:00',
         ])->assertOk()->json('eventId');
     }

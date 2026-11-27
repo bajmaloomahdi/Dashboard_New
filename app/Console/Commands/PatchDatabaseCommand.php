@@ -234,7 +234,7 @@ class PatchDatabaseCommand extends Command
             VALUES (?, ?, ?, GETDATE(), ?, ?, ?, ?)');
         $statement->execute([
             $patch['name'], $status === 'SUCCESS' ? $patch['number'] : null, $patch['hash'],
-            config('app.version', '1.0.0'), $duration, $status, $error,
+            config('app.version'), $duration, $status, $error,
         ]);
     }
 }

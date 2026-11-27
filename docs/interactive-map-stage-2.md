@@ -13,6 +13,31 @@
 - در IIS با URL Rewrite و PHP FastCGI، از `public/web.config` استفاده شود. `.mjs` باید با `text/javascript` و `.geojson` با `application/geo+json` سرو شود. nginx توسعه برای Workerهای ماژولی تنظیم MIME صریح دارد. تحویل Worker با `application/octet-stream` حتی با پاسخ HTTP موفق مانع اجرای آن می‌شود.
 - خروجی Vite شامل Manifest، JavaScript، CSS و Worker باید از یک Build باشد. در بررسی Windows Native، ورود، مسیر Inertia، MIME فایل Worker، بارگیری GeoJSON و نمایش عملی مرزها در مرورگر بررسی شوند. مسیر پیش‌نمایش همچنان محدود به محیط‌های مجاز است.
 
+### Worker نقشه در nginx و NSSM روی Windows
+
+URL مورد استفاده را از Network مرورگر بردارید. Build به‌صورت خودکار شناسهٔ جدیدی به `?module=1&v=…` اضافه می‌کند. حتی اگر محتوای Worker تغییر نکند، نسخهٔ جدید URL دیگری دارد و پاسخ کش‌شده با MIME قدیمی را کنار می‌گذارد. nginx همچنان باید فایل `.mjs` را با `Content-Type: text/javascript` پاسخ دهد. اگر CDN یا پراکسی کش استفاده می‌شود، پارامتر `v` را در کلید کش این مسیر حفظ کنید.
+
+در بلوک HTTPS فعال دامنه، برای مسیر واقعی فایل‌های Build نگاشت MIME را بررسی کنید. نمونه برای حالتی که مسیر `^~` جداگانه برای فایل‌های Build تعریف نشده است:
+
+```nginx
+location ~ ^/build/assets/[a-zA-Z0-9_-]+\.mjs$ {
+    types { text/javascript mjs; }
+    try_files $uri =404;
+}
+```
+
+اگر بلوک `^~ /build/` یا `^~ /build/assets/` وجود دارد، `mjs` را به نگاشت MIME مؤثر همان بلوک اضافه کنید و نگاشت‌های موجود JavaScript و CSS را حفظ کنید. تنظیمات FastCGI، TLS و Reverse Proxy ERP را با فایل نمونهٔ Docker جایگزین نکنید.
+
+اگر سرویس با NSSM اجرا می‌شود، ابتدا فایل اجرایی، پوشهٔ کار و آرگومان‌های واقعی سرویس را بخوانید:
+
+```powershell
+nssm get DashboardNginx Application
+nssm get DashboardNginx AppDirectory
+nssm get DashboardNginx AppParameters
+```
+
+از همان پوشهٔ کار و همان فایل اجرایی با گزینه‌های `-p` و `-c` ثبت‌شده در سرویس، در صورت وجود، `nginx -t` را اجرا کنید. پس از موفقیت، در PowerShell با دسترسی مدیریتی `Restart-Service -Name DashboardNginx` را اجرا کنید. سپس URL نسخه‌دار Worker را در مسیر عمومی بررسی کنید. انتظار `200 text/javascript` است. در مرورگر با کش عادی دوباره نقشه را باز کنید و رنگ، مرز و ورود از استان به شهرستان را آزمایش کنید.
+
 ## اتصال جغرافیا در توسعه
 
 - `GeoMapDatasets` نسخه منبع و بازبینی فعال را نگه می‌دارد. `GeoMapRegions` فهرست ۳۱ استان و ۴۲۹ شهرستان بستهٔ OCHA را با کد یکتا و والد ثبت می‌کند. این بسته مرز معتبر شهر ندارد.

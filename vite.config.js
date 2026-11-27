@@ -1,8 +1,12 @@
 import { defineConfig } from 'vite';
 import laravel from 'laravel-vite-plugin';
 import react from '@vitejs/plugin-react';
+import { randomUUID } from 'node:crypto';
 
 export default defineConfig({
+    define: {
+        __MAP_WORKER_BUILD__: JSON.stringify(randomUUID()),
+    },
     plugins: [
         laravel({
             input: ['resources/css/app.css', 'resources/js/app.tsx'],

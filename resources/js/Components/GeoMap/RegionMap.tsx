@@ -14,8 +14,9 @@ export type MapPin = { id: number; name: string; lng: number; lat: number; detai
 const iran: [number, number, number, number] = [44, 24.6, 63.5, 40.2];
 const empty: RegionCollection = { type: 'FeatureCollection', features: [] };
 const noIndicators: Record<string, string[]> = {};
-// An older nginx configuration cached this asset with a non-JavaScript MIME type.
-maplibregl.setWorkerUrl(workerUrl + '?module=1');
+declare const __MAP_WORKER_BUILD__: string;
+// A new build also invalidates cached response headers when the worker bytes stay the same.
+maplibregl.setWorkerUrl(workerUrl + '?module=1&v=' + __MAP_WORKER_BUILD__);
 maplibregl.setWorkerCount(1);
 
 function BoundaryFallback({ regions, focused, onSelect, dark, indicators, pins, onPin, onPick }: {

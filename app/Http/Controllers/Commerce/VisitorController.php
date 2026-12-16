@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Commerce;
 use App\Services\Commerce\CheckoutCalculation;
 use App\Services\Commerce\CommerceMenuAccess;
 use App\Services\Crm\CrmPartyService;
+use App\Services\RequestPermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -180,7 +181,9 @@ final class VisitorController extends ShopController
         $actor = $this->actor($request);
         $channel = $this->checkoutChannel($request);
         if ($channel === 'SHOP') {
-            $history = $this->orderPage($request, $actor, 'SHOP');
+            $history = $this->context($request)['managedCustomer']
+                ? $this->galleryHistory($request, $actor)
+                : $this->orderPage($request, $actor, 'SHOP');
             return $this->json($request->has('page') ? $history : $history['orders']);
         }
         $query = $channel === 'MARKETER' ? $request->validate([
@@ -286,7 +289,9 @@ final class VisitorController extends ShopController
         ]);
         $rows = match ($channel) {
             'MARKETER' => $this->marketerHistory($actor, ['orderIds' => [$order]])[1],
-            'SHOP' => $this->orderPage($request, $actor, 'SHOP', [$order])['orders'],
+            'SHOP' => ($this->context($request)['managedCustomer']
+                ? $this->galleryHistory($request, $actor, [$order])
+                : $this->orderPage($request, $actor, 'SHOP', [$order]))['orders'],
             default => $this->confirmedOrders($actor, $channel),
         };
         $record = collect($rows)->first(
@@ -449,6 +454,44 @@ final class VisitorController extends ShopController
         return (int) $request->user()->getAuthIdentifier();
     }
 
+    protected function requireCheckoutMenu(int $actor, string $path): void
+    {
+        if ($path === 'commerce/checkout' && $this->hasManagedOrderAccess($actor)) {
+            return;
+        }
+
+        parent::requireCheckoutMenu($actor, $path);
+    }
+
+    private function hasManagedOrderAccess(int $actor): bool
+    {
+        return collect(RequestPermissions::rows($actor))->contains('PermissionCode', 'VISITOR_MANAGED_ORDER');
+    }
+
+    private function galleryHistory(Request $request, int $actor, ?array $ids = null): array
+    {
+        $query = $request->validate([
+            'search' => 'nullable|string|max:150',
+            'from' => 'nullable|date_format:Y-m-d',
+            'through' => 'nullable|date_format:Y-m-d',
+            'status' => 'nullable|in:PENDING,APPROVED,REJECTED,CONFIRMED',
+            'page' => 'sometimes|integer|between:1,1000000',
+            'orderIds' => 'sometimes|list|max:100',
+            'orderIds.*' => ['regex:/^[1-9][0-9]{0,18}$/D','distinct'],
+        ]);
+        $ids ??= $query['orderIds'] ?? null;
+        $status = $query['status'] ?? null;
+        return $this->checkoutOperation(function () use ($actor, $query, $ids, $status) {
+            [$count, $rows] = DB::selectResultSets('EXEC dbo.sp_GetCommerceConfirmedOrders ?,?,?,?,?,?,?,?,?,?', [
+                $actor, 'GALLERY', null, $query['search'] ?? null, $query['from'] ?? null, $query['through'] ?? null,
+                $ids === null ? (int) ($query['page'] ?? 1) : 1, $ids === null ? 25 : 100,
+                $ids === null ? null : json_encode($ids, JSON_THROW_ON_ERROR), $status === 'CONFIRMED' ? 'PENDING' : $status,
+            ]);
+
+            return ['orders' => array_map(self::orderSummary(...), $rows), 'total' => (int) $count[0]->Total, 'pageSize' => 25];
+        });
+    }
+
     protected function isMarketerCheckout(Request $request): bool
     {
         return $this->context($request)['mode'] === 'operator';
@@ -514,7 +557,7 @@ final class VisitorController extends ShopController
         $context = [
             'account' => $actor, 'name' => $user->full_name ?: $user->UserName,
             'mode' => 'blocked', 'customer' => null, 'brands' => [], 'salesPartyId' => null,
-            'purchaseBrands' => [], 'purchaseParty' => null,
+            'purchaseBrands' => [], 'purchaseParty' => null, 'managedCustomer' => false,
         ];
         if ($user->canLogin()) {
             if ($user->CrmPartyID && !$user->CrmPersonID) {
@@ -524,33 +567,50 @@ final class VisitorController extends ShopController
                     $context['mode'] = 'customer';
                     $context['customer'] = ['PartyID' => (int) $party->PartyID, 'DisplayName' => $party->TradeName ?: $party->OfficialName];
                 }
-            } elseif ($user->CrmPersonID && !$user->CrmPartyID
-                && in_array('commerce/checkout', CommerceMenuAccess::paths($actor), true)) {
-                [$brands, $purchaseBrands, $roles] = array_pad(
-                    DB::selectResultSets('EXEC dbo.sp_GetVisitorOperatorScope ?', [$actor]), 3, [],
-                );
-                if ($brands || $purchaseBrands) {
-                    $context['mode'] = 'operator';
-                    $context['brands'] = array_map(fn ($brand) => [
-                        'BrandID' => (int) $brand->BrandID, 'Name' => $brand->BrandName,
-                    ], $brands);
-                    $context['salesPartyId'] = isset($brands[0]) ? (int) $brands[0]->SellerPartyID : null;
-                    $context['salesPartyName'] = $brands[0]->SellerName ?? null;
-                    $context['operatorRoles'] = $roles;
-                    $context['purchaseBrands'] = array_map(fn ($brand) => [
-                        'BrandID' => (int) $brand->BrandID, 'Name' => $brand->BrandName,
-                    ], $purchaseBrands);
-                    if ($purchaseBrands) {
-                        $context['purchaseParty'] = [
-                            'PartyID' => (int) $purchaseBrands[0]->BuyerPartyID, 'DisplayName' => $purchaseBrands[0]->BuyerName,
-                        ];
-                    }
-                }
+            } elseif ($user->CrmPersonID && !$user->CrmPartyID) {
+                $context = $this->relatedPersonContext($actor, $context);
             }
         }
 
         $request->attributes->set('visitorContext', $context);
 
+        return $context;
+    }
+
+    private function relatedPersonContext(int $actor, array $context): array
+    {
+        $managedAccess = $this->hasManagedOrderAccess($actor);
+        if ($managedAccess) {
+            $gallery = DB::selectOne('EXEC dbo.sp_GetCommerceConfirmedOrders ?,?', [$actor, 'IDENTITY']);
+            if ($gallery) {
+                $context['mode'] = 'customer';
+                $context['managedCustomer'] = true;
+                $context['customer'] = ['PartyID' => (int) $gallery->PartyID, 'DisplayName' => $gallery->TradeName ?: $gallery->OfficialName];
+                return $context;
+            }
+        }
+        if ($managedAccess || in_array('commerce/checkout', CommerceMenuAccess::paths($actor), true)) {
+            [$brands, $purchaseBrands, $roles] = array_pad(
+                DB::selectResultSets('EXEC dbo.sp_GetVisitorOperatorScope ?', [$actor]), 3, [],
+            );
+            if ($brands || $purchaseBrands) {
+                $context['mode'] = 'operator';
+                $context['brands'] = array_map(fn ($brand) => [
+                    'BrandID' => (int) $brand->BrandID, 'Name' => $brand->BrandName,
+                ], $brands);
+                $context['salesPartyId'] = isset($brands[0]) ? (int) $brands[0]->SellerPartyID : null;
+                $context['salesPartyName'] = $brands[0]->SellerName ?? null;
+                $context['operatorRoles'] = $roles;
+                $context['purchaseBrands'] = array_map(fn ($brand) => [
+                    'BrandID' => (int) $brand->BrandID, 'Name' => $brand->BrandName,
+                ], $purchaseBrands);
+                if ($purchaseBrands) {
+                    $context['purchaseParty'] = [
+                        'PartyID' => (int) $purchaseBrands[0]->BuyerPartyID, 'DisplayName' => $purchaseBrands[0]->BuyerName,
+                    ];
+                }
+            }
+        }
         return $context;
     }
 

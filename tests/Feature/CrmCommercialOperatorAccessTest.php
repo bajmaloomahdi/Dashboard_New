@@ -75,6 +75,73 @@ class CrmCommercialOperatorAccessTest extends TestCase
         }
     }
 
+    public function test_crm_manages_supplier_and_representative_accounts_without_adding_unrelated_access(): void
+    {
+        $admin = User::findOrFail(2);
+        $this->actingAs($admin);
+        $supplier = $this->party('SUPPLIER');
+        $agent = $this->party('SALES_AGENT');
+        $brand = (int) $this->postJson('/crm/brands', [
+            'name' => 'CRM account '.bin2hex(random_bytes(6)),
+        ])->assertOk()->json('brandId');
+        $supplierBrand = (int) $this->postJson("/crm/parties/{$supplier}/commercial-brands", [
+            'brandId' => $brand, 'relationship' => 'SUPPLIER', 'directSales' => true,
+        ])->assertOk()->json('partyBrandId');
+        $agentBrand = (int) $this->postJson("/crm/parties/{$agent}/commercial-brands", [
+            'brandId' => $brand, 'relationship' => 'SALES_AGENT',
+        ])->assertOk()->json('partyBrandId');
+        $roles = array_column(DB::select("SELECT Code,ContactRoleID FROM dbo.CrmContactRoles
+            WHERE Code IN ('SALES_OPERATOR','MARKETER','PURCHASE_OPERATOR')"), 'ContactRoleID', 'Code');
+        $existing = $this->createUserWithoutRoles();
+        $password = bin2hex(random_bytes(16));
+        $this->post('/users', ['UserName' => 'internal-'.bin2hex(random_bytes(6)), 'Password' => $password])
+            ->assertRedirect('/users')->assertSessionHasNoErrors();
+
+        foreach (['SALES_OPERATOR', 'MARKETER', 'MARKETER', 'PURCHASE_OPERATOR'] as $scenario => $role) {
+            $person = $this->person();
+            $purchasing = $role === 'PURCHASE_OPERATOR';
+            $relation = $this->relation($purchasing ? $agent : $supplier, $person);
+            $url = "/crm/relations/{$relation}/commercial-account";
+            $payload = ['active' => true, 'allBrands' => false, 'roleIds' => [(int) $roles[$role]],
+                'partyBrandIds' => [$purchasing ? $agentBrand : $supplierBrand]];
+            if ($scenario === 1) {
+                DB::selectOne("EXEC dbo.sp_SetUserCrmLink @UserID=?,@UserType='INTERNAL',@CrmPersonID=?,@ModifyUser=2", [$existing, $person]);
+                $hash = DB::scalar('SELECT PasswordHash FROM dbo.Users WHERE UserID=?', [$existing]);
+                $result = $this->postJson($url, $payload + ['userId' => $existing])->assertOk()->json();
+                $this->assertSame($existing, (int) $result['account']['UserID']);
+                $this->assertSame($hash, DB::scalar('SELECT PasswordHash FROM dbo.Users WHERE UserID=?', [$existing]));
+                $this->assertSame('INTERNAL', DB::scalar('SELECT UserType FROM dbo.Users WHERE UserID=?', [$existing]));
+            } else {
+                $username = 'operator-'.bin2hex(random_bytes(6));
+                $credentials = compact('username', 'password');
+                if (!$purchasing) {
+                    $this->postJson($url, array_replace($payload, ['partyBrandIds' => [$agentBrand]]) + $credentials)
+                        ->assertUnprocessable();
+                    $this->assertFalse(User::where('UserName', $username)->exists());
+                }
+                $result = $this->postJson($url, $payload + $credentials)->assertOk()->json();
+            }
+            $id = (int) $result['account']['UserID'];
+            $this->actingAs(User::findOrFail($id));
+            $this->get('/visitor/app')->assertOk()->assertViewHas('boot', function ($boot) use ($purchasing, $brand) {
+                return $boot['mode'] === 'operator'
+                    && array_column($boot[$purchasing ? 'purchaseBrands' : 'brands'], 'BrandID') === [$brand];
+            });
+            $this->getJson($url)->assertForbidden();
+            $this->get('/users')->assertForbidden();
+            $this->actingAs($admin);
+            if ($purchasing) {
+                $reset = $this->postJson($url.'/reset-password', ['userId' => $id])->assertOk()
+                    ->assertHeader('Cache-Control', 'no-store, private')->json('temporaryPassword');
+                $this->assertMatchesRegularExpression('/^[a-f0-9]{32}$/', $reset);
+                $this->assertTrue((bool) User::findOrFail($id)->MustChangePassword);
+                auth()->logout();
+                $this->post('/visitor/login', ['UserName' => $result['account']['UserName'], 'Password' => $reset])
+                    ->assertRedirect(route('profile.change-password'));
+            }
+        }
+    }
+
     public function test_user_without_crm_management_cannot_read_or_save_operator_access(): void
     {
         $this->actingAs(User::findOrFail($this->permissionlessUser()));

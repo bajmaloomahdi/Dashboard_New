@@ -52,7 +52,7 @@ type Boot = {
     account: number; name: string; mode: 'customer' | 'operator' | 'blocked'; customer: Customer | null;
     brands: Brand[]; banners: { id: string; url: string; destination: string | null }[];
     salesPartyId?: number; salesPartyName?: string; purchaseBrands?: Brand[]; purchaseParty?: Customer;
-    operatorRoles?: { Code: string; DisplayName: string }[];
+    operatorRoles?: { Code: string; DisplayName: string }[]; managedCustomer?: boolean;
 };
 type Tab = 'home' | 'products' | 'cart' | 'orders' | 'profile';
 type Section = 'featured' | 'recent';
@@ -675,7 +675,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                         dates={orderDates.value} onDates={(value, from, through) => { setOrderDates({ value, from, through }); setOrderPage(1); }}
                         pagination={pagedHistory ? { page: orderPage, pageSize: historyPage?.pageSize ?? 25, total: historyPage?.total ?? 0,
                             onPage: setOrderPage, status: orderStatus, onStatus: value => { setOrderStatus(value); setOrderPage(1); } } : undefined}
-                        seller={!operator ? { options: historyPage?.options?.sellers ?? [], value: orderSeller,
+                        seller={!operator && !boot.managedCustomer ? { options: historyPage?.options?.sellers ?? [], value: orderSeller,
                             onChange: value => { setOrderSeller(value); setOrderPage(1); } } : undefined}
                         money={rial} issue={issue} locked={locked || !online} repeat={repeat}
                         canRepeat={order => !lines.length && (!operator || (availableBrands.some(entry => entry.BrandID === Number(order.details?.group.BrandID))

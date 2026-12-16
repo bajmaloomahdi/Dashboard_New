@@ -9,7 +9,7 @@ import { orderStatusLabels, type OrderStatus } from './orderStatus';
 import { useState } from 'react';
 
 export type Order = { OrderID: string; BrandName: string; CreatedAt: string; PayableRial: string;
-    CustomerName: string; CustomerCode?: string; ItemCount?: number; SupplierName?: string; OperationalSellerName?: string;
+    CustomerName: string; CustomerCode?: string; ItemCount?: number; SupplierName?: string; OperationalSellerName?: string; RegisteredByName?: string;
     Status: OrderStatus | 'CONFIRMED'; StatusChangedAt?: string | null; RejectionReason?: string | null; details: OrderCalculation };
 type SellerOption = { value: string; label: string };
 export type OrderHistoryPage = { orders: Order[]; total: number; pageSize: number; options?: { sellers?: SellerOption[] } };
@@ -86,6 +86,7 @@ export default function OrderHistoryPanel({
                         ? (pagination ? orderStatusLabels.PENDING : 'ثبت‌شده') : orderStatusLabels[order.Status]}</small>
                     {order.StatusChangedAt && <small className="v-order-date-label">آخرین تغییر وضعیت {orderDateLabel(order.StatusChangedAt)}</small>}
                     {order.CustomerCode && <small className="v-order-date-label">{order.CustomerName} · کد مشتری {codeDigits.format(BigInt(order.CustomerCode))}</small>}
+                    {order.RegisteredByName && <small className="v-order-date-label">ثبت‌کننده {order.RegisteredByName}</small>}
                     {order.ItemCount != null && <small className="v-order-date-label">{digits.format(order.ItemCount)} قلم</small>}
                     <b>{money(order.PayableRial)}</b>
                 </summary>

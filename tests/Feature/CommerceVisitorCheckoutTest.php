@@ -103,6 +103,51 @@ final class CommerceVisitorCheckoutTest extends TestCase
             'SELECT LineKind,CONVERT(varchar(20),COUNT(*)) Total FROM dbo.CommerceOrderLines WHERE OrderID=? GROUP BY LineKind', [$first]
         ),'Total','LineKind'));
 
+        $this->actingAs(User::findOrFail(2));
+        $title = (int) DB::scalar('SELECT MIN(TitleID) FROM dbo.CrmTitles WHERE IsActive=1');
+        $buyers = [];
+        foreach (['First', 'Second', 'Outside'] as $name) {
+            $gallery = $name === 'Outside' ? $party('CUSTOMER', 'outside gallery') : $customer;
+            $person = (int) $this->postJson('/crm/persons', [
+                'titleId' => $title, 'firstName' => $name, 'lastName' => $tag,
+            ])->assertOk()->json('personId');
+            $relation = (int) $this->postJson('/crm/relations', [
+                'partyId' => $gallery, 'personId' => $person, 'roleIds' => [],
+            ])->assertOk()->json('relationId');
+            $url = "/crm/relations/{$relation}/commercial-account";
+            $this->getJson($url)->assertOk()->assertJsonPath('account.UserID', null);
+            $password = bin2hex(random_bytes(16));
+            $username = 'gallery-'.strtolower($name).'-'.bin2hex(random_bytes(5));
+            $state = ['active' => true, 'allBrands' => true, 'roleIds' => [], 'partyBrandIds' => []];
+            $account = $this->postJson($url, $state + compact('username', 'password'))->assertOk()->json();
+            $buyers[$name] = ['id' => (int) $account['account']['UserID'], 'url' => $url,
+                'version' => $account['settings']['AccessVersion'], 'gallery' => $gallery];
+            auth()->logout();
+            $this->post('/visitor/login', ['UserName' => $username, 'Password' => $password])->assertRedirect('/visitor/app');
+            $this->get('/visitor/app')->assertOk()->assertViewHas('boot', fn ($boot) => $boot['customer']['PartyID'] === $gallery);
+            $buyers[$name]['order'] = $confirm([$items[0]], 1, 1)[0]['OrderID'];
+            $this->actingAs(User::findOrFail(2));
+        }
+        $managedIds = array_column($buyers, 'order');
+        $historyUrl = '/visitor/orders?'.http_build_query(['page' => 1, 'orderIds' => [...$ids, ...$managedIds]]);
+        foreach (['First', 'Second'] as $name) {
+            $this->actingAs(User::findOrFail($buyers[$name]['id']));
+            $history = $this->getJson($historyUrl)->assertOk()->assertJsonPath('total', 5)->json('orders');
+            $this->assertEqualsCanonicalizing([...$ids, $buyers['First']['order'], $buyers['Second']['order']], array_column($history, 'OrderID'));
+            $this->assertContains('First '.$tag, array_column($history, 'RegisteredByName'));
+            $this->assertContains('Second '.$tag, array_column($history, 'RegisteredByName'));
+            $this->getJson('/visitor/orders/'.$buyers['Outside']['order'].'/repeat')->assertNotFound();
+        }
+        $this->actingAs(User::findOrFail(2));
+        $testBuyer = $buyers['First'];
+        $this->postJson($testBuyer['url'], [
+            'userId' => $testBuyer['id'], 'active' => false, 'allBrands' => true,
+            'roleIds' => [], 'partyBrandIds' => [], 'version' => $testBuyer['version'],
+        ])->assertOk()->assertJsonPath('account.AccountActive', '1');
+        $this->actingAs(User::findOrFail($testBuyer['id']))->getJson($historyUrl)->assertForbidden();
+        $this->actingAs(User::findOrFail($buyers['Second']['id']))->getJson($historyUrl)->assertOk()->assertJsonPath('total', 5);
+        $this->actingAs(User::findOrFail($buyer));
+
         $pricing = $this->postJson('/visitor/calculate',['payment'=>'CASH','items'=>$items])->assertOk()->json('orders');
         $save = fn (string $id, array $snapshots) => DB::select(
             "EXEC dbo.sp_SaveCommerceCheckout ?,?,?,'SHOP',?,'CASH',NULL,?",
@@ -147,7 +192,7 @@ final class CommerceVisitorCheckoutTest extends TestCase
             $save((string) Str::uuid(), [$pricing[0]]);
         }
         $received(['customers'=>[$customer], 'page'=>1, 'size'=>100])->assertOk()
-            ->assertInertia(fn (Assert $page) => $page->where('total',108)->has('orders',100));
+            ->assertInertia(fn (Assert $page) => $page->where('total',110)->has('orders',100));
         $received(['customers'=>[$customer], 'order'=>$first, 'page'=>1])
             ->assertOk()->assertInertia(fn (Assert $page) => $page->where('total',1)->where('orders.0.OrderID',$first));
         $day = DB::scalar('SELECT CONVERT(char(10),s.CreatedAt,23) FROM dbo.CommerceCheckoutSubmissions s

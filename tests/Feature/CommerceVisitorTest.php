@@ -226,6 +226,10 @@ final class CommerceVisitorTest extends TestCase
 
     private function signIn(?int $party = null, ?int $person = null): void
     {
+        if ($person !== null && $party === null) {
+            DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
+                ->andReturn([])->byDefault();
+        }
         $user = new User;
         $user->forceFill(['UserID' => 42, 'IsActive' => true, 'IsLocked' => false, 'CrmPartyID' => $party, 'CrmPersonID' => $person]);
         $this->actingAs($user);

@@ -27,7 +27,7 @@ class UserController extends Controller
         );
 
         return Inertia::render('Users/Index', [
-            'users' => $users,
+            'users' => array_values(array_filter($users, static fn ($user) => ($user->UserType ?? 'INTERNAL') === 'INTERNAL')),
             'filters' => [
                 'search' => $searchText,
                 'is_active' => $isActive,
@@ -48,39 +48,29 @@ class UserController extends Controller
             'Email' => 'nullable|email|max:200',
             'Mobile' => 'nullable|string|max:20',
             'Description' => 'nullable|string|max:500',
-            ...self::CRM_LINK_RULES,
+            'UserType' => 'prohibited',
+            'CrmPersonID' => 'prohibited',
+            'CrmPartyID' => 'prohibited',
         ]);
 
         $passwordHash = Hash::make($validated['Password']);
 
-        // ایجادِ کاربر و نوع/اتصالِ CRM با هم — خطایِ اتصال یعنی کاربر هم ساخته نشود
-        try {
-            $response = DB::transaction(function () use ($validated, $passwordHash) {
-                $result = DB::select(
-                    'EXEC sp_InsertUser
-                        @UserName = ?, @PasswordHash = ?, @FirstName = ?, @LastName = ?,
-                        @Email = ?, @Mobile = ?, @Description = ?, @CreateUser = ?',
-                    [
-                        $validated['UserName'],
-                        $passwordHash,
-                        $validated['FirstName'] ?? null,
-                        $validated['LastName'] ?? null,
-                        $validated['Email'] ?? null,
-                        $validated['Mobile'] ?? null,
-                        $validated['Description'] ?? null,
-                        Auth::id(),
-                    ]
-                );
-                $response = (array) ($result[0] ?? []);
-                if (! empty($response['Success'])) {
-                    $this->saveCrmLink((int) $response['UserID'], $validated);
-                }
-
-                return $response;
-            });
-        } catch (\DomainException $e) {
-            return back()->withErrors(['UserType' => $e->getMessage()]);
-        }
+        $result = DB::select(
+            'EXEC sp_InsertUser
+                @UserName = ?, @PasswordHash = ?, @FirstName = ?, @LastName = ?,
+                @Email = ?, @Mobile = ?, @Description = ?, @CreateUser = ?',
+            [
+                $validated['UserName'],
+                $passwordHash,
+                $validated['FirstName'] ?? null,
+                $validated['LastName'] ?? null,
+                $validated['Email'] ?? null,
+                $validated['Mobile'] ?? null,
+                $validated['Description'] ?? null,
+                Auth::id(),
+            ]
+        );
+        $response = (array) ($result[0] ?? []);
 
         if (empty($response['Success'])) {
             return back()->withErrors([
@@ -90,28 +80,6 @@ class UserController extends Controller
 
         return redirect()->route('users.index')
             ->with('success', $response['Message']);
-    }
-
-    /** نوعِ کاربر (پچِ ۱۲۱): داخلی، مخاطب (CrmPersonID) یا طرف‌حساب (CrmPartyID) */
-    private const CRM_LINK_RULES = [
-        'UserType' => 'sometimes|in:INTERNAL,PERSON,PARTY',
-        'CrmPersonID' => 'nullable|integer',
-        'CrmPartyID' => 'nullable|integer',
-    ];
-
-    /** ذخیرهٔ نوع/اتصالِ CRM با sp_SetUserCrmLink؛ خطا → DomainException (پیامِ فارسیِ SP) تا تراکنش برگردد */
-    private function saveCrmLink(int $userId, array $validated): void
-    {
-        if (! array_key_exists('UserType', $validated)) {
-            return;
-        }
-        $res = (array) (DB::select(
-            'EXEC dbo.sp_SetUserCrmLink @UserID = ?, @UserType = ?, @CrmPersonID = ?, @CrmPartyID = ?, @ModifyUser = ?',
-            [$userId, $validated['UserType'], $validated['CrmPersonID'] ?? null, $validated['CrmPartyID'] ?? null, Auth::id()]
-        )[0] ?? []);
-        if (empty($res['Success'])) {
-            throw new \DomainException($res['Message'] ?? 'خطا در ذخیرهٔ نوعِ کاربر');
-        }
     }
 
     /**
@@ -153,35 +121,26 @@ class UserController extends Controller
             'Email' => 'nullable|email|max:200',
             'Mobile' => 'nullable|string|max:20',
             'Description' => 'nullable|string|max:500',
-            ...self::CRM_LINK_RULES,
+            'UserType' => 'prohibited',
+            'CrmPersonID' => 'prohibited',
+            'CrmPartyID' => 'prohibited',
         ]);
 
-        try {
-            $response = DB::transaction(function () use ($validated, $id) {
-                $result = DB::select(
-                    'EXEC sp_UpdateUser
-                        @UserID = ?, @FirstName = ?, @LastName = ?, @Email = ?,
-                        @Mobile = ?, @Description = ?, @ModifyUser = ?',
-                    [
-                        $id,
-                        $validated['FirstName'] ?? null,
-                        $validated['LastName'] ?? null,
-                        $validated['Email'] ?? null,
-                        $validated['Mobile'] ?? null,
-                        $validated['Description'] ?? null,
-                        Auth::id(),
-                    ]
-                );
-                $response = (array) ($result[0] ?? []);
-                if (! empty($response['Success'])) {
-                    $this->saveCrmLink($id, $validated);
-                }
-
-                return $response;
-            });
-        } catch (\DomainException $e) {
-            return back()->withErrors(['UserType' => $e->getMessage()]);
-        }
+        $result = DB::select(
+            'EXEC sp_UpdateUser
+                @UserID = ?, @FirstName = ?, @LastName = ?, @Email = ?,
+                @Mobile = ?, @Description = ?, @ModifyUser = ?',
+            [
+                $id,
+                $validated['FirstName'] ?? null,
+                $validated['LastName'] ?? null,
+                $validated['Email'] ?? null,
+                $validated['Mobile'] ?? null,
+                $validated['Description'] ?? null,
+                Auth::id(),
+            ]
+        );
+        $response = (array) ($result[0] ?? []);
 
         if (empty($response['Success'])) {
             return back()->withErrors([

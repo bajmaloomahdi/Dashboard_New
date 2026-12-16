@@ -833,6 +833,13 @@ Route::middleware('auth')->group(function () {
             ->whereNumber('relationId')->name('relations.commercial-access.show');
         Route::post('relations/{relationId}/commercial-access', [\App\Http\Controllers\Crm\CrmOrderCustomerAccessController::class, 'saveOperatorAccess'])
             ->whereNumber('relationId')->name('relations.commercial-access.save');
+        Route::prefix('relations/{relationId}/commercial-account')->whereNumber('relationId')
+            ->middleware(RequireMenuAccess::class.':users')
+            ->controller(\App\Http\Controllers\Crm\CrmOrderCustomerAccessController::class)->group(function () {
+                Route::get('/', 'commercialAccount')->name('relations.commercial-account.show');
+                Route::post('/', 'saveCommercialAccount')->name('relations.commercial-account.save');
+                Route::post('/reset-password', 'resetCommercialAccountPassword')->name('relations.commercial-account.reset');
+            });
         Route::post('relations', [CrmPersonController::class, 'relationsStore'])->name('relations.store');
         Route::post('relations/{relationId}/toggle', [CrmPersonController::class, 'relationsToggle'])
             ->whereNumber('relationId')->name('relations.toggle');

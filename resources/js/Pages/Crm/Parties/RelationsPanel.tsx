@@ -291,8 +291,8 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
                 return (
                     <Space>
                         <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
-                        {active && <Tooltip title="تعریف مشتریان سفارش‌گیری">
-                            <Button type="text" size="small" icon={<TeamOutlined />} aria-label="تعریف مشتریان سفارش‌گیری"
+                        {active && <Tooltip title="مدیریت حساب سفارش‌گیری">
+                            <Button type="text" size="small" icon={<TeamOutlined />} aria-label="مدیریت حساب سفارش‌گیری"
                                 onClick={() => setOrderCustomer(r)} />
                         </Tooltip>}
                         <Confirmation title={active ? 'غیرفعال‌کردنِ رابطه' : 'فعال‌کردنِ رابطه'} onConfirm={() => handleToggle(r)} okText="بله" cancelText="خیر">

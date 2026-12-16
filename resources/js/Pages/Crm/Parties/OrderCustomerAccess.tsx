@@ -35,6 +35,7 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
     const [ready, setReady] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    const [scope, setScope] = useState({ sales: false, existing: false, legacy: false });
     const [modal, holder] = Modal.useModal();
 
     function apply(result: CrmApiResult) {
@@ -55,7 +56,7 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
 
     useEffect(() => {
         setCandidates([]);
-        if (draft.mode !== 'SELECTED') return;
+        if (!scope.sales || draft.mode !== 'SELECTED') return;
         const abort = new AbortController();
         const timer = setTimeout(() => {
             const params = new URLSearchParams({ search });
@@ -66,7 +67,7 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
             }).catch((failure) => { if (!abort.signal.aborted) setError(failure.message); });
         }, 200);
         return () => { clearTimeout(timer); abort.abort(); };
-    }, [draft.mode, path, search]);
+    }, [draft.mode, path, search, scope.sales]);
 
     async function change(endpoint: string, payload: { action: 'SAVE' | 'TOGGLE' | 'DELETE' | 'SETITEM' | 'REMOVE' | 'ASSIGN'; [key: string]: unknown }, reset = false) {
         setBusy(true);
@@ -101,13 +102,28 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
         }))];
     });
     const customerOptions = [...customers, ...candidates.filter((row) => !customers.some((selected) => Number(selected.PartyID) === Number(row.PartyID)))];
+    const ruleReady = (draft.mode === 'SELECTED' && customers.length > 0) ||
+        (draft.mode === 'CLASSIFIED' && (draft.types.length > 0 || draft.activities.length > 0)) || draft.mode === 'ALL';
+    const customerRule = ruleReady ? {
+        ...draft, customers: draft.mode === 'SELECTED' ? customers.map(row => Number(row.PartyID)) : [],
+    } : undefined;
 
-    return <Modal open title="تعریف مشتریان سفارش‌گیری" width={900} footer={null} onCancel={() => { if (!busy) onClose(); }} mask={{ closable: false }}>
+    function refreshAfterSaving() {
+        setDraft(newRule());
+        setCustomers([]);
+        setSearch('');
+        void crmApi(path).then(apply).catch(failure => setError(failure.message));
+    }
+
+    return <Modal open title="مدیریت حساب سفارش‌گیری" width={820} footer={null} onCancel={() => { if (!busy) onClose(); }} mask={{ closable: false }}>
         {holder}
         <Card size="small" style={{ marginBottom: 12 }}>شخص مرتبط · <strong>{name}</strong></Card>
-        <CommercialOperatorAccess relationId={relationId} />
+        <CommercialOperatorAccess relationId={relationId} customerRule={customerRule}
+            hasCustomerRules={data.rules.some(rule => toBool(rule.IsActive) && !toBool(rule.RequiresSeller) && rule.AccessMode !== 'OWN')}
+            onScopeChange={setScope} onSaved={refreshAfterSaving} />
         {error && <Alert type="error" showIcon message={error} />}
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        {scope.sales && <Card size="small" title="مشتریان مجاز" style={{ marginBottom: 12 }}>
+            <Space direction="vertical" style={{ width: '100%' }} size="middle">
                 <label>برند (اختیاری)
                     <Select<number[]> aria-label="برند قانون" value={draft.brands} disabled={busy || !ready} allowClear mode="multiple" maxCount={100}
                         placeholder="همه برندهای این تأمین‌کننده" showSearch={{ optionFilterProp: 'label' }} style={{ width: '100%' }}
@@ -142,10 +158,10 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
                         showSearch={{ optionFilterProp: 'label' }} value={draft.activities} options={activityOptions} disabled={busy}
                         onChange={(activities) => setDraft({ ...draft, activities })} /></label>
                 </>}
-                <Space>
+                {(scope.existing || scope.legacy) && <Space>
                     <Button type="primary" loading={busy} disabled={!ready || (draft.mode === 'SELECTED' && !customers.length) || (draft.mode === 'CLASSIFIED' && !draft.types.length && !draft.activities.length)}
-                        onClick={() => void change('/rules', { ...draft, action: 'SAVE', customers: draft.mode === 'SELECTED' ? customers.map((row) => Number(row.PartyID)) : [] }, true)}>ذخیره</Button>
-                </Space>
+                        onClick={() => void change('/rules', { ...draft, action: 'SAVE', customers: draft.mode === 'SELECTED' ? customers.map((row) => Number(row.PartyID)) : [] }, true)}>ذخیره قانون مشتریان</Button>
+                </Space>}
                 <Table rowKey="key" size="small" scroll={{ x: 700 }} dataSource={rows} loading={!ready && !error} pagination={false} columns={[
                     { title: 'برند', render: (_, row) => row.rule.BrandName },
                     { title: 'روش دسترسی', render: (_, row) => modes[row.rule.AccessMode] },
@@ -178,7 +194,8 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
                         </Space>;
                     } },
                 ]} />
-        </Space>
+            </Space>
+        </Card>}
         <Button disabled={busy} onClick={onClose}>بستن</Button>
     </Modal>;
 }

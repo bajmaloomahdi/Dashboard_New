@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Http\Controllers\Crm\CrmApiController;
+use App\Services\Commerce\ProductAccess;
+use App\Services\Crm\GeographyAccess;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -24,11 +26,22 @@ class GridColumnPreferenceController extends CrmApiController
         ],
         'commerce.products.list' => [
             'permission' => null,
-            'menu' => 'commerce/products',
             'required' => ['name'],
             'columns' => [
                 'row' => 'ردیف', 'code' => 'کد کالا', 'name' => 'نام کالا', 'supplier' => 'تأمین‌کننده',
                 'brand' => 'برند', 'category' => 'گروه', 'active' => 'وضعیت', 'actions' => 'عملیات',
+            ],
+        ],
+        'commerce.received-orders.list' => [
+            'permission' => null,
+            'menu' => 'commerce/received-orders',
+            'required' => ['order'],
+            'defaultHidden' => ['CustomerCode', 'SupplierName', 'MarketerName', 'Channel', 'GrossRial', 'DiscountRial', 'Payment'],
+            'columns' => [
+                'order' => 'شماره سفارش', 'date' => 'تاریخ و ساعت', 'customer' => 'مشتری', 'CustomerCode' => 'کد مشتری',
+                'seller' => 'فروشنده', 'SupplierName' => 'تأمین‌کننده', 'BrandName' => 'برندها', 'MarketerName' => 'بازاریاب',
+                'Channel' => 'مسیر ثبت', 'ItemCount' => 'تعداد اقلام', 'GrossRial' => 'مبلغ اولیه', 'DiscountRial' => 'تخفیف',
+                'payable' => 'مبلغ نهایی', 'Payment' => 'پرداخت', 'Status' => 'وضعیت', 'details' => 'عملیات',
             ],
         ],
         'crm.parties.list' => [
@@ -38,10 +51,11 @@ class GridColumnPreferenceController extends CrmApiController
                 'row' => 'ردیف', 'name' => 'نام', 'nature' => 'ماهیت', 'identifier' => 'شناسه / کد ملی',
                 'type' => 'گروه', 'activity' => 'زیرگروه', 'person' => 'فرد مرتبط', 'contact' => 'تماس اصلی',
                 'province' => 'استان', 'county' => 'شهرستان', 'city' => 'شهر', 'mobile' => 'موبایل', 'address' => 'آدرس اصلی', 'status' => 'وضعیت رکورد', 'cooperationStatus' => 'وضعیت همکاری', 'actions' => 'عملیات',
+                'createdBy' => 'ایجادکننده', 'createdAt' => 'تاریخ و ساعت ایجاد',
             ],
         ],
-        // Mirrors the authenticated access of the existing Users list route.
         'admin.users.list' => [
+            'menu' => 'users',
             'permission' => null,
             'required' => ['user'],
             'columns' => [
@@ -51,74 +65,89 @@ class GridColumnPreferenceController extends CrmApiController
             ],
         ],
         'admin.users.roles' => [
+            'menu' => 'users',
             'permission' => null, 'required' => ['roleName', 'access'],
             'columns' => ['access' => 'دسترسی', 'RoleCode' => 'کد', 'roleName' => 'نقش', 'UsersCount' => 'کاربران', '__rowNumber' => 'ردیف'],
         ],
         'admin.users.positions' => [
+            'menu' => 'users',
             'permission' => null, 'required' => ['position', 'assign'],
             'columns' => ['assign' => 'انتصاب', 'PositionCode' => 'کد', 'position' => 'سمت', 'UnitName' => 'واحد', '__rowNumber' => 'ردیف'],
         ],
         'admin.roles.users' => [
+            'menu' => 'roles',
             'permission' => null, 'required' => ['user'],
             'columns' => ['user' => 'کاربر', 'Email' => 'ایمیل', 'Mobile' => 'موبایل', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'admin.roles.list' => [
+            'menu' => 'roles',
             'permission' => null, 'required' => ['roleName'],
             'columns' => ['RoleCode' => 'کد', 'roleName' => 'نقش', 'UsersCount' => 'کاربران', 'MenusCount' => 'منوها', 'ReportsCount' => 'گزارش‌ها', 'status' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'admin.roles.menus' => [
+            'menu' => 'roles',
             'permission' => null, 'required' => ['title', 'access'],
             'columns' => ['access' => 'دسترسی', 'title' => 'عنوان', 'MenuTitle' => 'منو', '__rowNumber' => 'ردیف'],
         ],
         'admin.roles.reports' => [
+            'menu' => 'roles',
             'permission' => null, 'required' => ['title', 'access'],
             'columns' => ['access' => 'دسترسی', 'title' => 'عنوان', 'MenuTitle' => 'منو', '__rowNumber' => 'ردیف'],
         ],
         'admin.roles.permissions' => [
+            'menu' => 'roles',
             'permission' => null, 'required' => ['title', 'access'],
             'columns' => ['access' => 'دسترسی', 'title' => 'عنوان', 'PermissionGroup' => 'گروه', 'PermissionCode' => 'کد', '__rowNumber' => 'ردیف'],
         ],
         'admin.menus.list' => [
+            'menu' => 'menus',
             'permission' => null, 'required' => ['title'],
             'columns' => ['MenuCode' => 'کد', 'title' => 'عنوان', 'MenuKind' => 'نوع', 'Url' => 'نشانی', 'ChildrenCount' => 'زیرمنو', 'RolesCount' => 'نقش‌ها', 'SortOrder' => 'ترتیب', 'status' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'admin.parameters.list' => [
+            'menu' => 'master-parameters',
             'permission' => null, 'required' => ['caption'],
             'columns' => ['MasterParameterID' => 'شناسه', 'ParameterName' => 'نام', 'caption' => 'عنوان', 'DataType' => 'نوع', 'ControlType' => 'کنترل', 'LookupProcedure' => 'رویه', 'UsageCount' => 'کاربرد', 'status' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'admin.units.list' => [
+            'menu' => 'organizational-units',
             'permission' => null, 'required' => ['unit'],
             'columns' => ['UnitCode' => 'کد', 'unit' => 'واحد', 'ParentUnitDisplay' => 'والد', 'status' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'admin.positions.list' => [
+            'menu' => 'positions',
             'permission' => null, 'required' => ['position'],
             'columns' => ['PositionCode' => 'کد', 'position' => 'سمت', 'unit' => 'واحد', 'ParentPositionDisplay' => 'والد', 'status' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'messages.types' => [
+            'menu' => 'message-types',
             'permission' => null, 'required' => ['type'],
             'columns' => ['MessageTypeCode' => 'کد', 'type' => 'نوع', 'status' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'messages.statuses' => [
+            'menu' => 'message-statuses',
             'permission' => null, 'required' => ['status'],
             'columns' => ['MessageStatusCode' => 'کد', 'status' => 'عنوان', 'isActive' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'messages.priorities' => [
+            'menu' => 'msg-priorities',
             'permission' => null, 'required' => ['priority'],
             'columns' => ['Code' => 'کد', 'priority' => 'اولویت', 'SortOrder' => 'ترتیب', 'isActive' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'messages.inbox' => [
             'permission' => null, 'required' => ['subject'],
-            'columns' => ['MessageNumber' => 'شماره', 'MessageTypeName' => 'نوع', 'PriorityName' => 'اولویت', 'subject' => 'موضوع', 'SenderName' => 'فرستنده', 'CreateDate' => 'تاریخ', 'MessageStatusName' => 'وضعیت', 'DueDate' => 'مهلت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
+            'columns' => ['MessageNumber' => 'شماره', 'MessageTypeName' => 'نوع', 'PriorityName' => 'اولویت', 'subject' => 'موضوع', 'SenderName' => 'فرستنده', 'CreateDate' => 'تاریخ', 'MessageStatusName' => 'وضعیت', 'DueDate' => 'مهلت', 'TemplateName' => 'نام قالب پیام', 'Recipients' => 'گیرندگان و رسید مشاهده', 'read-status' => 'مشاهده', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'messages.sent' => [
             'permission' => null, 'required' => ['subject'],
-            'columns' => ['MessageNumber' => 'شماره', 'MessageTypeName' => 'نوع', 'PriorityName' => 'اولویت', 'subject' => 'موضوع', 'SenderName' => 'فرستنده', 'CreateDate' => 'تاریخ', 'MessageStatusName' => 'وضعیت', 'DueDate' => 'مهلت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
+            'columns' => ['MessageNumber' => 'شماره', 'MessageTypeName' => 'نوع', 'PriorityName' => 'اولویت', 'subject' => 'موضوع', 'SenderName' => 'فرستنده', 'CreateDate' => 'تاریخ', 'MessageStatusName' => 'وضعیت', 'DueDate' => 'مهلت', 'TemplateName' => 'نام قالب پیام', 'Recipients' => 'گیرندگان و رسید مشاهده', 'read-status' => 'مشاهده', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'messages.archive' => [
             'permission' => null, 'required' => ['subject'],
-            'columns' => ['MessageNumber' => 'شماره', 'MessageTypeName' => 'نوع', 'PriorityName' => 'اولویت', 'subject' => 'موضوع', 'SenderName' => 'فرستنده', 'CreateDate' => 'تاریخ', 'MessageStatusName' => 'وضعیت', 'DueDate' => 'مهلت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
+            'columns' => ['MessageNumber' => 'شماره', 'MessageTypeName' => 'نوع', 'PriorityName' => 'اولویت', 'subject' => 'موضوع', 'SenderName' => 'فرستنده', 'CreateDate' => 'تاریخ', 'MessageStatusName' => 'وضعیت', 'DueDate' => 'مهلت', 'TemplateName' => 'نام قالب پیام', 'Recipients' => 'گیرندگان و رسید مشاهده', 'read-status' => 'مشاهده', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
         'reports.manage' => [
+            'menu' => 'reports-manage',
             'permission' => null, 'required' => ['title'],
             'columns' => ['ReportCode' => 'کد', 'title' => 'عنوان', 'ProcedureName' => 'رویه', 'MenuTitle' => 'منو', 'ParametersCount' => 'پارامترها', 'RolesCount' => 'نقش‌ها', 'outputs' => 'خروجی', 'status' => 'وضعیت', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
@@ -327,7 +356,11 @@ class GridColumnPreferenceController extends CrmApiController
         $grid = self::GRIDS[$gridKey] ?? abort(404);
         $userId = (int) $request->user()->getAuthIdentifier();
         abort_unless($userId > 0, 403);
-        if ($grid['permission'] !== null) {
+        if ($gridKey === 'commerce.products.list') {
+            ProductAccess::authorize($request->user(), ProductAccess::VIEW);
+        } elseif (str_starts_with($gridKey, 'crm.geography.')) {
+            abort_unless(GeographyAccess::canViewGeography($userId), 403);
+        } elseif ($grid['permission'] !== null) {
             $this->authorizeCrm($grid['permission']);
         }
         if (isset($grid['menu'])) {
@@ -382,7 +415,7 @@ class GridColumnPreferenceController extends CrmApiController
 
         $saved = array_intersect_key(json_decode($row->VisibilityJson ?? '{}', true), $grid['columns']);
         $order = (int) ($row->SchemaVersion ?? 1) >= 2 ? array_map('strval', array_keys($saved)) : [];
-        $visibility = [];
+        $visibility = array_fill_keys($grid['defaultHidden'] ?? [], false);
         $widths = [];
         foreach ($saved as $key => $column) {
             $visibility[$key] = is_array($column) ? $column['visible'] : $column;

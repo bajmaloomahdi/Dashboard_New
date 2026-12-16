@@ -6,11 +6,15 @@ use Illuminate\Support\Facades\DB;
 
 final class CheckoutCalculation
 {
-    public function calculate(int $actor, array $items, string $payment, ?int $party = null, string $channel = 'SHOP'): array
+    public function calculate(int $actor, array $items, string $payment, ?int $party = null, string $channel = 'SHOP', ?int $brand = null): array
     {
-        [$groups, $lines] = DB::selectResultSets('EXEC dbo.sp_GetCommerceCheckoutGroups ?,?,?,?', [
-            $actor, $this->json($items), $party, $channel,
-        ]);
+        $arguments = [$actor, $this->json($items), $party, $channel];
+        $statement = 'EXEC dbo.sp_GetCommerceCheckoutGroups ?,?,?,?';
+        if ($brand !== null) {
+            $statement .= ',?';
+            $arguments[] = $brand;
+        }
+        [$groups, $lines] = DB::selectResultSets($statement, $arguments);
         $orders = [];
         foreach ($groups as $group) {
             $rows = array_values(array_filter($lines, fn ($line) => $line->BrandID === $group->BrandID));
@@ -50,7 +54,7 @@ final class CheckoutCalculation
             $orders[] = ['group' => $group, 'items' => $brandItems, 'lines' => $rows, 'awards' => $awards,
                 'discounts' => $discounts, 'allocations' => $allocations, 'financial' => $financial,
                 'summary' => $summary, 'complete' => $complete];
-            if ($channel === 'MARKETER') {
+            if ($channel !== 'SHOP') {
                 $orders[array_key_last($orders)]['giftParticipation'] = $giftParticipation;
             }
         }

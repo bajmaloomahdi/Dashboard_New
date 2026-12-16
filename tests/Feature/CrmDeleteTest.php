@@ -178,11 +178,14 @@ class CrmDeleteTest extends TestCase
         $this->crmDelete('party', $partyId)->assertOk();
     }
 
-    public function test_last_brand_row_removes_internal_party_brand_link_so_brand_and_party_become_deletable(): void
+    public function test_deleting_last_brand_category_preserves_commercial_relationship(): void
     {
-        $partyId = $this->party();
+        $partyId = $this->party(['commercialRole' => 'SUPPLIER']);
         $brandId = (int) $this->as(self::USER_FULL)->post('/crm/brands', ['name' => 'برندِ حذف ' . $this->digits(4)], ['Accept' => 'application/json'])
             ->assertOk()->json('brandId');
+        $this->as(self::USER_FULL)->postJson("/crm/parties/{$partyId}/commercial-brands", [
+            'brandId' => $brandId, 'relationship' => 'SUPPLIER',
+        ])->assertOk();
         $rowId = (int) $this->as(self::USER_FULL)->postJson('/crm/party-brand-categories', ['partyId' => $partyId, 'brandId' => $brandId, 'sharePercent' => 0])
             ->assertOk()->json('partyBrandCategoryId');
         $this->assertSame(1, DB::table('CrmPartyBrands')->where('PartyID', $partyId)->where('BrandID', $brandId)->count());
@@ -191,10 +194,10 @@ class CrmDeleteTest extends TestCase
         $this->crmDelete('party', $partyId)->assertStatus(422);
 
         $this->crmDelete('party-brand-category', $rowId)->assertOk();
-        $this->assertSame(0, DB::table('CrmPartyBrands')->where('PartyID', $partyId)->count());
+        $this->assertSame(1, DB::table('CrmPartyBrands')->where('PartyID', $partyId)->where('BrandID', $brandId)->where('CommercialRelationship', 'SUPPLIER')->count());
 
-        $this->crmDelete('brand', $brandId)->assertOk();
-        $this->crmDelete('party', $partyId)->assertOk();
+        $this->crmDelete('brand', $brandId)->assertStatus(422);
+        $this->crmDelete('party', $partyId)->assertStatus(422);
     }
 
     public function test_unknown_entity_and_missing_record(): void

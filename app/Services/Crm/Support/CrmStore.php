@@ -310,18 +310,22 @@ class CrmStore
 
     public function saveParty(array $p): object
     {
+        $setCommercialRole = $p['setCommercialRole'] ?? false;
+
         return $this->write(
             'EXEC dbo.sp_Crm_SaveParty @PartyID = ?, @PartyNature = ?, @OfficialName = ?, @TradeName = ?, @RegistrationNumber = ?, '
             . '@EconomicCode = ?, @IdentifierNumber = ?, @IdentifierDate = ?, @Description = ?, '
             . '@DepartmentID = ?, @PartyTypeID = ?, @ActivityID = ?, @UserID = ?, @Identifier1 = ?, @Identifier2 = ?'
             . (! empty($p['allowDuplicateName']) ? ', @AllowDuplicateName = 1' : '')
-            . $this->cooperationSql($p),
+            . $this->cooperationSql($p)
+            . ($setCommercialRole ? ', @SetCommercialRole = 1, @CommercialRole = ?, @ExpectedCommercialRole = ?' : ''),
             [
                 $p['partyId'] ?? null, $p['partyNature'], $p['officialName'], $p['tradeName'] ?? null, $p['registrationNumber'] ?? null,
                 $p['economicCode'] ?? null, $p['identifierNumber'] ?? null, $p['identifierDate'] ?? null, $p['description'] ?? null,
                 $p['departmentId'] ?? null, $p['partyTypeId'] ?? null, $p['activityId'] ?? null, $p['userId'],
                 $p['identifier1'] ?? null, $p['identifier2'] ?? null, // پچِ ۱۲۴
                 ...$this->cooperationBindings($p),
+                ...($setCommercialRole ? [$p['commercialRole'] ?? null, $p['expectedCommercialRole'] ?? null] : []),
             ]
         );
     }
@@ -439,11 +443,11 @@ class CrmStore
     {
         return $this->write(
             'EXEC dbo.sp_Crm_SaveInteraction @InteractionID = ?, @InteractionTypeID = ?, @PartyID = ?, @PersonID = ?, @ProjectID = ?, @Subject = ?, '
-            . '@Description = ?, @Outcome = ?, @InteractionDate = ?, @Status = ?, @FollowUpOfID = ?, @OwnerUserID = ?, @UserID = ?',
+            . '@Description = ?, @Outcome = ?, @InteractionDate = ?, @Status = ?, @FollowUpOfID = ?, @OwnerUserID = ?, @UserID = ?, @RequestID = ?, @ExpectedVersion = ?',
             [
                 $p['interactionId'] ?? null, $p['interactionTypeId'], $p['partyId'], $p['personId'] ?? null, $p['projectId'] ?? null, $p['subject'],
                 $p['description'] ?? null, $p['outcome'] ?? null, $p['interactionDate'], $p['status'] ?? null,
-                $p['followUpOfId'] ?? null, $p['ownerUserId'] ?? null, $p['userId'],
+                $p['followUpOfId'] ?? null, $p['ownerUserId'] ?? null, $p['userId'], $p['requestId'] ?? null, $p['expectedVersion'] ?? null,
             ]
         );
     }
@@ -471,9 +475,9 @@ class CrmStore
         return $this->write('EXEC dbo.sp_Crm_SetInteractionStatus @InteractionID = ?, @Status = ?, @UserID = ?', [$interactionId, $status, $userId]);
     }
 
-    public function toggleInteractionActive(int $interactionId, int $userId): object
+    public function toggleInteractionActive(int $interactionId, int $userId, ?bool $isActive = null): object
     {
-        return $this->write('EXEC dbo.sp_Crm_ToggleInteractionActive @InteractionID = ?, @UserID = ?', [$interactionId, $userId]);
+        return $this->write('EXEC dbo.sp_Crm_ToggleInteractionActive @InteractionID = ?, @UserID = ?, @IsActive = ?', [$interactionId, $userId, $isActive]);
     }
 
     /* ---------- نوعِ تعامل (CrmInteractionTypes) ---------- */
@@ -677,6 +681,22 @@ class CrmStore
         return DB::select('EXEC dbo.sp_Crm_GetPartyBrandCategories @PartyID = ?, @BrandID = ?', [$partyId, $brandId]);
     }
 
+    public function getCommercialBrands(int $partyId): array
+    {
+        return DB::select('EXEC dbo.sp_Crm_GetCommercialBrands @PartyID = ?', [$partyId]);
+    }
+
+    public function saveCommercialBrand(int $partyId, array $input, int $actor): object
+    {
+        return $this->write(
+            'DECLARE @Version binary(8) = CONVERT(binary(8), CONVERT(varchar(18), ?), 1); '
+            . 'EXEC dbo.sp_Crm_SaveCommercialBrand @PartyID = ?, @BrandID = ?, @Relationship = ?, '
+            . '@Actor = ?, @ExpectedVersion = @Version, @DirectSales = ?, @Areas = ?',
+            [$input['version'] ?? null, $partyId, $input['brandId'], $input['relationship'], $actor,
+                (int) ($input['directSales'] ?? false), json_encode($input['areas'] ?? [], JSON_THROW_ON_ERROR)]
+        );
+    }
+
     public function savePartyBrandCategory(array $p): object
     {
         return $this->write(
@@ -858,7 +878,14 @@ class CrmStore
     /** اجرای رویهٔ نوشتنی و بازگرداندنِ ردیفِ اول؛ Success=0 → استثنا. */
     private function write(string $sql, array $bindings): object
     {
-        $row = DB::selectOne($sql, $bindings);
+        try {
+            $row = DB::selectOne($sql, $bindings);
+        } catch (\Illuminate\Database\QueryException $e) {
+            if ((int) ($e->errorInfo[1] ?? 0) === 51061) {
+                throw new \App\Services\Crm\Exceptions\CrmValidationException('مسئول پیگیری باید فعال و دارای مجوز مشاهده طرف‌حساب و تقویم باشد.');
+            }
+            throw $e;
+        }
 
         if (! $row) {
             throw new CrmException('رویه هیچ نتیجه‌ای برنگرداند.');

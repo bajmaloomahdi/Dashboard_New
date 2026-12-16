@@ -1,6 +1,7 @@
 import { AimOutlined, LeftOutlined, MoonOutlined, SettingOutlined, SunOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Alert, Breadcrumb, Button, Checkbox, ConfigProvider, Empty, Select, Space, Spin, Table, Tag, theme } from 'antd';
+import { Alert, Breadcrumb, Button, Checkbox, ConfigProvider, Empty, Select, Space, Spin, Tag, theme } from 'antd';
+import Table from '../../Components/GridTable';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { Region, RegionCollection } from '../../Components/GeoMap/RegionMap';
 import { MetricGroup, useMapStatistics } from '../../Components/GeoMap/mapStatistics';
@@ -117,8 +118,10 @@ export default function GeographyMap() {
                         {stats.optionsError && <Alert type="warning" message={stats.optionsError} />}
                         {stats.options && <>
                             <Checkbox checked={stats.population} onChange={event => stats.setPopulation(event.target.checked)}>جمعیت</Checkbox>
-                            <MetricGroup label="انواع طرف‌حساب" options={stats.options.types} selected={stats.types} onChange={stats.setTypes} />
-                            <MetricGroup label="برندها" options={stats.options.brands} selected={stats.brands} onChange={stats.setBrands} />
+                            {stats.options.canViewBusinessMetrics && <>
+                                <MetricGroup label="انواع طرف‌حساب" options={stats.options.types} selected={stats.types} onChange={stats.setTypes} />
+                                <MetricGroup label="برندها" options={stats.options.brands} selected={stats.brands} onChange={stats.setBrands} />
+                            </>}
                         </>}
                     </aside>}
                     <section className="geo-map-frame" aria-label="نمای نقشه">

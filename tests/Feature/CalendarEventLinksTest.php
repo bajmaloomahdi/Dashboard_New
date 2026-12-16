@@ -21,12 +21,12 @@ class CalendarEventLinksTest extends TestCase
     private const MEMBER = 3;
     private const PARTY = 766;
 
-    private function project(): int
+    private function project(int $member = self::MEMBER): int
     {
         $title = 'پروژهٔ رویداد ' . strtoupper(bin2hex(random_bytes(4)));
         $this->actingAs(User::find(self::RESPONSIBLE))->post('/projects', ['ProjectTitle' => $title, 'ProjectStatusID' => 1, 'ResponsibleUserID' => self::RESPONSIBLE])->assertRedirect();
         $id = (int) DB::selectOne('SELECT TOP 1 ProjectID FROM dbo.Projects WHERE ProjectTitle = ? ORDER BY ProjectID DESC', [$title])->ProjectID;
-        $this->actingAs(User::find(self::RESPONSIBLE))->postJson("/projects/{$id}/members", ['UserID' => self::MEMBER, 'IsResponsible' => false])->assertOk();
+        $this->actingAs(User::find(self::RESPONSIBLE))->postJson("/projects/{$id}/members", ['UserID' => $member, 'IsResponsible' => false])->assertOk();
 
         return $id;
     }
@@ -44,7 +44,9 @@ class CalendarEventLinksTest extends TestCase
 
     public function test_event_links_to_project_party_and_person_and_shows_in_project_tab(): void
     {
-        $projectId = $this->project();
+        $member = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($member, ['CALENDAR_VIEW']);
+        $projectId = $this->project($member);
         $personId = (int) $this->actingAs(User::find(self::RESPONSIBLE))->postJson('/crm/persons', ['titleId' => $this->crmTitleId(), 'lastName' => 'فردِ رویداد ' . bin2hex(random_bytes(3))])
             ->assertOk()->json('personId');
         $eventId = (int) $this->actingAs(User::find(self::RESPONSIBLE))->postJson('/calendar/events', [
@@ -55,12 +57,15 @@ class CalendarEventLinksTest extends TestCase
         $this->assertSame(collect(["PARTY:" . self::PARTY, "PERSON:{$personId}", "PROJECT:{$projectId}"])->sort()->values()->all(), $this->links(self::RESPONSIBLE, $eventId));
 
         // تبِ پروژه: عضوِ پروژه (شرکت‌کنندهٔ رویداد نیست) هم می‌بیند و جزئیات را باز می‌کند؛ غیرِعضو نه
-        $ids = array_map(fn ($e) => (int) $e['EventID'], $this->projectEventIds(self::MEMBER, $projectId)->assertOk()->json('events'));
+        $ids = array_map(fn ($e) => (int) $e['EventID'], $this->projectEventIds($member, $projectId)->assertOk()->json('events'));
         $this->assertContains($eventId, $ids);
-        $this->actingAs(User::find(self::MEMBER))->getJson("/calendar/events/{$eventId}")->assertOk()->assertJsonPath('event.Title', 'جلسهٔ پروژه');
+        $this->actingAs(User::find($member))->getJson("/calendar/events/{$eventId}")->assertOk()
+            ->assertJsonPath('event.Title', 'جلسهٔ پروژه')->assertJsonCount(1, 'links')
+            ->assertJsonPath('links.0.LinkType', 'PROJECT');
         $outsider = $this->createUserWithoutRoles();
         $this->grantPermissionsTo($outsider, ['CALENDAR_VIEW']);
         $this->projectEventIds($outsider, $projectId)->assertForbidden();
+        $this->actingAs(User::find($outsider))->getJson("/calendar/events/{$eventId}")->assertForbidden();
 
         // ویرایش: کلیدِ نیامده = همان قبلی؛ فهرستِ خالی = حذفِ همان نوع
         $times = ['StartDateTime' => '2099-05-01 10:00:00', 'EndDateTime' => '2099-05-01 11:00:00', 'IsAllDay' => false, 'Color' => '#1677ff'];

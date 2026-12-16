@@ -1,6 +1,7 @@
 // اطلاعات کاربر
 export interface User {
     UserID: number;
+    UserCode?: string | number | null;
     UserName: string;
     FirstName: string;
     LastName: string;

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Button, Select, Space, Typography, Alert, theme } from 'antd';
 import { EditOutlined, SaveOutlined, CloseOutlined } from '@ant-design/icons';
 import NotificationModal, { NotificationType } from '../../Components/NotificationModal';
+import { requestForm } from '../../Utils/formRequest';
 
 const { Text } = Typography;
 
@@ -30,11 +31,6 @@ interface ProjectOwnerTabProps {
     /** همهٔ برندهایِ فعال — وقتی طرف‌حساب انتخاب نشده (پروژهٔ داخلی) */
     allBrands: BrandOption[];
     canManage: boolean;
-}
-
-function getXsrfToken(): string {
-    const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-    return match ? decodeURIComponent(match[1]) : '';
 }
 
 async function getJson(url: string): Promise<any> {
@@ -125,20 +121,18 @@ export default function ProjectOwnerTab({ projectId, owner: initialOwner, allBra
         setSaving(true);
         setError(null);
         try {
-            const res = await fetch(`/projects/${projectId}/owner`, {
-                method: 'POST',
-                headers: { 'X-XSRF-TOKEN': getXsrfToken(), 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json', Accept: 'application/json' },
-                credentials: 'same-origin',
-                body: JSON.stringify({ OwnerPartyID: partyId, OwnerBrandID: brandId }),
+            const data = await requestForm(`/projects/${projectId}/owner`, 'POST', {
+                OwnerPartyID: partyId, OwnerBrandID: brandId,
             });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || !data.success) {
+            if (!data.success) {
                 setError(data.message || 'ذخیرهٔ مالکِ پروژه ناموفق بود.');
                 return;
             }
             setOwner(data.owner ?? null);
             setEditing(false);
             setNotification({ open: true, type: 'success', message: data.message });
+        } catch {
+            setError('ارتباط با سرور برقرار نشد.');
         } finally {
             setSaving(false);
         }

@@ -15,7 +15,7 @@ use Tests\TestCase;
  */
 class MessageReadReceiptTest extends TestCase
 {
-    use CreatesPermissionlessUser, DatabaseTransactions;
+    use CreatesPermissionlessUser, DatabaseTransactions, \Tests\Concerns\ConfirmsMessageView;
 
     private const USER_SENDER = 2;
 
@@ -83,7 +83,7 @@ class MessageReadReceiptTest extends TestCase
         $this->assertSame(0, (int) $row->SeenCount);
 
         // گیرنده پیام را باز می‌کند
-        $this->as($recipient)->get("/messages/{$id}")->assertOk();
+        $this->as($recipient)->confirmMessageView($id);
         $this->assertSame(1, (int) $this->sentRow($id)->SeenCount);
 
         $detail = collect(DB::select('EXEC dbo.sp_GetMessageDetailsList @MessageID = ?', [$id]))->firstWhere('ToUserID', $recipient);
@@ -94,7 +94,7 @@ class MessageReadReceiptTest extends TestCase
         $this->assertSame(0, (int) $copyRow->Seen);
 
         // رونوشت‌گیرنده هم باز می‌کند → همه دیده‌اند
-        $this->as($copy)->get("/messages/{$id}")->assertOk();
+        $this->as($copy)->confirmMessageView($id);
         $this->assertSame(2, (int) $this->sentRow($id)->SeenCount);
 
         // فرستنده در صفحهٔ پیام رسیدها را می‌گیرد
@@ -114,7 +114,7 @@ class MessageReadReceiptTest extends TestCase
         $this->assertSame(1, $this->unreadCount($recipient));
 
         // گیرنده می‌خواند → دیگر تغییرِ تازه ندارد
-        $this->as($recipient)->get("/messages/{$id}")->assertOk();
+        $this->as($recipient)->confirmMessageView($id);
         $row = $this->inboxRow($recipient, $id);
         $this->assertSame(1, (int) $row->IsRead);
         $this->assertSame(0, (int) $row->HasUnread);
@@ -140,7 +140,7 @@ class MessageReadReceiptTest extends TestCase
         $this->assertSame(1, (int) $this->sentRow($id)->HasUnread);
 
         // دوباره خواندن → پاک می‌شود و زمانِ آخرین مشاهده ثبت می‌شود
-        $this->as($recipient)->get("/messages/{$id}")->assertOk();
+        $this->as($recipient)->confirmMessageView($id);
         $this->assertSame(0, (int) $this->inboxRow($recipient, $id)->HasUnread);
         $view = DB::selectOne('SELECT FirstViewDate, LastViewDate FROM dbo.MessageViews WHERE MessageID = ? AND UserID = ?', [$id, $recipient]);
         $this->assertNotNull($view);
@@ -180,10 +180,10 @@ class MessageReadReceiptTest extends TestCase
         $assertLocation($first, true);
         $assertLocation($second, true);
         foreach ([[$first, $second], [$second, $first]] as $cycle => [$viewer, $other]) {
-            $this->as($viewer)->get("/messages/{$messageId}")->assertOk();
+            $this->as($viewer)->confirmMessageView($messageId);
             $assertLocation($viewer, false);
             $assertLocation($other, true);
-            $this->as($other)->get("/messages/{$messageId}")->assertOk();
+            $this->as($other)->confirmMessageView($messageId);
             $assertLocation($viewer, false);
             $assertLocation($other, false);
             $this->as(self::USER_SENDER)->post("/messages/{$messageId}/comment", [

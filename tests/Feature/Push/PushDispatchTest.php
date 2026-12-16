@@ -197,6 +197,8 @@ class PushDispatchTest extends PushTestCase
         $this->assertSame(2, (int) $d->Attempts);
     }
 
+    use \Tests\Concerns\ConfirmsMessageView;
+
     public function test_message_read_before_send_is_skipped(): void
     {
         $user = $this->createUserWithoutRoles();
@@ -205,7 +207,7 @@ class PushDispatchTest extends PushTestCase
         $this->store()->enqueue(null);
         $this->assertSame('PENDING', $this->outbox($user)[0]->Status);
 
-        $this->actingAs(\App\Models\User::find($user))->get("/messages/{$messageId}")->assertOk();
+        $this->actingAs(\App\Models\User::find($user))->confirmMessageView($messageId);
         $this->dispatch();
 
         $this->assertSame('SKIPPED_READ', $this->outbox($user)[0]->Status);

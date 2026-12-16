@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import { useEffect, useState } from 'react';
 import { Modal, Radio, Space, Typography, Empty, Spin, Alert, Button, Input, InputNumber, Select, Divider } from 'antd';
 import { PlayCircleOutlined } from '@ant-design/icons';

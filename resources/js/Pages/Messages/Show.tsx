@@ -1,6 +1,7 @@
 import { newestFirst } from '../../Utils/newestFirst';
 import PreferenceTable from '../../Components/PreferenceTable';
 import { useState, useEffect } from 'react';
+import axios from 'axios';
 import { messageRequestId } from '../../Utils/messageRequestId';
 import { workflowLetterRequest } from '../../Utils/workflowLetterRequest';
 import {
@@ -155,10 +156,30 @@ export default function MessageShow() {
         canStartWorkflow,
         canComment,
         currentUserId,
+        cartableSeenToken,
         flash,
     } = usePage().props as any;
 
     const msg: MessageHeader = message;
+    useEffect(() => {
+        if (typeof cartableSeenToken !== 'string') return;
+        const request = new AbortController();
+        let sent = false;
+        const confirmView = () => {
+            if (document.visibilityState !== 'visible' || sent) return;
+            sent = true;
+            void axios.post(`/messages/${msg.MessageID}/seen`, { token: cartableSeenToken }, {
+                signal: request.signal, headers: { Accept: 'application/json' },
+            }).catch(() => { sent = false; });
+        };
+        const frame = requestAnimationFrame(confirmView);
+        document.addEventListener('visibilitychange', confirmView);
+        return () => {
+            cancelAnimationFrame(frame);
+            document.removeEventListener('visibilitychange', confirmView);
+            request.abort();
+        };
+    }, [msg.MessageID, cartableSeenToken]);
     const detailList: MessageDetail[] = details || [];
     const copyList: CopyItem[] = copies || [];
     const attachmentList = newestFirst<Attachment>(attachments || [], (a) => a.CreateDate, (a) => a.MessageAttachmentID);
@@ -478,7 +499,7 @@ export default function MessageShow() {
                     headStyle={gradientHeadStyle}
                     style={{ ...STYLES.card, marginBottom: 16 }}
                 >
-                    {errors?.status ? (
+                    {'status' in errors && typeof errors.status === 'string' && errors.status ? (
                         <Alert type="error" message={errors.status} showIcon style={{ marginBottom: 12, borderRadius: 8 }} />
                     ) : null}
                     <Row gutter={[16, 16]}>
@@ -786,7 +807,7 @@ export default function MessageShow() {
                         </Button>
                     </Col>
                 </Row>
-                {copyErrors?.copy ? (
+                {'copy' in copyErrors && typeof copyErrors.copy === 'string' && copyErrors.copy ? (
                     <Alert type="error" message={copyErrors.copy} showIcon style={{ marginTop: 12, borderRadius: 8 }} />
                 ) : null}
             </Card>
@@ -809,7 +830,7 @@ export default function MessageShow() {
                 {/* فرم افزودن نظر — فقط اگه مجاز باشه */}
                 {canComment ? (
                     <>
-                        {commentErrors?.comment ? (
+                        {'comment' in commentErrors && typeof commentErrors.comment === 'string' && commentErrors.comment ? (
                             <Alert type="error" message={commentErrors.comment} showIcon style={{ marginBottom: 12, borderRadius: 8 }} />
                         ) : null}
                         <Row gutter={[16, 16]}>

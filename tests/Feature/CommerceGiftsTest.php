@@ -49,6 +49,24 @@ class CommerceGiftsTest extends TestCase
         $this->postJson('/commerce/gifts/documents/15/status', ['status' => 'APPROVED'])->assertForbidden();
     }
 
+    public function test_write_permission_is_rechecked_before_validation_after_revocation(): void
+    {
+        $user = new User;
+        $user->UserID = 42;
+        $user->IsActive = true;
+        $this->actingAs($user);
+
+        DB::shouldReceive('select')->twice()->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
+            ->andReturn(
+                [(object) ['PermissionCode' => 'COMMERCE_GIFT_EDIT']],
+                [(object) ['PermissionCode' => 'COMMERCE_GIFT_VIEW']],
+            );
+        DB::shouldReceive('selectOne')->never();
+
+        $this->postJson('/commerce/gifts/documents', [])->assertUnprocessable();
+        $this->postJson('/commerce/gifts/documents', [])->assertForbidden();
+    }
+
     public function test_category_rule_saves_without_explicit_products_or_units_for_same_product_gifts(): void
     {
         $this->signIn();
@@ -66,6 +84,11 @@ class CommerceGiftsTest extends TestCase
     {
         $user = new User;
         $user->UserID = 42;
+        $user->IsActive = true;
         $this->actingAs($user);
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
+            ->andReturn(array_map(fn ($code) => (object) ['PermissionCode' => $code], [
+                'COMMERCE_GIFT_VIEW', 'COMMERCE_GIFT_EDIT', 'COMMERCE_GIFT_APPROVE',
+            ]));
     }
 }

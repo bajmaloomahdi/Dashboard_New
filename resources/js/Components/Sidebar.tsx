@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import { Menu, Layout } from 'antd';
 import { router } from '@inertiajs/react';
 import {

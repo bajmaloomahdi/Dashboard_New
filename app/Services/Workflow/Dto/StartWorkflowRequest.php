@@ -32,6 +32,7 @@ final class StartWorkflowRequest
         public ?int $entityUnitId = null,
         public array $context = [],
         public ?int $preCreatedMessageId = null,
+        public ?int $letterTemplateId = null,
     ) {
     }
 }

@@ -1,3 +1,4 @@
+import { requestForm as api } from '../../Utils/formRequest';
 import { useEffect, useRef, useState } from 'react';
 import {
     Modal,
@@ -44,6 +45,7 @@ interface EventDetail {
     StartDateTime: string;
     EndDateTime: string;
     IsAllDay: boolean | number;
+    IsPrivate?: boolean | number;
     Color: string;
     Status: 'CONFIRMED' | 'TENTATIVE' | 'CANCELLED' | 'DONE';
     RecurrenceType: 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
@@ -103,27 +105,6 @@ const RESPONSE_LABELS: Record<string, { label: string; color: string }> = {
 
 const NO_REMINDER = '__none__';
 
-function getXsrfToken(): string {
-    const m = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-    return m ? decodeURIComponent(m[1]) : '';
-}
-
-async function api(url: string, method: string, body?: any) {
-    const res = await fetch(url, {
-        method,
-        headers: {
-            'X-XSRF-TOKEN': getXsrfToken(),
-            'X-Requested-With': 'XMLHttpRequest',
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-        },
-        credentials: 'same-origin',
-        body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    return { success: !!data.success, message: data.message || (res.ok ? 'انجام شد.' : 'خطا در ارتباط با سرور') };
-}
-
 export default function EventDetailsModal({
     open,
     eventId,
@@ -146,6 +127,7 @@ export default function EventDetailsModal({
     const [attendees, setAttendees] = useState<CalendarEventAttendee[]>([]);
     const [attachments, setAttachments] = useState<EventAttachment[]>([]);
     const [links, setLinks] = useState<EventLink[]>([]); // پچِ ۱۳۸
+    const [managedByCrm, setManagedByCrm] = useState(false);
     const [myReminder, setMyReminder] = useState<number | string>(NO_REMINDER);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({
         open: false,
@@ -164,6 +146,7 @@ export default function EventDetailsModal({
             .then((r) => r.json())
             .then((data) => {
                 setEvent(data.event || null);
+                setManagedByCrm(data.managedByCrm === true);
                 setOccurrenceStatus(data.occurrenceStatus ?? null);
                 setAttendees(data.attendees || []);
                 setAttachments(data.attachments || []);
@@ -228,7 +211,7 @@ export default function EventDetailsModal({
     // وضعیتِ نمایشی: برایِ رویدادِ تکرارشونده وضعیتِ همین وقوع
     const shownStatus = (isRecurringEvent && occurrenceStatus) || event?.Status || 'CONFIRMED';
     const canManage = event ? Number(event.CanManage) === 1 || event.CanManage === true : false;
-    const canEdit = canManage && permissions.includes('CALENDAR_EDIT');
+    const canEdit = !managedByCrm && canManage && permissions.includes('CALENDAR_EDIT');
     const isAttendee = event?.MyRelation === 'ATTENDEE';
     // عضوِ واحد (UNIT) که شرکت‌کننده نیست یادآوریِ شخصی ندارد
     const relatedToEvent = event && event.MyRelation !== 'NONE' && event.MyRelation !== 'UNIT';
@@ -279,7 +262,7 @@ export default function EventDetailsModal({
     };
 
     // پچِ ۱۳۷: موضوع و متن در همان فرمِ «ویرایش» (مجوزِ CALENDAR_EDIT_CONTENT + مدیریتِ همین رویداد)
-    const canEditContent = canManage && permissions.includes('CALENDAR_EDIT_CONTENT');
+    const canEditContent = !managedByCrm && canManage && permissions.includes('CALENDAR_EDIT_CONTENT');
     const attachmentsBlock = (
         <div style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid #F0F0F0' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
@@ -431,7 +414,13 @@ export default function EventDetailsModal({
                                         <EventAttachmentList items={attachments} />
                                     </Descriptions.Item>
                                 )}
-                                {/* پچِ ۱۳۸ — ارتباط‌هایِ رویداد با لینک به صفحهٔ هر کدام */}
+                                {links.filter((link) => link.LinkType === 'CRM_INTERACTION' && link.PartyID).map((link) => (
+                                    <Descriptions.Item key={link.EntityID} label="پیگیری طرف‌حساب">
+                                        <a href={`/crm/parties/${link.PartyID}?tab=interactions&interaction=${link.EntityID}`}>
+                                            {link.DisplayName || 'باز کردن پیگیری'}
+                                        </a>
+                                    </Descriptions.Item>
+                                ))}
                                 {([
                                     ['PROJECT', 'پروژه', (id: number) => `/projects/${id}`],
                                     ['MESSAGE', 'وظیفه', (id: number) => `/messages/${id}`],
@@ -486,9 +475,9 @@ export default function EventDetailsModal({
                                 </Descriptions.Item>
                             </Descriptions>
 
-                            {relatedToEvent && (
+                            {relatedToEvent && !managedByCrm && (
                                 <>
-                                    <Divider orientation="right" plain>
+                                    <Divider titlePlacement="right" plain>
                                         تنظیمات شخصی من
                                     </Divider>
 

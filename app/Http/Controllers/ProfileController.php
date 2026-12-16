@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
 class ProfileController extends Controller
@@ -13,9 +15,11 @@ class ProfileController extends Controller
     /**
      * نمایش صفحه تغییر کلمه عبور
      */
-    public function showChangePassword()
+    public function showChangePassword(Request $request)
     {
-        return Inertia::render('Profile/ChangePassword');
+        return Inertia::render('Profile/ChangePassword', [
+            'required' => $request->user()->MustChangePassword,
+        ]);
     }
 
     /**
@@ -36,17 +40,18 @@ class ProfileController extends Controller
         ]);
 
         $user = Auth::user();
+        $wasRequired = $user->MustChangePassword;
 
         // چک کردن کلمه عبور فعلی
         if (!Hash::check($validated['current_password'], $user->PasswordHash)) {
-            return back()->withErrors([
+            throw ValidationException::withMessages([
                 'current_password' => 'کلمه عبور فعلی اشتباه است',
             ]);
         }
 
         // چک کردن تفاوت رمز جدید با فعلی
         if (Hash::check($validated['new_password'], $user->PasswordHash)) {
-            return back()->withErrors([
+            throw ValidationException::withMessages([
                 'new_password' => 'کلمه عبور جدید نباید با کلمه عبور فعلی یکسان باشد',
             ]);
         }
@@ -59,20 +64,49 @@ class ProfileController extends Controller
             'EXEC sp_ChangeUserPassword 
                 @UserID = ?, 
                 @NewPasswordHash = ?, 
-                @ModifyUser = ?',
+                @ModifyUser = ?,
+                @ExpectedPasswordHash = ?',
             [
                 $user->UserID,
                 $newPasswordHash,
                 $user->UserID,
+                $user->PasswordHash,
             ]
         );
 
         $response = (array) ($result[0] ?? []);
 
         if (empty($response['Success'])) {
+            if ($request->expectsJson()) {
+                return response()->json(['message' => $response['Message'] ?? 'خطا در تغییر کلمه عبور'], 422);
+            }
             return back()->with('error', $response['Message'] ?? 'خطا در تغییر کلمه عبور');
         }
 
+        $request->session()->migrate(true);
+        $request->session()->put(User::SESSION_VERSION_KEY, (int) $response['SessionVersion']);
+        $user->forceFill([
+            'PasswordHash' => $newPasswordHash,
+            'MustChangePassword' => false,
+            'SessionVersion' => (int) $response['SessionVersion'],
+        ]);
+        if ($wasRequired) {
+            $visitor = $request->session()->pull('auth.password_change_visitor', false);
+            $destination = $visitor ? 'visitor.app' : 'dashboard';
+
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => $response['Message'] ?? 'کلمه عبور با موفقیت تغییر کرد.',
+                    'redirect' => route($destination, absolute: false),
+                ]);
+            }
+
+            return redirect()->route($destination)->with('success', $response['Message']);
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json(['message' => $response['Message'] ?? 'کلمه عبور با موفقیت تغییر کرد.']);
+        }
         return back()->with('success', $response['Message']);
     }
 }

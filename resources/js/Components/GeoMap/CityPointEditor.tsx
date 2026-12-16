@@ -55,7 +55,7 @@ export function useCityPointEditor(boundaryRevision: string | undefined, busy: b
         const pending = draft[city.id];
         const stored = candidate ?? pending ?? (city.status === 'connected' ? city : undefined);
         setPosition(stored?.lat !== undefined && stored.lng !== undefined
-            ? { lat: stored.lat, lng: stored.lng, sourceId: stored.sourceId } : undefined);
+            ? { lat: stored.lat, lng: stored.lng, sourceId: 'sourceId' in stored ? stored.sourceId : undefined } : undefined);
         setEditorError('');
         setGeometry(undefined);
         setPreview(candidate);

@@ -234,12 +234,11 @@ class CalendarController extends Controller
             return response()->json(['message' => 'رویداد یافت نشد.'], 404);
         }
 
+        $links = collect(DB::select('EXEC dbo.sp_Calendar_GetEventLinks @EventID = ?', [$id]));
+        $managedByCrm = $links->contains('LinkType', 'CRM_INTERACTION');
+        abort_if($managedByCrm && !$this->canViewCrmFollowUps(), 404, 'رویداد یافت نشد.');
         $attendees = DB::select('EXEC sp_GetCalendarEventAttendees @EventID = ?', [$id]);
-
-        // فقط مرتبط‌ها (سازنده/مالک/شرکت‌کننده/عضوِ واحد)، CALENDAR_VIEW_OTHERS، یا اشتراکِ READ از یکی از آن‌ها.
-        // اشتراکِ FREEBUSY جزئیات نمی‌دهد.
-        if (($event->MyRelation ?? 'NONE') === 'NONE' && !$this->userCan('CALENDAR_VIEW_OTHERS')
-            && !$this->hasReadShareFor($event, $attendees)) {
+        if (!$this->hasEventDetailAccess($event, $attendees, $managedByCrm)) {
             return response()->json(['message' => 'دسترسی مجاز نیست.'], 403);
         }
         $reminder = $this->getMyReminder($id);
@@ -278,7 +277,8 @@ class CalendarController extends Controller
             'attendees'             => $attendees,
             'reminderOffsetMinutes' => $reminder,
             'attachments'           => $this->eventAttachments($id, $this->activityOccurrence($request, $id)),
-            'links'                 => $this->eventLinks($id),
+            'links'                 => $this->eventLinks($links),
+            'managedByCrm'          => $managedByCrm,
             'occurrenceStatus'      => $occurrenceStatus,
             'seriesStart'           => $seriesStart,
             'projectDeadlineID'     => $this->deadlineProjectId($id),
@@ -318,15 +318,32 @@ class CalendarController extends Controller
         if (!$event || ((int) ($event->IsPrivate ?? 0) === 1 && !in_array($event->MyRelation ?? 'NONE', ['CREATOR', 'OWNER', 'ATTENDEE'], true))) {
             return false;
         }
+        return $this->hasEventDetailAccess($event);
+    }
+
+    private function hasEventDetailAccess(object $event, ?array $attendees = null, ?bool $managedByCrm = null): bool
+    {
+        if (!$this->canViewCrmFollowUps() && ($managedByCrm ?? collect(DB::select(
+            'EXEC dbo.sp_Calendar_GetEventLinks @EventID = ?', [(int) $event->EventID],
+        ))->contains('LinkType', 'CRM_INTERACTION'))) {
+            return false;
+        }
         if (($event->MyRelation ?? 'NONE') !== 'NONE' || $this->userCan('CALENDAR_VIEW_OTHERS')) {
             return true;
         }
         // پچِ ۱۳۸: رویدادِ وصل به پروژه‌ای که کاربر سازنده یا عضوِ فعالِ آن است
-        if ($this->isProjectEventFor($eventId, (int) Auth::id())) {
+        if ($this->isProjectEventFor((int) $event->EventID, (int) Auth::id())) {
             return true;
         }
 
-        return $this->hasReadShareFor($event, DB::select('EXEC sp_GetCalendarEventAttendees @EventID = ?', [$eventId]));
+        return $this->hasReadShareFor($event, $attendees ?? DB::select(
+            'EXEC sp_GetCalendarEventAttendees @EventID = ?', [(int) $event->EventID],
+        ));
+    }
+
+    private function canViewCrmFollowUps(): bool
+    {
+        return (bool) Auth::user()?->IsActive && $this->userCan('CRM_VIEW');
     }
 
     private function isProjectEventFor(int $eventId, int $userId): bool
@@ -362,14 +379,13 @@ class CalendarController extends Controller
      * پچِ ۱۳۸ — ارتباط‌هایِ رویداد برایِ نمایش: طرف‌حساب/فرد فقط با CRM_VIEW؛ وظیفه فقط برایِ طرفِ همان نامه؛
      * پروژه برایِ همه (عنوان و کد).
      */
-    private function eventLinks(int $eventId): array
+    private function eventLinks(iterable $rows): array
     {
         $userId = (int) Auth::id();
         $crm = $this->userCan('CRM_VIEW');
-        $rows = DB::select('EXEC dbo.sp_Calendar_GetEventLinks @EventID = ?', [$eventId]);
         $out = [];
         foreach ($rows as $r) {
-            if (in_array($r->LinkType, ['PARTY', 'PERSON'], true) && !$crm) {
+            if (in_array($r->LinkType, ['PARTY', 'PERSON', 'CRM_INTERACTION'], true) && !$crm) {
                 continue;
             }
             if ($r->LinkType === 'MESSAGE' && !DB::selectOne(
@@ -380,7 +396,8 @@ class CalendarController extends Controller
             )->ok) {
                 continue;
             }
-            $out[] = ['LinkType' => $r->LinkType, 'EntityID' => (int) $r->EntityID, 'DisplayName' => $r->DisplayName];
+            $out[] = ['LinkType' => $r->LinkType, 'EntityID' => (int) $r->EntityID, 'DisplayName' => $r->DisplayName]
+                + ($r->LinkType === 'CRM_INTERACTION' ? ['PartyID' => (int) $r->PartyID] : []);
         }
 
         return $out;
@@ -686,7 +703,18 @@ class CalendarController extends Controller
 
     private function requireCalendarControlledSchedule(int $eventId): void
     {
+        $this->requireCalendarManagedEvent($eventId);
         abort_if($this->deadlineProjectId($eventId), 422, 'موضوع و زمان موعد پایان فقط از طریق ویرایش پروژه تغییر می‌کند.');
+    }
+
+    private function requireCalendarManagedEvent(int $eventId): void
+    {
+        $links = DB::select('EXEC dbo.sp_Calendar_GetEventLinks @EventID = ?', [$eventId]);
+        if (collect($links)->contains('LinkType', 'CRM_INTERACTION')) {
+            $event = DB::selectOne('EXEC dbo.sp_GetCalendarEvent @EventID = ?, @UserID = ?', [$eventId, Auth::id()]);
+            abort_if(!$event || !$this->canViewCrmFollowUps(), 404, 'رویداد یافت نشد.');
+            abort(422, 'زمان، وضعیت و یادآوری این رویداد از بخش تعاملات طرف‌حساب مدیریت می‌شود.');
+        }
     }
 
     public function updateContent(Request $request, int $id)
@@ -962,6 +990,7 @@ class CalendarController extends Controller
     public function update(Request $request, int $id)
     {
         $this->authorizeCalendar('CALENDAR_EDIT');
+        $this->requireCalendarManagedEvent($id);
         $validated = $this->validateEvent($request, true);
         $selfId = Auth::id();
 
@@ -1231,6 +1260,7 @@ class CalendarController extends Controller
     public function setStatus(Request $request, int $id)
     {
         $this->authorizeCalendar('CALENDAR_EDIT');
+        $this->requireCalendarManagedEvent($id);
         $validated = $request->validate([
             'Status'          => 'required|in:CONFIRMED,CANCELLED,DONE',
             // پچِ ۱۲۷: رویدادِ تکرارشونده → فقط همین وقوع، مگر «همهٔ تکرارها» خواسته شده باشد
@@ -1342,6 +1372,7 @@ class CalendarController extends Controller
     public function destroy(int $id)
     {
         $this->authorizeCalendar('CALENDAR_DELETE');
+        $this->requireCalendarManagedEvent($id);
 
         $result = DB::select('EXEC sp_DeleteCalendarEvent @EventID = ?, @ModifyUser = ?', [$id, Auth::id()]);
         $response = (array) ($result[0] ?? []);
@@ -1395,6 +1426,7 @@ class CalendarController extends Controller
         if (!$event || ($event->MyRelation ?? 'NONE') === 'NONE') {
             return response()->json(['success' => false, 'message' => 'شما با این رویداد ارتباطی ندارید.'], 403);
         }
+        $this->requireCalendarManagedEvent($id);
         // عضوِ واحد که شرکت‌کننده نیست فعلاً یادآوریِ شخصی ندارد (با خروج از واحد باید قطع شود)
         if ($event->MyRelation === 'UNIT') {
             return response()->json(['success' => false, 'message' => 'برایِ رویدادِ واحد فقط شرکت‌کنندگان می‌توانند یادآوری تنظیم کنند.'], 403);
@@ -1424,7 +1456,7 @@ class CalendarController extends Controller
         $this->authorizeCalendar('CALENDAR_VIEW');
 
         return response()->json([
-            'reminders' => DB::select('EXEC sp_GetUserReminders @UserID = ?', [Auth::id()]),
+            'reminders' => $this->visibleReminderRows(DB::select('EXEC sp_GetUserReminders @UserID = ?', [Auth::id()])),
         ]);
     }
 
@@ -1509,7 +1541,7 @@ class CalendarController extends Controller
     {
         // پچِ ۱۱۳: یادآوریِ تکرارشونده‌ای که وقوعش گذشته (بی «دیدم») اول به وقوعِ بعدی می‌رود — مستقل از روشن بودنِ Push
         app(CalendarReminderRoller::class)->roll((int) Auth::id());
-        $rows = DB::select('EXEC sp_GetDueCalendarReminders @UserID = ?', [Auth::id()]);
+        $rows = $this->visibleReminderRows(DB::select('EXEC sp_GetDueCalendarReminders @UserID = ?', [Auth::id()]));
         $owner = $request->header('X-Reminder-Owner');
         if ($owner !== null) {
             abort_unless(\Illuminate\Support\Str::isUuid($owner), 422);
@@ -1532,6 +1564,26 @@ class CalendarController extends Controller
         }
 
         return response()->json(['reminders' => $rows])->header('Cache-Control', 'no-store');
+    }
+
+    private function visibleReminderRows(array $rows): array
+    {
+        if ($rows === [] || $this->canViewCrmFollowUps()) {
+            return $rows;
+        }
+
+        $eventId = static fn ($row) => ($row->EntityType ?? '') === self::ENTITY_TYPE
+            ? (int) ($row->EventID ?? $row->EntityID ?? 0)
+            : 0;
+        $ids = array_values(array_unique(array_filter(array_map($eventId, $rows))));
+        if ($ids === []) {
+            return $rows;
+        }
+
+        $links = collect(DB::select('EXEC dbo.sp_Calendar_GetEventLinksBatch ?', [json_encode($ids, JSON_THROW_ON_ERROR)]));
+        $crmEvents = $links->where('LinkType', 'CRM_INTERACTION')->keyBy('EventID');
+
+        return array_values(array_filter($rows, fn ($row) => !$crmEvents->has($eventId($row))));
     }
 
     /** پچِ ۱۱۳: اطلاع‌هایِ لغو/حذفِ جلسه‌هایی که کاربر در آن‌ها بوده (۷ روزِ اخیر) — برایِ اعلانِ داخلِ برنامه */
@@ -1655,7 +1707,9 @@ class CalendarController extends Controller
                 : [];
         }
 
-        return $events;
+        return $this->canViewCrmFollowUps() ? $events : array_values(array_filter($events, fn ($event) =>
+            !($linksByEvent->get((int) $event->EventID)?->contains('LinkType', 'CRM_INTERACTION') ?? false)
+        ));
     }
 
     private function fetchOccurrences(int $userId, Carbon $from, Carbon $to): array

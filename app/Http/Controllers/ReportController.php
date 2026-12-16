@@ -49,8 +49,9 @@ class ReportController extends Controller
             $parameters = $stmt->fetchAll(\PDO::FETCH_ASSOC);
 
         } catch (\Exception $e) {
+            Log::error('Report metadata could not be loaded', ['report_code' => $code, 'user_id' => $userId, 'exception_type' => $e::class]);
             return redirect()->route('dashboard')
-                ->with('error', 'خطا در بارگذاری گزارش: ' . $e->getMessage());
+                ->with('error', 'خطا در بارگذاری گزارش');
         }
 
         if (in_array($reportInfo['ReportType'] ?? 'NORMAL', ['PIVOT','CHART'], true)) {
@@ -79,8 +80,7 @@ class ReportController extends Controller
     {
         $userId = Auth::id();
 
-        // گرفتن اطلاعات گزارش
-        $reports = DB::select(
+        [$reports, $definitions] = DB::selectResultSets(
             'EXEC sp_GetReportInfo @ReportCode = ?, @UserID = ?',
             [$code, $userId]
         );
@@ -102,30 +102,34 @@ class ReportController extends Controller
             return app(SalesReportController::class)->pivot($request, $query, array_keys($labels), $measures);
         }
         abort_unless(($report['ReportType'] ?? 'NORMAL') === 'NORMAL', 404);
-        $procedureName = $report['ProcedureName'];
-        $commandTimeout = $report['CommandTimeout'] ?? 120;
+        $procedureName = trim((string) $report['ProcedureName']);
+        abort_unless($this->isValidProcedureName($procedureName), 422, 'پیکربندی اجرای گزارش معتبر نیست.');
+        $commandTimeout = (int) ($report['CommandTimeout'] ?? 120);
 
-        // گرفتن پارامترها از request
-        $inputParams = $request->input('parameters', []);
+        $input = $request->validate(['parameters' => 'sometimes|array']);
+        $parameterNames = array_column($definitions, 'ParameterName');
+        $paramPlaceholders = [];
+        $paramValues = [];
+        foreach ($input['parameters'] ?? [] as $name => $value) {
+            abort_unless(
+                in_array($name, $parameterNames, true)
+                    && preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $name)
+                    && ($value === null || is_scalar($value)),
+                422,
+                'پارامتر ارسالی برای این گزارش معتبر نیست.',
+            );
+            $paramPlaceholders[] = '@'.$name.' = ?';
+            $paramValues[] = $value;
+        }
 
         try {
-            // ساخت رشته پارامترها برای SP
-            $paramPlaceholders = [];
-            $paramValues = [];
-
-            foreach ($inputParams as $paramName => $paramValue) {
-                $paramPlaceholders[] = "@{$paramName} = ?";
-                $paramValues[] = $paramValue;
-            }
-
-            // ساخت query کامل
             $sql = "EXEC {$procedureName}";
             if (!empty($paramPlaceholders)) {
                 $sql .= ' ' . implode(', ', $paramPlaceholders);
             }
 
             // تنظیم timeout
-            DB::statement("SET LOCK_TIMEOUT {$commandTimeout}000");
+            DB::statement('SET LOCK_TIMEOUT '.($commandTimeout * 1000));
 
             // اجرای SP
             $results = DB::select($sql, $paramValues);
@@ -147,9 +151,10 @@ class ReportController extends Controller
             ]);
 
         } catch (\Exception $e) {
+            Log::error('Report execution failed', ['report_code' => $code, 'user_id' => $userId, 'exception_type' => $e::class]);
             return response()->json([
                 'success' => false,
-                'message' => 'خطا در اجرای گزارش: ' . $e->getMessage(),
+                'message' => 'خطا در اجرای گزارش',
             ], 500);
         }
     }

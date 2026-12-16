@@ -165,6 +165,7 @@ class WorkflowRuntimeController extends WorkflowApiController
                 // فقط برایِ مسیرِ Deferred (CONDITION) مصرف می‌شود — از میانِ این مقادیر، فقط
                 // فیلدهایِ واقعاً مرتبط با CONDITIONهایِ همین Version به Context تبدیل می‌شوند.
                 formValues: $validated['formValues'] ?? [],
+                letterTemplateId: $templateId,
             );
 
             return [

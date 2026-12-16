@@ -7,11 +7,14 @@ import PersianDateInput from '../../../Components/PersianDateInput';
 import { gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import CooperationEndedField, { CooperationState, cooperationError, cooperationFromServer, cooperationToApi, emptyCooperation } from '../../../Components/Crm/CooperationEnded';
 
+import { commercialRoles, type CommercialRole } from './commercialRoles';
+
 const { Text } = Typography;
 
 export interface Party {
     PartyID: number;
     PartyNature: 'INDIVIDUAL' | 'LEGAL';
+    CommercialRole?: CommercialRole | null;
     OfficialName: string;
     TradeName: string | null;
     RegistrationNumber: string | null;
@@ -65,6 +68,7 @@ const emptyValues = {
     economicCode: '',
     identifier1: '',
     identifier2: '',
+    commercialRole: null as CommercialRole | null,
     identifierNumber: '',
     identifierDate: null as string | null,
     description: '',
@@ -160,6 +164,7 @@ export default function PartyFormModal({
                   economicCode: editingParty.EconomicCode || '',
                   identifier1: editingParty.Identifier1 || '',
                   identifier2: editingParty.Identifier2 || '',
+                  commercialRole: editingParty.CommercialRole ?? null,
                   identifierNumber: editingParty.IdentifierNumber || '',
                   identifierDate: editingParty.IdentifierDate,
                   description: editingParty.Description || '',
@@ -216,6 +221,8 @@ export default function PartyFormModal({
         const res = await crmSaveWithDuplicateConfirm('/crm/parties', {
             partyId: editingParty ? editingParty.PartyID : undefined,
             partyNature: values.partyNature,
+            commercialRole: values.commercialRole,
+            expectedCommercialRole: editingParty?.CommercialRole ?? null,
             officialName: values.officialName.trim(),
             tradeName: !isIndividual ? (values.tradeName.trim() || undefined) : undefined,
             registrationNumber: !isIndividual ? (values.registrationNumber.trim() || undefined) : undefined,
@@ -286,6 +293,16 @@ export default function PartyFormModal({
                         ]}
                     />
                     {isEdit ? <Text type="secondary" style={{ fontSize: 12 }}>ماهیت پس از ایجاد قابلِ‌تغییر نیست.</Text> : null}
+                </Form.Item>
+
+                <Form.Item label="نقش تجاری">
+                    <Select<CommercialRole>
+                        allowClear
+                        placeholder="بدون نقش تجاری"
+                        value={values.commercialRole ?? undefined}
+                        options={Object.entries(commercialRoles).map(([value, label]) => ({ value, label }))}
+                        onChange={(value) => setValues((current) => ({ ...current, commercialRole: value ?? null }))}
+                    />
                 </Form.Item>
 
                 <Row gutter={16}>

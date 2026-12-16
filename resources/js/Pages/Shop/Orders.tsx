@@ -1,12 +1,10 @@
 import { Head } from '@inertiajs/react';
 import ShopLayout, { digits } from './ShopLayout';
-import { Card, Empty, List, Space } from 'antd';
+import { Card, Empty, Space } from 'antd';
+import { OrderBreakdown, type OrderCalculation } from '../../Visitor/OrderBreakdown';
 
 export type ConfirmedOrder = { OrderID: string; BrandName: string; SupplierName: string; ResponsibleName: string;
-    CustomerName: string; PayableRial: string; Notes?: string; details: {
-        lines: { LineID: number; ProductName: string; UnitName: string; Quantity: number; UnitPrice: string }[];
-        awards: { RuleID: number; GiftProductID: number; GiftProductName: string; GiftUnit: string; GiftQuantity: string }[];
-    };
+    CustomerName: string; PayableRial: string; Notes?: string; details: OrderCalculation;
 };
 
 export function ConfirmedOrders({ orders, incoming = false }: { orders: ConfirmedOrder[]; incoming?: boolean }) {
@@ -17,12 +15,7 @@ export function ConfirmedOrders({ orders, incoming = false }: { orders: Confirme
                 <p>{incoming ? 'مشتری ' + order.CustomerName : 'تأمین‌کننده ' + order.SupplierName}</p>
                 <p>مسئول سفارش {order.ResponsibleName}</p>
                 {order.Notes && <p>توضیحات {order.Notes}</p>}
-                <List dataSource={order.details.lines} renderItem={(line) => <List.Item key={line.LineID}>
-                    {line.ProductName} · {digits.format(line.Quantity)} × {line.UnitName} · هر واحد {digits.format(BigInt(line.UnitPrice))} ریال
-                </List.Item>} />
-                {order.details.awards.map((gift) => <p key={gift.RuleID + ':' + gift.GiftProductID}>
-                    جایزه {digits.format(BigInt(gift.GiftQuantity))} {gift.GiftUnit} {gift.GiftProductName}
-                </p>)}
+                <OrderBreakdown order={order.details} money={value => digits.format(BigInt(value)) + ' ریال'} />
             </Card>)}
         </Space>;
 }

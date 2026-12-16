@@ -1,4 +1,5 @@
-import { Alert, Button, Card, Input, InputNumber, Modal, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Card, Input, InputNumber, Modal, Select, Space, Tag } from 'antd';
+import Table from '../../Components/GridTable';
 import axios from 'axios';
 import { useState } from 'react';
 import { toBool } from '../../Utils/bool';

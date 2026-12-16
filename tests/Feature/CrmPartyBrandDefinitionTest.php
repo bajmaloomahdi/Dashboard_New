@@ -56,12 +56,30 @@ class CrmPartyBrandDefinitionTest extends TestCase
 
         return $this->as(self::USER_FULL)->postJson('/crm/parties', [
             'partyNature' => 'LEGAL', 'officialName' => 'طرف‌حسابِ تستِ برند' . ' ' . bin2hex(random_bytes(3)), 'identifierNumber' => $digits,
+            'commercialRole' => 'SALES_AGENT',
         ])->assertOk()->json('partyId');
     }
 
     /** ایجاد (بدونِ id) یا ویرایشِ کامل (با id) — کلیدهایِ نیامده ارسال نمی‌شوند */
     private function save(array $body)
     {
+        $partyId = $body['partyId'] ?? null;
+        if ($partyId === null && isset($body['partyBrandCategoryId'])) {
+            $partyId = DB::selectOne(
+                'SELECT pb.PartyID FROM dbo.CrmPartyBrandCategories c JOIN dbo.CrmPartyBrands pb ON pb.PartyBrandID=c.PartyBrandID WHERE c.PartyBrandCategoryID=?',
+                [$body['partyBrandCategoryId']]
+            )?->PartyID;
+        }
+        $brandId = $body['brandId'] ?? null;
+        if ($partyId !== null && $brandId !== null && ! DB::selectOne(
+            'SELECT 1 AS Found FROM dbo.CrmPartyBrands WHERE PartyID=? AND BrandID=?', [$partyId, $brandId]
+        )) {
+            $this->as(self::USER_FULL)->postJson("/crm/parties/{$partyId}/commercial-brands", [
+                'brandId' => $brandId,
+                'relationship' => 'SALES_AGENT',
+            ])->assertOk();
+        }
+
         return $this->as(self::USER_FULL)->postJson('/crm/party-brand-categories', $body);
     }
 
@@ -366,7 +384,10 @@ class CrmPartyBrandDefinitionTest extends TestCase
     {
         $party = $this->party();
         $brand = $this->brand();
-        DB::insert('INSERT INTO CrmPartyBrands (PartyID, BrandID, IsActive, UserID_InsertFirst) VALUES (?, ?, 0, 2)', [$party, $brand]);
+        $this->as(self::USER_FULL)->postJson("/crm/parties/{$party}/commercial-brands", [
+            'brandId' => $brand, 'relationship' => 'SALES_AGENT',
+        ])->assertOk();
+        DB::update('UPDATE dbo.CrmPartyBrands SET IsActive=0 WHERE PartyID=? AND BrandID=?', [$party, $brand]);
 
         $this->ok($this->create($party, $brand));
         $this->assertSame(1, (int) DB::selectOne('SELECT IsActive i FROM CrmPartyBrands WHERE PartyID = ? AND BrandID = ?', [$party, $brand])->i);

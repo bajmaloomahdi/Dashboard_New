@@ -13,6 +13,7 @@ import { toBool } from '../../../Utils/bool';
 import { gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import PartyFormModal, { Party, PartyRoleRow, PartyPositionRow } from './PartyFormModal';
 import BrandCategoriesPanel, { BrandCategoryRow } from './BrandCategoriesPanel';
+import CommercialBrandsPanel from './CommercialBrandsPanel';
 import AddressesPanel from './AddressesPanel';
 import ContactsPanel from './ContactsPanel';
 import RelationsPanel from './RelationsPanel';
@@ -84,6 +85,7 @@ export default function CrmPartyShow() {
     } = props;
 
     const [editOpen, setEditOpen] = useState(false);
+    const [commercialBrandRevision, setCommercialBrandRevision] = useState(0);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
     const [activeTab, setActiveTab] = useState<'profile' | 'history' | 'classifications' | 'interactions' | 'brands' | 'addresses' | 'contacts' | 'relations' | 'attachments' | 'projects' | 'events'>(() => new URLSearchParams(page.url.split('?')[1] ?? '').get('tab') === 'interactions' ? 'interactions' : 'profile');
 
@@ -308,8 +310,11 @@ export default function CrmPartyShow() {
 
             {activeTab === 'brands' && (
                 <Card style={STYLES.card}>
+                    <CommercialBrandsPanel key={currentParty.PartyID} party={currentParty} canManage={canManage}
+                        provinces={provinces || []} onChanged={() => setCommercialBrandRevision((revision) => revision + 1)} />
                     <BrandCategoriesPanel
                         partyId={currentParty.PartyID}
+                        commercialBrandRevision={commercialBrandRevision}
                         items={brandCategories || []}
                         canManage={canManage}
                         canDelete={canDelete}

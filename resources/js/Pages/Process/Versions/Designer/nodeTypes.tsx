@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import { memo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import {
@@ -11,6 +12,7 @@ import { THEME } from '../../../../theme';
 export interface DesignerNodeData {
     label: string;
     description: string | null;
+    dueDurationHours?: number | null;
     [key: string]: unknown;
 }
 

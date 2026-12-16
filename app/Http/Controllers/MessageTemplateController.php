@@ -81,6 +81,7 @@ class MessageTemplateController extends Controller
             'CreateUserID'     => Auth::id(),
             'DueDate'          => $validated['DueDate'] ?? null,
             'RequestID'        => $validated['RequestID'] ?? null,
+            'LetterTemplateID' => $validated['letterTemplateId'],
         ]);
 
         if (! $result['success']) {

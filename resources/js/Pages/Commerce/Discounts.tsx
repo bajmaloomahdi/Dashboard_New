@@ -1,7 +1,8 @@
 import { DocumentFilterHeader, emptyDocumentFilters, type DocumentFilterOptions } from './DocumentFilterHeader';
 import { Head } from '@inertiajs/react';
 import { PercentageOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tabs, Tag, TreeSelect } from 'antd';
+import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, TreeSelect } from 'antd';
+import Table from '../../Components/GridTable';
 import axios from 'axios';
 import { useEffect, useState } from 'react';
 import DatePicker from 'react-multi-date-picker';
@@ -80,8 +81,8 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
     const appliesTo = Form.useWatch('appliesTo', form);
     const scope = Form.useWatch('scope', form);
     const members = (Form.useWatch('products', form) ?? []) as Choice[];
-    const brandIds = (Form.useWatch('brands', form) ?? []).join(',');
-    const categoryIds = (Form.useWatch('categories', form) ?? []).join(',');
+    const brandIds: string = (Form.useWatch('brands', form) ?? []).join(',');
+    const categoryIds: string = (Form.useWatch('categories', form) ?? []).join(',');
     const memberIds = members.map((item) => item.value).join(',');
     const previewItems = Form.useWatch('items', { form: preview, preserve: true }) as { product?: Choice }[] | undefined;
     const selected = [...new Set((previewItems ?? []).flatMap((item) => item?.product ? [item.product.value] : []))].join(',');

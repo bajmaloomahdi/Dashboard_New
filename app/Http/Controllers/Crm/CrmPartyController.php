@@ -174,6 +174,8 @@ class CrmPartyController extends CrmApiController
             'allowDuplicateName' => 'sometimes|boolean', // تأییدِ ثبت با وجودِ نامِ تکراری (پچِ ۱۱۴)
             'identifier1' => 'nullable|string|max:100', // شناسه ۱ و ۲ (پچِ ۱۲۴)
             'identifier2' => 'nullable|string|max:100',
+            'commercialRole' => 'sometimes|nullable|in:SUPPLIER,SALES_AGENT,CUSTOMER',
+            'expectedCommercialRole' => 'sometimes|nullable|in:SUPPLIER,SALES_AGENT,CUSTOMER',
             // گروه (= نوع) و زیرگروه (= فعالیت)ِ اختیاری فقط هنگامِ تعریفِ طرف‌حسابِ جدید
             'groupId' => 'nullable|integer|exists:CrmPartyTypes,PartyTypeID',
             'subGroupId' => 'nullable|integer|exists:CrmActivities,ActivityID',
@@ -242,6 +244,50 @@ class CrmPartyController extends CrmApiController
         $validated = $request->validate(['partyId' => 'required|integer']);
 
         return $this->runCrm(fn () => ['items' => $this->parties->listPartyBrandCategories($validated['partyId'])]);
+    }
+
+    public function commercialBrandsIndex(int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_VIEW);
+
+        return $this->runCrm(fn () => ['items' => $this->parties->listCommercialBrands($partyId)]);
+    }
+
+    public function commercialBrandsStore(Request $request, int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_MANAGE);
+        $input = $request->validate([
+            'brandId' => 'required|integer|min:1',
+            'relationship' => 'required|in:SUPPLIER,SALES_AGENT',
+            'version' => ['nullable', 'regex:/^0x[0-9a-fA-F]{16}$/D'],
+            'directSales' => 'sometimes|boolean',
+            'areas' => 'sometimes|array|max:2000',
+            'areas.*' => 'required|array:provinceId,countyId',
+            'areas.*.provinceId' => 'required|integer|min:1',
+            'areas.*.countyId' => 'nullable|integer|min:1',
+        ]);
+        if (($input['directSales'] ?? false) && $input['relationship'] !== 'SUPPLIER') {
+            return response()->json(['success' => false, 'message' => 'فروش مستقیم فقط برای تأمین‌کننده مجاز است.'], 422);
+        }
+
+        try {
+            return $this->runCrm(function () use ($partyId, $input) {
+                $row = $this->parties->saveCommercialBrand($partyId, $input, $this->actorId());
+                return ['partyBrandId' => (int) $row->PartyBrandID, 'version' => $row->CommercialVersion];
+            });
+        } catch (\Illuminate\Database\QueryException $e) {
+            [$status, $message] = match ((int) ($e->errorInfo[1] ?? 0)) {
+                    2601, 2627, 51027 => [409, 'برای این برند قبلاً تأمین‌کننده ثبت شده یا ارتباط تکراری است.'],
+                    51026 => [409, 'ارتباط هم‌زمان تغییر کرده است. فهرست را تازه‌سازی کنید.'],
+                    51023 => [422, 'محدوده تکراری است یا تمام شهرستان‌ها همراه با شهرستان مشخص انتخاب شده است.'],
+                    51024 => [422, 'نوع ارتباط با نقش تجاری فعلی طرف‌حساب سازگار نیست.'],
+                    51025 => [422, 'برند فعال یافت نشد.'],
+                    51028 => [409, 'این ارتباط به کالا یا سفارش تأمین‌کننده وابسته است.'],
+                    51029 => [422, 'استان یا شهرستان انتخاب‌شده معتبر نیست.'],
+                    default => throw $e,
+            };
+            return response()->json(['success' => false, 'message' => $message], $status);
+        }
     }
 
     /** POST crm/party-brand-categories — ایجاد یا ویرایشِ کاملِ ردیف (دسته/برند/درصد/تاریخ‌ها). */

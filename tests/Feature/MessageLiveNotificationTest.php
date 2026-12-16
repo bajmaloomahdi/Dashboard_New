@@ -15,7 +15,7 @@ use Tests\TestCase;
  */
 class MessageLiveNotificationTest extends TestCase
 {
-    use CreatesPermissionlessUser, DatabaseTransactions;
+    use CreatesPermissionlessUser, DatabaseTransactions, \Tests\Concerns\ConfirmsMessageView;
 
     private const USER_SENDER = 2;
 
@@ -63,7 +63,7 @@ class MessageLiveNotificationTest extends TestCase
         $this->assertNotContains($id, array_column($this->recent($outsider)['notifications'], 'MessageID'));
 
         // دیدنِ نامه → خوانده
-        $this->actingAs(User::find($recipient))->get("/messages/{$id}")->assertOk();
+        $this->actingAs(User::find($recipient))->confirmMessageView($id);
         $after = $this->recent($recipient);
         $this->assertSame(0, $after['unreadCount']);
         $this->assertSame([], $after['notifications']);

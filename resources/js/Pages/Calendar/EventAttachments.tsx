@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Button, Input } from 'antd';
 import { EditOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { gregorianToJalaliDateTimeDisplay, toEnglishDigits } from '../../Utils/jalali';
+import { requestForm } from '../../Utils/formRequest';
 
 /** ضمیمهٔ رویداد (پچِ ۱۱۷) — مسیرِ فیزیکی هرگز به مرورگر نمی‌آید؛ دانلود از Routeِ دارایِ کنترلِ دسترسی */
 export interface EventAttachment {
@@ -101,24 +102,13 @@ export default function EventAttachmentList({
     );
 }
 
-function getXsrfToken(): string {
-    const m = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-    return m ? decodeURIComponent(m[1]) : '';
-}
-
 /** ثبت/تغییرِ توضیحِ یک ضمیمه (پچِ ۱۳۷) */
 export async function saveEventAttachmentDescription(eventId: number, attachmentId: number, description: string, occurrenceStart?: string): Promise<{ success: boolean; message: string; attachments?: EventAttachment[] }> {
     try {
-        const res = await fetch(`/calendar/events/${eventId}/attachments/${attachmentId}/description?occurrence=${encodeURIComponent(occurrenceStart ?? '')}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': getXsrfToken(), 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
-            credentials: 'same-origin',
-            body: JSON.stringify({ Description: description || null }),
-        });
-        const data = await res.json().catch(() => ({}));
+        const data = await requestForm(`/calendar/events/${eventId}/attachments/${attachmentId}/description?occurrence=${encodeURIComponent(occurrenceStart ?? '')}`, 'POST', { Description: description || null });
         const firstError = data.errors ? (Object.values(data.errors).flat()[0] as string) : null;
 
-        return { success: res.ok && !!data.success, message: firstError || data.message || (res.ok ? '' : 'خطا در ارتباط با سرور'), attachments: data.attachments };
+        return { success: data.success, message: firstError || data.message, attachments: data.attachments };
     } catch {
         return { success: false, message: 'ارتباط با سرور برقرار نشد.' };
     }
@@ -130,16 +120,10 @@ export async function uploadEventAttachments(eventId: number, files: File[], des
     files.forEach((f) => form.append('files[]', f));
     if (description && description.trim()) form.append('Description', description.trim()); // پچِ ۱۳۷
     try {
-        const res = await fetch(`/calendar/events/${eventId}/attachments?occurrence=${encodeURIComponent(occurrenceStart ?? '')}`, {
-            method: 'POST',
-            headers: { 'X-XSRF-TOKEN': getXsrfToken(), 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
-            credentials: 'same-origin',
-            body: form,
-        });
-        const data = await res.json().catch(() => ({}));
+        const data = await requestForm(`/calendar/events/${eventId}/attachments?occurrence=${encodeURIComponent(occurrenceStart ?? '')}`, 'POST', form);
         const firstError = data.errors ? (Object.values(data.errors).flat()[0] as string) : null;
 
-        return { success: res.ok && !!data.success, message: firstError || data.message || (res.ok ? '' : 'خطا در ارتباط با سرور'), attachments: data.attachments };
+        return { success: data.success, message: firstError || data.message, attachments: data.attachments };
     } catch {
         return { success: false, message: 'ارتباط با سرور برقرار نشد.' };
     }

@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { usePage } from '@inertiajs/react';
-import { Card } from 'antd';
+import { router, usePage } from '@inertiajs/react';
+import { Button, Card } from 'antd';
 import { EnvironmentOutlined, GlobalOutlined, BankOutlined, CompassOutlined, HomeOutlined, TeamOutlined } from '@ant-design/icons';
 import MainLayout from '../../../Layouts/MainLayout';
 import PageHeader from '../../../Components/PageHeader';
@@ -17,6 +17,7 @@ interface PageProps {
     municipalZones: MasterDataRow[];
     canManage: boolean;
     canManageMap?: boolean;
+    canViewMap?: boolean;
     canDelete?: boolean;
 }
 
@@ -27,7 +28,7 @@ type TabKey = 'provinces' | 'counties' | 'cities' | 'neighborhoods' | 'municipal
  * فرمِ هر سطح فقط والدِ مستقیمِ خودش را می‌پرسد؛ سطحِ بالاتر فقط در نوارِ فیلترِ گرید است.
  */
 export default function CrmGeographyPage() {
-    const { provinces, counties, cities, neighborhoods, municipalZones, canManage, canManageMap, canDelete = false } = usePage().props as unknown as PageProps;
+    const { provinces, counties, cities, neighborhoods, municipalZones, canManage, canManageMap, canViewMap, canDelete = false } = usePage().props as unknown as PageProps;
     const [activeTab, setActiveTab] = useState<TabKey>('provinces');
     const [mapCounts, setMapCounts] = useState<{ provinces: number; counties: number; cities: number }>();
     const [population, setPopulation] = useState<number>();
@@ -53,8 +54,10 @@ export default function CrmGeographyPage() {
                     label: 'جمعیت کل',
                     value: <span aria-live="polite">{population === undefined ? '—' : population.toLocaleString('fa-IR')}</span>,
                 }] : undefined}
-                backHref="/crm/classification"
+                backHref={canManage ? '/crm/classification' : undefined}
                 backLabel="بازگشت"
+                actions={canViewMap && <Button icon={<EnvironmentOutlined />}
+                    onClick={() => router.visit('/geo-map?view=interactive')}>نقشه تعاملی</Button>}
             />
 
             <ChipTabs items={tabDefs} activeKey={activeTab} onChange={tab => { if (tab !== activeTab) { setPopulation(undefined); setActiveTab(tab); } }} />

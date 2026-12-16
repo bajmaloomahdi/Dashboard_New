@@ -52,6 +52,7 @@ class ProjectOwnerTest extends TestCase
 
         return (int) $this->as(self::RESPONSIBLE)->postJson('/crm/parties', [
             'partyNature' => 'LEGAL', 'officialName' => $this->uniq('طرف‌حسابِ مالک'), 'identifierNumber' => $digits,
+            'commercialRole' => 'SALES_AGENT',
         ])->assertOk()->json('partyId');
     }
 
@@ -65,6 +66,9 @@ class ProjectOwnerTest extends TestCase
     {
         $categoryId = (int) $this->as(self::RESPONSIBLE)->postJson('/crm/product-categories', ['displayName' => $this->uniq('دستهٔ مالک')])
             ->assertOk()->json('productCategoryId');
+        $this->as(self::RESPONSIBLE)->postJson("/crm/parties/{$partyId}/commercial-brands", [
+            'brandId' => $brandId, 'relationship' => 'SALES_AGENT',
+        ])->assertOk();
         $this->as(self::RESPONSIBLE)->postJson('/crm/party-brand-categories', [
             'partyId' => $partyId, 'brandId' => $brandId, 'productCategoryId' => $categoryId,
             'entryDate' => '2025-01-01', 'exitDate' => null, 'sharePercent' => 10,

@@ -4,6 +4,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -15,6 +16,11 @@ return Application::configure(basePath: dirname(__DIR__))
         __DIR__.'/../app/Console/Commands',
     ])
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->alias(['auth' => \App\Http\Middleware\AuthenticateActiveUser::class]);
+        $middleware->redirectGuestsTo(fn (Request $request) => route(
+            $request->is('visitor', 'visitor/*') ? 'visitor.login' : 'login'
+        ));
+
         // پشت پراکسی (Cloudflare + روتر + nginx) — به هدرهای X-Forwarded-* اعتماد کن
         // تا Laravel اسکیم/هاست/IP واقعی کاربر را درست تشخیص دهد (HTTPS, redirectها, ...).
         $middleware->trustProxies(
@@ -30,6 +36,21 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->dontFlash(['Password', 'current_password', 'new_password', 'confirm_password']);
+        $exceptions->respond(function (Response $response, \Throwable $exception, Request $request): Response {
+            if (! $request->isMethodSafe()
+                && $request->header('X-Inertia')
+                && ! $request->is('reports', 'reports/*', 'reports-manage', 'reports-manage/*', 'sales-report', 'sales-report/*')) {
+                if ($response->getStatusCode() === 403) {
+                    $response->headers->set('X-Raga-Form-Forbidden', '1');
+                } elseif ($response->getStatusCode() === 404
+                    && ! $request->is('roles/*/reports', 'settings', 'test')) {
+                    $response->headers->set('X-Raga-Form-Not-Found', '1');
+                }
+            }
+
+            return $response;
+        });
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*')
                 || $request->is('workflow/*')   // لایهٔ API موتورِ فرایند — همیشه JSON

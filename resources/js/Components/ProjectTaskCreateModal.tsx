@@ -4,6 +4,7 @@ import { ThunderboltOutlined } from '@ant-design/icons';
 import NotificationModal, { NotificationType } from './NotificationModal';
 import PersianDateInput from './PersianDateInput';
 import { getUserDisplayName } from '../Utils/userHelpers';
+import { requestForm } from '../Utils/formRequest';
 
 interface Member {
     UserID: number;
@@ -29,11 +30,6 @@ interface ProjectTaskCreateModalProps {
 }
 
 /** خواندن توکن CSRF از کوکی */
-function getXsrfToken(): string {
-    const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-    return match ? decodeURIComponent(match[1]) : '';
-}
-
 export default function ProjectTaskCreateModal({
     open,
     onClose,
@@ -76,17 +72,9 @@ export default function ProjectTaskCreateModal({
 
         setSaving(true);
         try {
-            const res = await fetch(`/projects/${projectId}/tasks`, {
-                method: 'POST',
-                headers: {
-                    'X-XSRF-TOKEN': getXsrfToken(),
-                    'X-Requested-With': 'XMLHttpRequest',
-                    'Content-Type': 'application/json',
-                },
-                credentials: 'same-origin',
-                body: JSON.stringify({ ToUserID: member.UserID, msgPriorityID: priorityId, MessageText: text, DueDate: dueDate }),
+            const data = await requestForm(`/projects/${projectId}/tasks`, 'POST', {
+                ToUserID: member.UserID, msgPriorityID: priorityId, MessageText: text, DueDate: dueDate,
             });
-            const data = await res.json().catch(() => ({}));
             if (data.success) {
                 showNotification('success', data.message || 'وظیفه با موفقیت ایجاد شد.');
                 onClose(true);

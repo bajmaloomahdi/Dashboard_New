@@ -73,6 +73,23 @@ class ProjectContractorTest extends TestCase
         $this->assertSame([self::PARTY_A], $this->activeContractorPartyIds($projectId));
     }
 
+    public function test_team_and_contractor_lists_respect_project_visibility(): void
+    {
+        $projectId = $this->createProject();
+        $this->as(self::RESPONSIBLE)->postJson("/projects/{$projectId}/contractors", [
+            'PartyID' => self::PARTY_A,
+        ])->assertOk()->assertJson(['success' => true]);
+
+        $this->as(self::PLAIN_MEMBER)->getJson("/projects/{$projectId}/members")
+            ->assertOk()->assertJsonPath('canManage', false)->assertJsonCount(2, 'members');
+        $this->getJson("/projects/{$projectId}/contractors")
+            ->assertOk()->assertJsonCount(1, 'contractors');
+
+        $outsider = User::where('UserName', 'test_map')->firstOrFail();
+        $this->actingAs($outsider)->getJson("/projects/{$projectId}/members")->assertNotFound();
+        $this->getJson("/projects/{$projectId}/contractors")->assertNotFound();
+    }
+
     public function test_add_multiple_contractors(): void
     {
         $projectId = $this->createProject();

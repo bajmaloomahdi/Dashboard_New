@@ -1,0 +1,40 @@
+[data-grid-theme='dark'] .unified-table .ant-table-thead > tr > th {
+    background: #232036 !important;
+    color: #f0edf8 !important;
+    border-color: #494260 !important;
+}
+
+[data-grid-theme='dark'] .unified-table .ant-table-thead > tr > th div {
+    color: inherit !important;
+}
+
+[data-grid-theme='dark'] .unified-table .ant-table-thead > tr > th .ant-input,
+[data-grid-theme='dark'] .unified-table .ant-table-thead > tr > th .ant-input-affix-wrapper {
+    background: #171622;
+    border-color: #554f68;
+}
+
+[data-grid-theme='dark'] .unified-table .row-even {
+    background: #1d1b27;
+}
+
+[data-grid-theme='dark'] .unified-table .row-odd {
+    background: #171622;
+}
+
+[data-grid-theme='dark'] .unified-table .ant-table-tbody > tr:hover > td {
+    background: #2b263e !important;
+}
+
+[data-grid-theme='dark'] .unified-table .ant-table-tbody > tr > td,
+[data-grid-theme='dark'] .unified-table .ant-pagination {
+    border-color: #393447 !important;
+}
+
+[data-grid-theme='dark'] .unified-table .msg-row-new > td {
+    background: #232d4a !important;
+}
+
+[data-grid-theme='dark'] .unified-table .msg-row-updated > td {
+    background: #382d1a !important;
+}

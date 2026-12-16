@@ -86,7 +86,7 @@ export default function ProcessInstancesIndex() {
     const [loading, setLoading] = useState(false);
 
     const isFirstRender = useRef(true);
-    const debounceRef = useRef<NodeJS.Timeout | null>(null);
+    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const applyQuery = (nextFilters: Filters, nextPage: number, nextPageSize: number) => {
         setLoading(true);

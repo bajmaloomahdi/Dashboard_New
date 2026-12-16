@@ -1,0 +1,17 @@
+{
+  "id": "/visitor/app",
+  "name": "سیستم سفارش‌گیری اقیانوس آبی",
+  "short_name": "اقیانوس آبی",
+  "description": "سیستم سفارش‌گیری اقیانوس آبی",
+  "lang": "fa",
+  "dir": "rtl",
+  "start_url": "/visitor/app",
+  "scope": "/visitor/",
+  "display": "standalone",
+  "background_color": "#edf5fd",
+  "theme_color": "#064994",
+  "icons": [
+    { "src": "/visitor-assets/raga-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/visitor-assets/raga-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -5,7 +5,8 @@ import { DndContext, useDraggable, useDroppable, PointerSensor, KeyboardSensor, 
 import type { ReactNode } from 'react';
 import type { TableColumnsType } from 'antd';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Card, ConfigProvider, Input, Modal, Pagination, Select, Space, Table } from 'antd';
+import { Alert, Button, Card, ConfigProvider, Input, Modal, Pagination, Select, Space } from 'antd';
+import Table from '../../Components/GridTable';
 import axios from 'axios';
 import MainLayout from '../../Layouts/MainLayout';
 

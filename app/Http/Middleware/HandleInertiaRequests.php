@@ -2,6 +2,8 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
+use App\Services\Commerce\ProductAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Middleware;
@@ -15,6 +17,18 @@ class HandleInertiaRequests extends Middleware
         $user = $request->user();
         $userId = $user->id ?? $user->UserID ?? 0;
         $hasSession = $request->hasSession();
+
+        if ($user?->MustChangePassword && $request->routeIs('profile.change-password')) {
+            return array_merge(parent::share($request), [
+                'auth' => ['user' => null],
+                'menus' => [],
+                'unreadNotificationsCount' => 0,
+                'unreadCount' => 0,
+                'flash' => [
+                    'error' => fn () => $request->session()->get('error'),
+                ],
+            ]);
+        }
 
         return array_merge(parent::share($request), [
             // شماره نسخه برای نمایش در هدر
@@ -38,7 +52,7 @@ class HandleInertiaRequests extends Middleware
             ],
 
             // منوهای کاربر بر اساس دسترسی
-            'menus' => fn () => $user ? $this->getUserMenus($userId) : [],
+            'menus' => fn () => $user ? $this->getUserMenus($userId, $user) : [],
 
             // پیام‌های فلش
             'flash' => [
@@ -75,7 +89,7 @@ class HandleInertiaRequests extends Middleware
         }
     }
 
-    private function getUserMenus(int $userId): array
+    private function getUserMenus(int $userId, User $user): array
     {
         if ($userId <= 0) {
             return [];
@@ -83,7 +97,19 @@ class HandleInertiaRequests extends Middleware
 
         try {
             $menus = DB::select('EXEC sp_GetUserMenus @UserID = ?', [$userId]);
-            return array_map(fn($menu) => (array) $menu, $menus);
+
+            $menus = array_filter($menus, function ($menu) use ($user) {
+                if (trim((string) ($menu->Url ?? ''), '/') !== ProductAccess::MENU) {
+                    return true;
+                }
+
+                try {
+                    return ProductAccess::hasGrant($user, ProductAccess::VIEW);
+                } catch (\Throwable) {
+                    return false;
+                }
+            });
+            return array_values(array_map(fn($menu) => (array) $menu, $menus));
         } catch (\Throwable $e) {
             return [];
         }

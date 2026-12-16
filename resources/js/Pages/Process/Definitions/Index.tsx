@@ -94,7 +94,7 @@ export default function ProcessDefinitionsIndex() {
     const showNotification = (type: NotificationType, message: string) => setNotification({ open: true, type, message });
     const closeNotification = () => setNotification((prev) => ({ ...prev, open: false }));
 
-    const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isFirstRender = useRef(true);
 
     useEffect(() => {

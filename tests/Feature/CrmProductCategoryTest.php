@@ -69,11 +69,15 @@ class CrmProductCategoryTest extends TestCase
 
         return $this->as(self::USER_FULL)->postJson('/crm/parties', [
             'partyNature' => 'LEGAL', 'officialName' => 'فروشگاهِ تستیِ سهم', 'identifierNumber' => $digits,
+            'commercialRole' => 'SALES_AGENT',
         ])->assertOk()->json('partyId');
     }
 
     private function share(int $partyId, int $brandId, int $categoryId, string $entry, ?string $exit, $percent)
     {
+        $this->as(self::USER_FULL)->postJson("/crm/parties/{$partyId}/commercial-brands", [
+            'brandId' => $brandId, 'relationship' => 'SALES_AGENT',
+        ])->assertOk();
         return $this->as(self::USER_FULL)->postJson('/crm/party-brand-categories', [
             'partyId' => $partyId, 'brandId' => $brandId, 'productCategoryId' => $categoryId,
             'entryDate' => $entry, 'exitDate' => $exit, 'sharePercent' => $percent,

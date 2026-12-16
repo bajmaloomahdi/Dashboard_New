@@ -283,8 +283,7 @@ export default function ProjectFormModal({
                             <Select aria-label="پروژهٔ والد" allowClear showSearch optionFilterProp="label"
                                 placeholder="بدون والد" value={data.ParentProjectID ?? undefined}
                                 onChange={(value) => setData('ParentProjectID', value ?? null)}
-                                options={parentOptions.filter(({ id }) => String(id) !== String(editingProject?.ProjectID))
-                                    .map(({ id, title }) => ({ value: String(id), label: title }))} />
+                                options={parentOptions.map(({ id, title }) => ({ value: String(id), label: title }))} />
                         </Form.Item>}
                         <Form.Item label="دپارتمان" validateStatus={errors.DepartmentID ? 'error' : undefined} help={errors.DepartmentID}>
                             <Select aria-label="دپارتمان" allowClear showSearch optionFilterProp="label"

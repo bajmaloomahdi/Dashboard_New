@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import { Confirmation } from '../Confirmation';
 import { useCallback, useEffect, useState } from 'react';
 import { Card, Descriptions, Tag, Space, Button, Timeline, Typography, Alert, Empty, Modal, Input, Spin } from 'antd';

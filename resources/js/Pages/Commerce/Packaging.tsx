@@ -1,6 +1,7 @@
 import { InboxOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Alert, Button, Card, Form, Input, Modal, Select, Space, Switch, Table, Tag, message } from 'antd';
+import { Alert, Button, Card, Form, Input, Modal, Select, Space, Switch, Tag, message } from 'antd';
+import Table from '../../Components/GridTable';
 import axios from 'axios';
 import { useState } from 'react';
 import MainLayout from '../../Layouts/MainLayout';

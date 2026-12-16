@@ -6,6 +6,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Tests\Concerns\CreatesCrmTitle;
+use Tests\Concerns\CreatesPermissionlessUser;
 use Tests\TestCase;
 
 /**
@@ -16,7 +17,7 @@ use Tests\TestCase;
  */
 class CrmPartyProjectsTabTest extends TestCase
 {
-    use CreatesCrmTitle, DatabaseTransactions;
+    use CreatesCrmTitle, CreatesPermissionlessUser, DatabaseTransactions;
 
     private const RESPONSIBLE = 2;
     private const OUTSIDER = 3;
@@ -62,7 +63,9 @@ class CrmPartyProjectsTabTest extends TestCase
         $this->assertCount(count($before['items']) + 2, $after['items']);
 
         // کاربرِ دیگر عضوِ این پروژه‌ها نیست → نه عنوان، فقط تعداد
-        $outsider = $this->tab(self::OUTSIDER);
+        $crmViewer = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($crmViewer, ['CRM_VIEW']);
+        $outsider = $this->tab($crmViewer);
         $ids = array_map(fn ($p) => (int) $p['ProjectID'], $outsider['items']);
         $this->assertNotContains($owned, $ids);
         $this->assertNotContains($contracted, $ids);

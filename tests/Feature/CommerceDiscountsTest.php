@@ -79,6 +79,11 @@ class CommerceDiscountsTest extends TestCase
     {
         $user = new User;
         $user->UserID = 42;
+        $user->IsActive = true;
         $this->actingAs($user);
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
+            ->andReturn(array_map(fn ($code) => (object) ['PermissionCode' => $code], [
+                'COMMERCE_DISCOUNT_VIEW', 'COMMERCE_DISCOUNT_EDIT', 'COMMERCE_GIFT_VIEW',
+            ]));
     }
 }

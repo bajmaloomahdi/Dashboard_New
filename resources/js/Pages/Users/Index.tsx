@@ -12,6 +12,7 @@ import {
     Col,
     Select,
     Avatar,
+    Modal,
 } from 'antd';
 import {
     UserAddOutlined,
@@ -29,6 +30,7 @@ import {
     TeamOutlined,
 } from '@ant-design/icons';
 import { router, usePage } from '@inertiajs/react';
+import axios from 'axios';
 import MainLayout from '../../Layouts/MainLayout';
 import PageHeader from '../../Components/PageHeader';
 import UserFormModal from './UserFormModal';
@@ -68,6 +70,8 @@ export default function UsersIndex() {
     const [searching, setSearching] = useState(false);
     const [modalOpen, setModalOpen] = useState(false);
     const [editingUser, setEditingUser] = useState<User | null>(null);
+    const [resetCredential, setResetCredential] = useState<{ name: string; password: string } | null>(null);
+    const resetPending = useRef(false);
 
     const [notification, setNotification] = useState<{
         open: boolean;
@@ -78,7 +82,7 @@ export default function UsersIndex() {
     // کلید برای remount مودال — هر بار پیام جدید میاد زیاد می‌شود
     const [notificationKey, setNotificationKey] = useState(0);
 
-    const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isFirstRender = useRef(true);
 
     // نمایش اعلان — با key جدید مودال همیشه remount می‌شود
@@ -132,14 +136,20 @@ export default function UsersIndex() {
         router.post(`/users/${userId}/toggle`, {}, { preserveScroll: true });
     };
 
-    // بازنشانی پسورد — بعد از موفقیت، مستقیم پیام نشون بده
-    const handleResetPassword = (userId: number, userName: string) => {
-        router.post(`/users/${userId}/reset-password`, {}, {
-            preserveScroll: true,
-            onSuccess: () => {
-                showNotification('success', `رمز عبور «${userName}» با موفقیت به 123456 بازنشانی شد.`);
-            },
-        });
+    const handleResetPassword = async (userId: number, userName: string) => {
+        if (resetPending.current) return;
+        resetPending.current = true;
+        setResetCredential(null);
+        try {
+            const { data } = await axios.post<{ temporaryPassword: string }>(`/users/${userId}/reset-password`, {}, {
+                headers: { Accept: 'application/json' },
+            });
+            setResetCredential({ name: userName, password: data.temporaryPassword });
+        } catch {
+            showNotification('error', 'بازنشانی رمز انجام نشد.');
+        } finally {
+            resetPending.current = false;
+        }
     };
 
     const handleCreate = () => {
@@ -307,7 +317,7 @@ export default function UsersIndex() {
                         <Tooltip title="بازنشانی پسورد">
                             <Confirmation
                                 title="بازنشانی پسورد"
-                                description="رمز عبور کاربر به 123456 تغییر می‌کند. آیا مطمئن هستید؟"
+                                description="برای کاربر رمز موقت اختصاصی ایجاد می‌شود و نشست‌های قبلی او اعتبارشان را از دست می‌دهند."
                                 onConfirm={() => handleResetPassword(record.UserID, record.FullName || record.UserName)}
                                 okText="بله، بازنشانی کن"
                                 cancelText="خیر"
@@ -445,6 +455,19 @@ export default function UsersIndex() {
                 message={notification.message}
                 onClose={closeNotification}
             />
+            <Modal
+                title="رمز موقت اختصاصی"
+                open={resetCredential !== null}
+                onCancel={() => setResetCredential(null)}
+                footer={<Button onClick={() => setResetCredential(null)}>بستن</Button>}
+            >
+                {resetCredential && (
+                    <Space direction="vertical">
+                        <Text>این رمز فقط همین‌جا نمایش داده می‌شود. آن را از مسیر امن به «{resetCredential.name}» تحویل دهید.</Text>
+                        <Text code copyable dir="ltr">{resetCredential.password}</Text>
+                    </Space>
+                )}
+            </Modal>
         </MainLayout>
     );
 }

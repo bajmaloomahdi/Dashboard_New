@@ -1,3 +1,4 @@
+import { requestForm as api } from '../../Utils/formRequest';
 import PreferenceTable from '../../Components/PreferenceTable';
 import { useEffect, useState } from 'react';
 import { Modal, Select, Button, Tag, Space, Typography } from 'antd';
@@ -38,31 +39,6 @@ interface ProjectMembersModalProps {
     projectId: number | null;
     projectTitle?: string;
     users: Option[];
-}
-
-/** خواندن توکن CSRF از کوکی (همان روشی که Inertia/axios استفاده می‌کند) */
-function getXsrfToken(): string {
-    const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-    return match ? decodeURIComponent(match[1]) : '';
-}
-
-async function api(url: string, method: string, body?: any): Promise<{ success: boolean; message: string }> {
-    const headers: Record<string, string> = {
-        'X-XSRF-TOKEN': getXsrfToken(),
-        'X-Requested-With': 'XMLHttpRequest',
-        'Content-Type': 'application/json',
-    };
-    const res = await fetch(url, {
-        method,
-        headers,
-        credentials: 'same-origin',
-        body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    return {
-        success: !!data.success,
-        message: data.message || (res.ok ? 'عملیات انجام شد.' : 'خطا در ارتباط با سرور'),
-    };
 }
 
 export default function ProjectMembersModal({

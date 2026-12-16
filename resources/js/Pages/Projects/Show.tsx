@@ -572,8 +572,7 @@ export default function ProjectShow() {
                             <Select allowClear placeholder="انتخاب پروژهٔ مادر" style={{ width: 250 }}
                                 value={selectedParent} onChange={setSelectedParent} disabled={savingRelation}
                                 showSearch={{ optionFilterProp: 'label' }}
-                                options={(parentOptions ?? []).filter(({ id }) => String(id) !== String(project.ProjectID)
-                                    && String(id) !== String(parentProject?.ProjectID))
+                                options={(parentOptions ?? []).filter(({ id }) => String(id) !== String(project.ProjectID))
                                     .map(({ id, title }) => ({ value: String(id), label: title }))} />
                             <Button disabled={savingRelation || !selectedParent}
                                 onClick={() => { if (selectedParent) changeProjectParent(project.ProjectID, selectedParent); }}>ذخیرهٔ پروژهٔ مادر</Button>

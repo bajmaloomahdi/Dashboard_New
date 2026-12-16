@@ -23,6 +23,7 @@ class DiscountController
 
     public function models(Request $request)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_VIEW');
         return $this->call($request, 'GetCommerceDiscountModels', [], fn ($sets) => [
             'items' => $this->decode($sets[0], ['Tiers']),
         ]);
@@ -30,6 +31,7 @@ class DiscountController
 
     public function version(Request $request)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_EDIT');
         $data = $request->validate([
             'model' => 'nullable|integer|min:1',
             'title' => 'required_without:model|nullable|string|max:200',
@@ -48,6 +50,7 @@ class DiscountController
 
     public function modelStatus(Request $request, int $model)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_EDIT');
         $data = $request->validate(['active' => 'required|boolean']);
 
         return $this->call($request, 'SetCommerceDiscountModelActive', [$model, (int) $data['active']]);
@@ -55,6 +58,7 @@ class DiscountController
 
     public function documents(Request $request)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_VIEW');
         $data = $request->validate([
             'page' => 'sometimes|integer|between:1,1000000', 'size' => 'sometimes|integer|between:10,100',
             'search' => 'nullable|string|max:200', 'statuses' => 'sometimes|list|max:3',
@@ -84,6 +88,7 @@ class DiscountController
 
     public function show(Request $request, int $document)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_VIEW');
         return $this->call($request, 'GetCommerceDiscountDocument', [$document], function ($sets) {
             abort_unless(isset($sets[0][0]), 404);
 
@@ -93,6 +98,7 @@ class DiscountController
 
     public function save(Request $request, ?int $document = null)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_EDIT');
         $data = $request->validate([
             'description' => 'required|string|max:200', 'notes' => 'nullable|string|max:2000',
             'startsOn' => 'required|date_format:Y-m-d', 'endsOn' => 'nullable|date_format:Y-m-d|after_or_equal:startsOn',
@@ -105,6 +111,7 @@ class DiscountController
 
     public function rule(Request $request, int $document, ?int $rule = null)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_EDIT');
         $data = $request->validate([
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|distinct',
             'categories' => 'sometimes|list|max:100', 'categories.*' => 'integer|min:1|distinct',
@@ -133,11 +140,19 @@ class DiscountController
 
     public function remove(Request $request, int $document, int $rule)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_EDIT');
         return $this->call($request, 'RemoveCommerceDiscountRule', [$document, $rule]);
     }
 
     public function status(Request $request, int $document)
     {
+        $permissions = match ($request->input('status')) {
+            'APPROVED' => ['COMMERCE_DISCOUNT_APPROVE'],
+            'CANCELLED' => ['COMMERCE_DISCOUNT_CANCEL'],
+            default => ['COMMERCE_DISCOUNT_APPROVE', 'COMMERCE_DISCOUNT_CANCEL'],
+        };
+        $this->authorize($request, ...$permissions);
+
         $data = $request->validate(['status' => 'required|in:APPROVED,CANCELLED']);
 
         return $this->call($request, 'SetCommerceDiscountDocumentStatus', [$document, $data['status']]);
@@ -145,6 +160,7 @@ class DiscountController
 
     public function lookups(Request $request)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_VIEW');
         $data = $request->validate([
             'search' => 'nullable|string|max:150', 'category' => 'nullable|integer|min:1',
             'brand' => 'nullable|integer|min:1', 'includeSelected' => 'sometimes|boolean',
@@ -171,6 +187,7 @@ class DiscountController
 
     public function preview(Request $request)
     {
+        $this->authorize($request, 'COMMERCE_DISCOUNT_VIEW');
         $data = $request->validate([
             'payment' => 'nullable|in:CASH,NON_CASH', 'party' => 'required|integer|min:1', 'brand' => 'nullable|integer|min:1', 'date' => 'required|date_format:Y-m-d',
             'items' => 'required|list|max:500', 'items.*' => 'required|array:productId,unitId,quantity,unitPrice',
@@ -203,6 +220,14 @@ class DiscountController
 
             return $result;
         });
+    }
+
+    private function authorize(Request $request, string ...$required): void
+    {
+        $user = $request->user();
+        abort_unless((bool) $user->IsActive, 403);
+        $permissions = array_column(RequestPermissions::rows($user->getAuthIdentifier()), 'PermissionCode');
+        abort_if(array_intersect($required, $permissions) === [], 403);
     }
 
     private function call(Request $request, string $operation, array $arguments, ?callable $result = null)

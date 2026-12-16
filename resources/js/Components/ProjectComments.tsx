@@ -12,6 +12,7 @@ import {
 import { THEME, STYLES } from '../theme';
 import { gregorianToJalaliDateTimeDisplay } from '../Utils/jalali';
 import { normalizeForSearch } from '../Utils/persianSearch';
+import { requestForm } from '../Utils/formRequest';
 
 import NotificationModal, { NotificationType } from './NotificationModal';
 import RelatedAttachments, { highlightSearch } from './RelatedAttachments';
@@ -63,11 +64,6 @@ interface ProjectCommentsProps {
     projectId: number;
     currentUserId: number;
     onCount?: (count: number) => void;
-}
-
-function getXsrfToken(): string {
-    const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-    return match ? decodeURIComponent(match[1]) : '';
 }
 
 function formatFileSize(bytes: number): string {
@@ -138,16 +134,7 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
                 if (f.originFileObj) formData.append('attachments[]', f.originFileObj as File);
             });
 
-            const res = await fetch(`/projects/${projectId}/comments`, {
-                method: 'POST',
-                headers: {
-                    'X-XSRF-TOKEN': getXsrfToken(),
-                    'X-Requested-With': 'XMLHttpRequest',
-                },
-                credentials: 'same-origin',
-                body: formData,
-            });
-            const data = await res.json().catch(() => ({}));
+            const data = await requestForm(`/projects/${projectId}/comments`, 'POST', formData);
             if (data.success) {
                 showNotification('success', data.message || 'با موفقیت ثبت شد.');
                 setText('');
@@ -182,14 +169,10 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
         setEditing(true);
         setEditError('');
         try {
-            const res = await fetch(`/projects/${projectId}/activity/${edit.kind}/${edit.id}`, {
-                method: 'PUT',
-                credentials: 'same-origin',
-                headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-XSRF-TOKEN': getXsrfToken() },
-                body: JSON.stringify({ text: edit.text.trim() || null }),
+            const data = await requestForm(`/projects/${projectId}/activity/${edit.kind}/${edit.id}`, 'PUT', {
+                text: edit.text.trim() || null,
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'ذخیره انجام نشد.');
+            if (!data.ok) throw new Error(data.message);
             setEdit(null);
             await load();
         } catch (error) {

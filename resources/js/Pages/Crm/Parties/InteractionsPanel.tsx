@@ -1,8 +1,10 @@
+import type { JSX } from 'react';
 import { Confirmation } from '../../../Components/Confirmation';
 import { compareGridValues } from '../../../Utils/gridSorting';
 import { newestFirst } from '../../../Utils/newestFirst';
+import { messageRequestId } from '../../../Utils/messageRequestId';
 import PreferenceTable from '../../../Components/PreferenceTable';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button, Input, Select, Space, Tag, Typography, Alert, Empty, Checkbox, TimePicker, Tooltip, Upload } from 'antd';
 import {
     PlusOutlined, SaveOutlined, CloseOutlined, EditOutlined, CheckCircleOutlined, StopOutlined, CheckOutlined,
@@ -69,6 +71,7 @@ interface Interaction {
     Subject: string;
     Description: string | null;
     Outcome: string | null;
+    Date_InsertFirst?: string | null;
     Date_LastUpdate?: string | null;
     UserID_LastUpdate?: number | null;
     InteractionDate: string;
@@ -117,6 +120,7 @@ const todayIso = () => dayjs().format('YYYY-MM-DD');
 
 const emptyDraft = (defaultTypeId: number | null = null) => ({
     id: null as number | null,
+    expectedVersion: null as string | null,
     interactionTypeId: defaultTypeId as number | null,
     subject: '',
     date: todayIso() as string | null,
@@ -135,7 +139,7 @@ const emptyDraft = (defaultTypeId: number | null = null) => ({
     projectId: null as number | null,
 });
 
-const emptyFollowUp = () => ({ enabled: false, date: null as string | null, time: null as Dayjs | null, subject: '' });
+const emptyFollowUp = () => ({ enabled: false, date: null as string | null, time: null as Dayjs | null, subject: '', description: '' });
 
 const toApiDateTime = (date: string, time: Dayjs | null) => `${date} ${(time ?? dayjs().startOf('day')).format('HH:mm')}:00`;
 
@@ -180,6 +184,10 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
     const [typeFilter, setTypeFilter] = useState<number | null>(null);
     const [projectFilter, setProjectFilter] = useState<number | null>(null);
     const [textFilter, setTextFilter] = useState('');
+    const [linkedInteraction, setLinkedInteraction] = useState(() =>
+        typeof window === 'undefined' ? null : Number(new URLSearchParams(window.location.search).get('interaction')) || null
+    );
+    const requestIds = useRef<{ interaction: string; followUp: string } | null>(null);
     // پروژه‌هایِ پیمانکاری به‌ازایِ هر طرف‌حساب (در حالتِ مخاطب طرف‌حسابِ فرم عوض می‌شود)
     const [projectsByParty, setProjectsByParty] = useState<Record<number, PartyProject[]>>({});
     const [partyProjectsLoading, setPartyProjectsLoading] = useState(false);
@@ -245,6 +253,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
     };
 
     const openCreate = () => {
+        requestIds.current = null;
         setDraft(emptyDraft(typeIdByCode('CALL')));
         setFollowUp(emptyFollowUp());
         setError(null);
@@ -253,6 +262,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
     };
 
     const openFollowUpOf = (row: Interaction) => {
+        requestIds.current = null;
         setDraft({
             ...emptyDraft(),
             interactionTypeId: typeIdByCode('FOLLOWUP'),
@@ -276,6 +286,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
         const { date, time } = splitDateTime(row.InteractionDate);
         setDraft({
             id: row.InteractionID,
+            expectedVersion: row.Date_LastUpdate ?? row.Date_InsertFirst ?? null,
             interactionTypeId: row.InteractionTypeID,
             subject: row.Subject,
             date,
@@ -333,75 +344,77 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
     };
 
     const handleSave = async () => {
+        if (saving) return;
         if (!draft.subject.trim()) return setError('موضوع الزامی است.');
         if (!draft.date) return setError('تاریخ الزامی است.');
-        if (followUp.enabled && (!followUp.date || !followUp.subject.trim())) return setError('برایِ پیگیری، تاریخ و موضوع الزامی است.');
+        const type = codeByTypeId(draft.interactionTypeId);
+        const withFollowUp = !isEdit && (type === 'CALL' || type === 'MEETING') && followUp.enabled;
+        if (withFollowUp && (!followUp.date || !followUp.subject.trim())) return setError('برایِ پیگیری، تاریخ و موضوع الزامی است.');
         if (pending.length > ATTACH_MAX_FILES) return setError('در هر بار حداکثر ۱۰ فایل قابلِ پیوست است.');
         if (pending.some((p) => p.description.trim().length > ATTACH_MAX_DESCRIPTION)) return setError('توضیحاتِ هر پیوست حداکثر ۱۰۰۰ کاراکتر است.');
 
         setSaving(true);
         setError(null);
-        const res = await crmApi('/crm/interactions', 'POST', {
-            interactionId: draft.id ?? undefined,
-            interactionTypeId: draft.interactionTypeId,
-            partyId: formPartyId ?? undefined,
-            personId: isPersonMode ? personId : draft.personId ?? undefined,
-            projectId: formPartyId !== null && draft.linkedToProject ? draft.projectId ?? undefined : undefined,
-            subject: draft.subject.trim(),
-            description: draft.description.trim() || undefined,
-            outcome: draft.outcome.trim() || undefined,
-            interactionDate: toApiDateTime(draft.date, draft.time),
-            status: isEdit ? undefined : draft.status,
-            followUpOfId: codeByTypeId(draft.interactionTypeId) === 'FOLLOWUP' ? draft.followUpOfId ?? undefined : undefined,
-            ownerUserId: draft.ownerUserId ?? undefined,
-        });
-
-        if (!res.ok || !res.success) {
-            setSaving(false);
-            return setError(res.message);
-        }
-
-        // پیوست‌ها و پیگیری بعد از ذخیرهٔ موفقِ خودِ تعامل؛ خطایِ هرکدام گزارش می‌شود ولی تعاملِ ذخیره‌شده برنمی‌گردد
-        const problems: string[] = [];
-        const attachProblem = await syncAttachments(Number(res.interactionId));
-        if (attachProblem) problems.push(`ثبت/حذفِ پیوست ناموفق بود: ${attachProblem}`);
-
-        if (!isEdit && followUp.enabled && followUp.date) {
-            const fu = await crmApi('/crm/interactions', 'POST', {
-                interactionTypeId: typeIdByCode('FOLLOWUP'),
+        try {
+            const ids = isEdit ? null : (requestIds.current ??= {
+                interaction: messageRequestId(), followUp: messageRequestId(),
+            });
+            const res = await crmApi('/crm/interactions', 'POST', {
+                interactionId: draft.id ?? undefined,
+                expectedVersion: draft.expectedVersion ?? undefined,
+                interactionTypeId: draft.interactionTypeId,
                 partyId: formPartyId ?? undefined,
                 personId: isPersonMode ? personId : draft.personId ?? undefined,
                 projectId: formPartyId !== null && draft.linkedToProject ? draft.projectId ?? undefined : undefined,
-                subject: followUp.subject.trim(),
-                interactionDate: toApiDateTime(followUp.date, followUp.time),
-                followUpOfId: res.interactionId,
+                subject: draft.subject.trim(),
+                description: draft.description.trim() || undefined,
+                outcome: draft.outcome.trim() || undefined,
+                interactionDate: toApiDateTime(draft.date, draft.time),
+                status: isEdit ? undefined : draft.status,
+                followUpOfId: type === 'FOLLOWUP' ? draft.followUpOfId ?? undefined : undefined,
                 ownerUserId: draft.ownerUserId ?? undefined,
+                requestId: ids?.interaction,
+                followUp: ids && withFollowUp && followUp.date ? {
+                    interactionTypeId: typeIdByCode('FOLLOWUP'),
+                    subject: followUp.subject.trim(),
+                    description: followUp.description.trim() || undefined,
+                    interactionDate: toApiDateTime(followUp.date, followUp.time),
+                    requestId: ids.followUp,
+                } : undefined,
             });
-            if (!fu.ok || !fu.success) problems.push(`ثبتِ پیگیری ناموفق بود: ${fu.message}`);
+            if (!res.ok || !res.success) return setError(res.message);
+
+            const attachmentError = await syncAttachments(Number(res.interactionId))
+                .catch(() => 'ارتباط هنگام ثبت پیوست قطع شد.');
+            setFormOpen(false);
+            await reload().catch(() => undefined);
+            if (attachmentError) notify('error', `تعامل ذخیره شد، اما ثبت یا حذف پیوست ناموفق بود. ${attachmentError}`);
+            else notify('success', res.message);
+        } catch {
+            setError('ارتباط هنگام ثبت قطع شد. برای بررسی نتیجه دوباره «ذخیره» را بزنید.');
+        } finally {
+            setSaving(false);
         }
-
-        setSaving(false);
-        setFormOpen(false);
-        await reload();
-        if (problems.length) notify('error', `تعامل ذخیره شد، اما ${problems.join(' | ')}`);
-        else notify('success', res.message);
     };
 
-    const changeStatus = async (row: Interaction, status: 'DONE' | 'CANCELED') => {
+    const changeInteractionState = async (row: Interaction, action: 'status' | 'toggle', payload: { status: 'DONE' | 'CANCELED' } | { isActive: boolean }) => {
         setBusyId(row.InteractionID);
-        const res = await crmApi(`/crm/interactions/${row.InteractionID}/status`, 'POST', { status });
-        setBusyId(null);
-        notify(res.success ? 'success' : 'error', res.message);
-        if (res.success) reload();
+        try {
+            const res = await crmApi(`/crm/interactions/${row.InteractionID}/${action}`, 'POST', payload);
+            notify(res.success ? 'success' : 'error', res.message);
+            if (res.success) await reload().catch(() => undefined);
+        } catch {
+            notify('error', 'ارتباط قطع شد. برای بررسی نتیجه دوباره تلاش کنید.');
+        } finally {
+            setBusyId(null);
+        }
     };
 
-    const toggleActive = async (row: Interaction) => {
-        setBusyId(row.InteractionID);
-        const res = await crmApi(`/crm/interactions/${row.InteractionID}/toggle`, 'POST');
-        setBusyId(null);
-        notify(res.success ? 'success' : 'error', res.message);
-        if (res.success) reload();
-    };
+    const changeStatus = (row: Interaction, status: 'DONE' | 'CANCELED') =>
+        changeInteractionState(row, 'status', { status });
+
+    const toggleActive = (row: Interaction) =>
+        changeInteractionState(row, 'toggle', { isActive: !toBool(row.IsActive) });
 
     /** پروژه‌هایِ متمایزی که در همین Interactionهایِ بارگذاری‌شده دیده می‌شوند — منبعِ گزینه‌هایِ Filterِ پروژه؛
      * بدونِ Query اضافی (از همان دادهٔ موجود) و شاملِ پروژه‌هایِ تاریخی حتی اگر رابطهٔ پیمانکاری بعداً غیرفعال شده باشد. */
@@ -824,6 +837,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                                     <Input placeholder="موضوعِ پیگیری" style={{ width: 240 }} value={followUp.subject} onChange={(e) => setFollowUp((f) => ({ ...f, subject: e.target.value }))} />
                                     <PersianDateInput size="middle" value={followUp.date} onChange={(v) => setFollowUp((f) => ({ ...f, date: v }))} />
                                     <TimePicker format="HH:mm" style={{ width: 100 }} value={followUp.time} onChange={(v) => setFollowUp((f) => ({ ...f, time: v }))} />
+                                    <Input.TextArea aria-label="توضیحات پیگیری" placeholder="توضیحات پیگیری" autoSize={{ minRows: 1, maxRows: 4 }} value={followUp.description} onChange={(e) => setFollowUp((f) => ({ ...f, description: e.target.value }))} />
                                 </Space>
                             ) : null}
                         </div>
@@ -836,7 +850,10 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                 </Space>
             ) : null}
 
-            <PreferenceTable gridKey={isPersonMode ? 'crm.persons.interactions' : 'crm.parties.interactions'} rowKey="InteractionID" columns={columns} dataSource={newestFirst(shown, (i) => i.InteractionDate, (i) => i.InteractionID)} pagination={false} scroll={{ x: true }} locale={{ emptyText: <Empty description="تعاملی ثبت نشده است" /> }} />
+            {linkedInteraction !== null && (
+                <Button type="link" onClick={() => setLinkedInteraction(null)}>نمایش همهٔ تعاملات</Button>
+            )}
+            <PreferenceTable gridKey={isPersonMode ? 'crm.persons.interactions' : 'crm.parties.interactions'} rowKey="InteractionID" columns={columns} dataSource={newestFirst(linkedInteraction === null ? shown : shown.filter((row) => Number(row.InteractionID) === linkedInteraction), (i) => i.InteractionDate, (i) => i.InteractionID)} pagination={false} scroll={{ x: true }} locale={{ emptyText: <Empty description={linkedInteraction === null ? 'تعاملی ثبت نشده است' : 'تعامل موردنظر یافت نشد.'} /> }} />
 
             <NotificationModal open={notification.open} type={notification.type} message={notification.message} onClose={() => setNotification((p) => ({ ...p, open: false }))} />
         </div>

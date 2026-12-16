@@ -846,4 +846,29 @@ class CrmPartyTest extends TestCase
         $after = \Illuminate\Support\Facades\DB::table('CrmParties')->where('PartyID', $party['partyId'])->value('Date_InsertFirst');
         $this->assertSame((string) $row->Date_InsertFirst, (string) $after);
     }
+
+    public function test_grid_uses_the_initial_creator_and_leaves_missing_creator_empty(): void
+    {
+        $partyId = (int) $this->createParty()['partyId'];
+        $row = DB::table('CrmParties')->where('PartyID', $partyId)->first();
+        $creator = User::findOrFail(self::USER_FULL);
+        $editor = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($editor, ['CRM_VIEW', 'CRM_MANAGE_PARTIES']);
+
+        $this->as($editor)->postJson('/crm/parties', [
+            'partyId' => $partyId, 'partyNature' => 'LEGAL', 'officialName' => 'شرکت تستی ویرایش‌شده',
+            'identifierNumber' => $row->IdentifierNumber,
+        ])->assertOk();
+
+        $readGridRow = fn () => collect($this->as(self::USER_FULL)->getJson('/crm/parties-list')
+            ->assertOk()->json('items'))->firstWhere('PartyID', $partyId);
+        $updated = $readGridRow();
+        $this->assertSame($editor, (int) $updated['UserID_LastUpdate']);
+        $this->assertSame(self::USER_FULL, (int) $updated['UserID_InsertFirst']);
+        $this->assertSame(trim($creator->FirstName . ' ' . $creator->LastName), $updated['CreatedByName']);
+        $this->assertSame((string) $row->Date_InsertFirst, (string) $updated['Date_InsertFirst']);
+
+        DB::table('CrmParties')->where('PartyID', $partyId)->update(['UserID_InsertFirst' => null]);
+        $this->assertNull($readGridRow()['CreatedByName']);
+    }
 }

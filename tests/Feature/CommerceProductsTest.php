@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\Commerce\ProductAccess;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
@@ -31,6 +32,32 @@ class CommerceProductsTest extends TestCase
             'SupplierPartyID' => 7, 'ProductCode' => '00021', 'Name' => 'کالا', 'ShortName' => 'نام کوتاه',
             'Barcode' => '000345', 'IsActive' => true, 'CreatedBy' => 99,
         ])->assertOk()->assertJsonPath('ProductID', 53);
+    }
+
+    public function test_view_only_does_not_authorize_any_product_mutation(): void
+    {
+        $this->signIn(true, [ProductAccess::VIEW]);
+        $base = '/commerce/products';
+        foreach ([
+            ['POST', $base], ['PUT', "$base/53"], ['PUT', "$base/53/packaging"],
+            ['POST', "$base/53/files"], ['PUT', "$base/53/images/order"],
+            ['DELETE', "$base/53/files/10"], ['PUT', "$base/53/shop-visibility"],
+        ] as [$method, $url]) {
+            $this->json($method, $url)->assertForbidden();
+        }
+    }
+
+    public function test_shop_visibility_without_view_cannot_return_product_details(): void
+    {
+        $this->signIn(true, [ProductAccess::MANAGE_SHOP]);
+        DB::shouldReceive('selectResultSets')->never();
+        DB::shouldReceive('selectOne')->once()
+            ->with('EXEC dbo.sp_SetCommerceProductShopVisibility ?,?,?,?,?,?', [53, 1, 0, 0, 0, 41])
+            ->andReturn((object) ['Applied' => 1]);
+        $this->putJson('/commerce/products/53/shop-visibility', [
+            'featured' => true, 'recent' => false, 'expectedFeatured' => false, 'expectedRecent' => false,
+        ])->assertOk()->assertExactJson(['success' => true]);
+        $this->getJson('/commerce/products/53')->assertForbidden();
     }
 
     public function test_listing_binds_filters_and_returns_server_total(): void
@@ -115,13 +142,18 @@ class CommerceProductsTest extends TestCase
             ->assertUnprocessable()->assertJsonValidationErrors('visibility');
     }
 
-    private function signIn(bool $allowed = true): void
+    private function signIn(bool $allowed = true, array $grants = [
+        ProductAccess::VIEW, ProductAccess::CREATE, ProductAccess::EDIT, ProductAccess::DELETE_FILE, ProductAccess::MANAGE_SHOP,
+    ]): void
     {
         $user = new User;
         $user->UserID = 41;
+        $user->IsActive = true;
         $this->actingAs($user);
         $menus = $allowed ? [(object) ['Url' => '/commerce/products']] : [];
         DB::shouldReceive('select')->with('EXEC dbo.sp_GetUserMenus @UserID=?', [41])->andReturn($menus);
         DB::shouldReceive('select')->with('EXEC sp_GetUserMenus @UserID = ?', [41])->andReturn($menus);
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [41])
+            ->andReturn(array_map(fn ($code) => (object) ['PermissionCode' => $code], $grants));
     }
 }

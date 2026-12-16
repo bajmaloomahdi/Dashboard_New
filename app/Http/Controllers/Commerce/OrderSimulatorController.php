@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Commerce;
 
+use App\Services\RequestPermissions;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +12,7 @@ class OrderSimulatorController
 {
     public function page(Request $request)
     {
+        $this->authorize($request);
         $actor = $request->user()->getAuthIdentifier();
 
         return $this->simulate(function () use ($actor) {
@@ -22,6 +24,7 @@ class OrderSimulatorController
 
     public function lookups(Request $request)
     {
+        $this->authorize($request);
         $data = $request->validate([
             'productSearch' => 'nullable|string|max:150',
             'partySearch' => 'nullable|string|max:150',
@@ -40,6 +43,7 @@ class OrderSimulatorController
 
     public function productDefaults(Request $request, int $product)
     {
+        $this->authorize($request);
         return $this->simulate(function () use ($request, $product) {
             DB::statement('EXEC dbo.sp_RequireCommerceOrderSimulation ?', [$request->user()->getAuthIdentifier()]);
             [$rows, $levels] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
@@ -53,6 +57,7 @@ class OrderSimulatorController
 
     public function calculate(Request $request)
     {
+        $this->authorize($request);
         $data = $request->validate([
             'party' => 'required|integer|min:1', 'brand' => 'nullable|integer|min:1',
             'date' => 'required|date_format:Y-m-d', 'payment' => 'required|in:CASH,NON_CASH',
@@ -141,6 +146,7 @@ class OrderSimulatorController
 
     public function conditions(Request $request, string $kind, int $document, int $rule)
     {
+        $this->authorize($request);
         $actor = $request->user()->getAuthIdentifier();
         $procedures = [
             'price' => 'sp_GetCommercePricingDocument',
@@ -173,6 +179,15 @@ class OrderSimulatorController
 
             return ['document' => $header[0], 'rule' => $row, 'model' => $model, 'brands' => $brands, 'types' => $types, 'activities' => $activities];
         });
+    }
+
+    private function authorize(Request $request): void
+    {
+        $user = $request->user();
+        abort_unless((bool) $user->IsActive, 403);
+        $permissions = array_column(RequestPermissions::rows($user->getAuthIdentifier()), 'PermissionCode');
+        $required = ['COMMERCE_ORDER_SIMULATOR_VIEW', 'COMMERCE_PRICING_VIEW', 'COMMERCE_GIFT_VIEW', 'COMMERCE_DISCOUNT_VIEW'];
+        abort_if(array_diff($required, $permissions) !== [], 403);
     }
 
     private function simulate(callable $operation)

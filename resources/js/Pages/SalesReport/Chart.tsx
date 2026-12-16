@@ -40,7 +40,13 @@ type Param = {field:string; title:string; operator:string; required:boolean; def
 type Saved = {LayoutID:number; LayoutName:string; UpdatedAtUtc:string; IsDefault:boolean};
 type Row = Record<string,string|number|null>;
 const exact = new Intl.NumberFormat('fa-IR',{maximumFractionDigits:12});
-const format = (n:unknown) => n == null ? '—' : exact.format(typeof n==='string' ? n.trim() : Number(n));
+const numericText = (value:string): value is Intl.StringNumericLiteral =>
+    /^(?:[+-]?(?:Infinity|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)|0[xX][\da-fA-F]+|0[oO][0-7]+|0[bB][01]+)$/.test(value);
+const format = (n:unknown) => {
+    if (n == null) return '—';
+    const text = typeof n === 'string' ? n.trim() : '';
+    return exact.format(numericText(text) ? text : Number(n));
+};
 const compact = new Intl.NumberFormat('fa-IR',{notation:'compact',maximumFractionDigits:1});
 const chartColors = {
     light: { blue:'#0849e8', page:'#f4f7fc', card:'#ffffff', border:'#dfe6f1', active:'#eaf2ff', text:'#101d38', muted:'#455774', shadow:'#173a7410' },
@@ -129,8 +135,8 @@ export default function Chart({fields,fieldLabels,measureFields,reportCode,title
         const axis={type:'value' as const,axisLabel:{formatter:(value:number)=>compact.format(value),color:colors.muted}};
         const groups={type:'category' as const,data:categories,axisLabel:{hideOverlap:true,width:112,overflow:'truncate' as const,color:colors.muted}};
         const series:echarts.SeriesOption[]=radial
-            ? layout.type==='treemap' ? [{type:'treemap',data:data.filter(d=>d.value!==null),label:{show:true},name:names[0]}]
-                : [{type:'pie',radius:layout.type==='donut'?['40%','68%']:'68%',data,label,name:names[0],tooltip:{valueFormatter:(_value,index)=>format(rows[index]?.metric_0)}}]
+            ? layout.type==='treemap' ? [{type:'treemap',data:data.filter((d): d is {name:string;value:number}=>d.value!==null),label:{show:true},name:names[0]}]
+                : [{type:'pie',radius:layout.type==='donut'?['40%','68%']:'68%',data:data.map(({name,value})=>({name,value:value??undefined})),label,name:names[0],tooltip:{valueFormatter:(_value,index)=>format(rows[index]?.metric_0)}}]
             : names.map((name, seriesIndex) => {
                 const isBar = layout.type === 'bar' || layout.type === 'column';
                 const metric = 'metric_' + seriesIndex;

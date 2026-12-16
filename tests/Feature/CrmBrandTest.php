@@ -48,6 +48,7 @@ class CrmBrandTest extends TestCase
 
         return $this->as(self::USER_FULL)->postJson('/crm/parties', array_merge([
             'partyNature' => 'LEGAL',
+            'commercialRole' => 'SALES_AGENT',
             'officialName' => 'شرکتِ تستیِ برند' . ' ' . bin2hex(random_bytes(3)),
             'identifierNumber' => $digits,
         ], $overrides))->assertOk()->json();
@@ -140,6 +141,9 @@ class CrmBrandTest extends TestCase
 
     private function defineBrand(int $partyId, int $brandId)
     {
+        $this->as(self::USER_FULL)->postJson("/crm/parties/{$partyId}/commercial-brands", [
+            'brandId' => $brandId, 'relationship' => 'SALES_AGENT',
+        ])->assertOk();
         return $this->as(self::USER_FULL)->postJson('/crm/party-brand-categories', ['partyId' => $partyId, 'brandId' => $brandId]);
     }
 
@@ -171,7 +175,9 @@ class CrmBrandTest extends TestCase
         $party = $this->createParty();
         $this->as(self::USER_FULL)->postJson("/crm/brands/{$brand['brandId']}/toggle")->assertOk();
 
-        $this->defineBrand($party['partyId'], $brand['brandId'])->assertStatus(422)->assertJson(['success' => false]);
+        $this->as(self::USER_FULL)->postJson('/crm/party-brand-categories', [
+            'partyId' => $party['partyId'], 'brandId' => $brand['brandId'],
+        ])->assertStatus(422)->assertJson(['success' => false]);
     }
 
     public function test_party_card_count_follows_active_rows(): void

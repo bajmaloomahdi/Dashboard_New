@@ -5,6 +5,7 @@ import Sidebar, { SidebarMenu } from '../Components/Sidebar';
 import Header from '../Components/Header';
 import ReminderWatcher from '../Components/ReminderWatcher';
 import PushPrompt from '../Components/Push/PushPrompt';
+import { GridThemeScope } from '../Components/GridTheme';
 
 const { Content, Footer } = Layout;
 const { useBreakpoint } = Grid;
@@ -90,7 +91,7 @@ export default function MainLayout({ children }: MainLayoutProps) {
                         boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
                     }}
                 >
-                    {children}
+                    <GridThemeScope userId={auth?.user?.UserID}>{children}</GridThemeScope>
                 </Content>
 
                 <Footer

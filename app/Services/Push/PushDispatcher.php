@@ -107,9 +107,20 @@ class PushDispatcher
         $validator = PushEndpointValidator::fromConfig();
         // یادآوری: موضوع و متن (فقط برایِ صاحبِ یادآوری و با همان دسترسیِ جزئیاتِ رویداد) — قابلِ خاموش کردن با PUSH_REMINDER_DETAILS
         $reminder = null;
-        if ((string) $row->SourceType === 'REMINDER' && config('push.reminder_details', true)) {
-            $r = $this->store->reminder((int) $row->SourceID, (int) $row->UserID);
-            $reminder = $r ? ReminderContent::for($r, (int) $row->UserID) : null;
+        $isCrmFollowUp = false;
+        if ((string) $row->SourceType === 'REMINDER') {
+            $recipient = (int) $row->UserID;
+            $r = $this->store->reminder((int) $row->SourceID, $recipient);
+            if (!$r) {
+                $this->store->completeOutbox($id, $worker, 'SKIPPED_ACKNOWLEDGED');
+                $stats['skipped']++;
+
+                return;
+            }
+            $isCrmFollowUp = $r->EntityType === 'CALENDAR_EVENT' && $this->store->isCrmFollowUpEvent((int) $r->EntityID);
+            if (config('push.reminder_details', true)) {
+                $reminder = ReminderContent::for($r, $recipient);
+            }
         }
         // نامه/وظیفه (اعلانِ عادی یا تعویق‌شده): شمارهٔ نامه در عنوان — مسیرِ /messages/{id} را خودِ sp_Push_Enqueue ساخته است
         $messageNumber = null;
@@ -125,6 +136,20 @@ class PushDispatcher
         $lastError = null;
 
         foreach ($targets as $t) {
+            if ($isCrmFollowUp) {
+                $validity = $this->store->checkOutbox($id, $worker)->Validity;
+                if ($validity === 'OK' && !$this->store->canViewCrmFollowUp((int) $row->UserID)) {
+                    $validity = 'SKIPPED_INVALID';
+                }
+                if ($validity !== 'OK') {
+                    if ($validity !== 'LEASE_LOST') {
+                        $this->store->completeOutbox($id, $worker, $validity);
+                    }
+                    $stats['skipped']++;
+
+                    return;
+                }
+            }
             $subId = (int) $t->PushSubscriptionID;
             if (! $this->store->beginDelivery($id, $subId, $worker)) {
                 continue; // Lease از دست رفته یا این دستگاه قبلاً تعیین‌تکلیف شده

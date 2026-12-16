@@ -1,6 +1,7 @@
 import { AppstoreOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Alert, Button, Card, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Table, Tabs, Tag, message } from 'antd';
+import { Alert, Button, Card, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, message } from 'antd';
+import Table from '../../Components/GridTable';
 import type { TableProps } from 'antd';
 import axios from 'axios';
 import { useEffect, useState } from 'react';
@@ -36,6 +37,7 @@ type Detail = {
     shopVisibility: { featured: boolean; recent: boolean };
 };
 type Lookups = { parties: Option[]; brands: Option[]; categories: Option[]; filterBrands: Option[] };
+type ProductAccess = { create: boolean; edit: boolean; deleteFile: boolean; manageShop: boolean };
 type SelectionKey = 'party' | 'brand' | 'category' | 'active';
 type Filters = { code?: string; name?: string } & Partial<Record<SelectionKey, string[]>>;
 type SortKey = 'name' | 'code' | 'supplier' | 'brand' | 'category' | 'active';
@@ -65,7 +67,7 @@ function useLookups(search: string, party?: number, brand?: number) {
     return state;
 }
 
-export default function Products() {
+export default function Products({ access }: { access: ProductAccess }) {
     const [filters, setFilters] = useState<Filters>({});
     const [partySearch, setPartySearch] = useState('');
     const reference = useLookups(partySearch);
@@ -139,7 +141,7 @@ export default function Products() {
         { title: selectionHeader('گروه', 'category', reference.data.categories), dataIndex: 'CategoryName', ...sortable('category') },
         { title: selectionHeader('وضعیت', 'active', [{ value: 1, label: 'فعال' }, { value: 0, label: 'غیرفعال' }]), ...sortable('active'),
             render: (_, row) => <Tag color={toBool(row.IsActive) ? 'green' : undefined}>{toBool(row.IsActive) ? 'فعال' : 'غیرفعال'}</Tag> },
-        { title: 'عملیات', key: 'actions', render: (_, row) => <Button disabled={opening} onClick={() => void open(row.ProductID)}>ویرایش</Button> },
+        { title: 'عملیات', key: 'actions', render: (_, row) => <Button disabled={opening} onClick={() => void open(row.ProductID)}>{access.edit ? 'ویرایش' : 'جزئیات'}</Button> },
     ];
     const columnSettings = useGridColumnSettings('commerce.products.list', columns.map((column) => String(column.key)));
 
@@ -147,7 +149,7 @@ export default function Products() {
         <Head title="تعریف کالا" />
         {holder}
         <PageHeader title="تعریف کالا" icon={<AppstoreOutlined />} />
-        <Card extra={<Button type="primary" icon={<PlusOutlined />} disabled={opening} onClick={() => setEditing(null)}>کالای جدید</Button>}>
+        <Card extra={access.create && <Button type="primary" icon={<PlusOutlined />} disabled={opening} onClick={() => setEditing(null)}>کالای جدید</Button>}>
             <Space wrap style={{ marginBottom: 16 }}>
                 <span>{number.format(rows.total)} ردیف</span>
                 <Button size="small" disabled={!Object.values(filters).some((value) => value?.length)} onClick={() => {
@@ -173,14 +175,15 @@ export default function Products() {
                 }} />
             <style>{filterHeaderCss}</style>
         </Card>
-        {editing !== undefined && <ProductForm initial={editing} onClose={() => setEditing(undefined)} onSave={() => reload((value) => value + 1)} />}
+        {editing !== undefined && <ProductForm initial={editing} access={access} onClose={() => setEditing(undefined)} onSave={() => reload((value) => value + 1)} />}
     </MainLayout>;
 }
 
-function ProductForm({ initial, onClose, onSave }: { initial: Detail | null; onClose: () => void; onSave: () => void }) {
+function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | null; access: ProductAccess; onClose: () => void; onSave: () => void }) {
     const [form] = Form.useForm<Fields>();
     const [detail, setDetail] = useState(initial);
     const id = detail?.product.ProductID;
+    const canSave = id ? access.edit : access.create;
     const [tab, setTab] = useState('main');
     const [search, setSearch] = useState('');
     const party = Form.useWatch('SupplierPartyID', form);
@@ -212,14 +215,14 @@ function ProductForm({ initial, onClose, onSave }: { initial: Detail | null; onC
 
     const selected = detail?.product;
     const partyOptions = selected ? [{ value: Number(selected.SupplierPartyID), label: selected.SupplierName }] : lookups.data.parties;
-    return <Modal open title={id ? 'ویرایش کالا' : 'تعریف کالای جدید'} onCancel={() => { if (!busy) onClose(); }}
+    return <Modal open title={id ? (access.edit ? 'ویرایش کالا' : 'جزئیات کالا') : 'تعریف کالای جدید'} onCancel={() => { if (!busy) onClose(); }}
         width={760} footer={<Button disabled={busy} onClick={onClose}>بستن</Button>}>
         {holder}
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 10 }} />}
         <Tabs activeKey={tab} onChange={setTab} items={[
-            { key: 'main', label: 'اطلاعات اصلی', forceRender: true, children: <Form form={form} layout="vertical" disabled={busy} initialValues={initial ? {
+            { key: 'main', label: 'اطلاعات اصلی', forceRender: true, children: <Form form={form} layout="vertical" disabled={busy || !canSave} initialValues={initial ? {
                 ...initial.product, SupplierPartyID: Number(initial.product.SupplierPartyID), IsActive: toBool(initial.product.IsActive),
-            } : { IsActive: true }} onFinish={(values) => void saveMain(values)}>
+            } : { IsActive: true }} onFinish={(values) => { if (canSave) void saveMain(values); }}>
                 {lookups.failed && <Alert type="error" message="دریافت گزینه‌های طرف‌حساب، برند یا گروه انجام نشد." />}
                 <Form.Item name="SupplierPartyID" label="تأمین‌کننده" rules={[{ required: true, message: 'طرف‌حساب را انتخاب کنید.' }]}>
                     <Select disabled={!!id} options={partyOptions} showSearch filterOption={false} onSearch={setSearch}
@@ -241,21 +244,21 @@ function ProductForm({ initial, onClose, onSave }: { initial: Detail | null; onC
                     <div>ایجاد · {selected.CreatedByName ?? '—'} · <bdi>{gregorianToJalaliDateTimeDisplay(selected.CreatedAt)}</bdi></div>
                     <div>آخرین ویرایش · {selected.UpdatedAt ? <>{selected.UpdatedByName ?? '—'} · <bdi>{gregorianToJalaliDateTimeDisplay(selected.UpdatedAt)}</bdi></> : 'ثبت نشده'}</div>
                 </div>}
-                <Button type="primary" htmlType="submit" loading={busy}>ذخیره اطلاعات کالا</Button>
+                {canSave && <Button type="primary" htmlType="submit" loading={busy}>ذخیره اطلاعات کالا</Button>}
             </Form> },
-            { key: 'packaging', label: 'بسته‌بندی', disabled: !id, children: detail && <ProductPackaging detail={detail} busy={busy} save={(values) => perform(async () => {
+            { key: 'packaging', label: 'بسته‌بندی', disabled: !id, children: detail && <ProductPackaging detail={detail} canEdit={access.edit} busy={busy} save={(values) => perform(async () => {
                 const { data } = await api.put<Detail>(endpoint + '/' + id + '/packaging', values);
                 accept(data);
             })} /> },
-            { key: 'files', label: 'تصاویر', disabled: !id, children: detail && <ProductImages detail={detail} busy={busy} change={(action) => perform(async () => {
+            { key: 'files', label: 'تصاویر', disabled: !id, children: detail && <ProductImages detail={detail} access={access} busy={busy} change={(action) => perform(async () => {
                 accept(await action(setDetail));
             })} /> },
         ]} />
     </Modal>;
 }
 
-function ProductPackaging({ detail, busy, save }: {
-    detail: Detail; busy: boolean;
+function ProductPackaging({ detail, canEdit, busy, save }: {
+    detail: Detail; canEdit: boolean; busy: boolean;
     save: (values: { template?: number; replace: boolean; orderable: number[] }) => Promise<void>;
 }) {
     const [templates, setTemplates] = useState<Template[]>([]);
@@ -264,12 +267,13 @@ function ProductPackaging({ detail, busy, save }: {
     const [orderable, setOrderable] = useState<number[]>(detail.levels.filter((row) => toBool(row.CanOrder)).map((row) => row.Position));
 
     useEffect(() => {
+        if (!canEdit) return;
         const abort = new AbortController();
         api.get(endpoint + '/templates', { signal: abort.signal })
             .then(({ data }) => { if (!abort.signal.aborted) setTemplates(data.templates); })
             .catch(() => { if (!abort.signal.aborted) setLoadError(true); });
         return () => abort.abort();
-    }, []);
+    }, [canEdit]);
     useEffect(() => {
         setReplacement(undefined);
         setOrderable(detail.levels.filter((row) => toBool(row.CanOrder)).map((row) => row.Position));
@@ -287,23 +291,23 @@ function ProductPackaging({ detail, busy, save }: {
 
     return <Space direction="vertical" style={{ width: '100%' }}>
         {loadError && <Alert type="error" message="دریافت الگوهای بسته‌بندی انجام نشد." />}
-        <Select<number> aria-label="الگوی بسته‌بندی" placeholder="انتخاب الگوی جدید" allowClear showSearch optionFilterProp="label" style={{ width: '100%' }} disabled={busy}
+        {canEdit && <Select<number> aria-label="الگوی بسته‌بندی" placeholder="انتخاب الگوی جدید" allowClear showSearch optionFilterProp="label" style={{ width: '100%' }} disabled={busy}
             value={replacement}
             options={[{ value: 0, label: 'فقط واحد پایه' }, ...templates.map((item) => ({ value: item.id, label: item.name }))]}
             onChange={(value) => {
                 setReplacement(value);
                 setOrderable(value === undefined ? detail.levels.filter((row) => toBool(row.CanOrder)).map((row) => row.Position) : [0]);
-            }} />
+            }} />}
         <bdi dir="rtl">{chain}</bdi>
         <span>کل واحد پایه در بزرگ‌ترین بسته · {number.format(total)}</span>
-        <Checkbox.Group value={orderable} disabled={busy} onChange={(values) => setOrderable(values)}
+        <Checkbox.Group value={orderable} disabled={busy || !canEdit} onChange={(values) => setOrderable(values)}
             options={levels.map((row) => ({ label: row.Name + ' · مجاز برای سفارش', value: row.Position }))} />
-        <Button type="primary" loading={busy} onClick={() => void save({ replace: replacement !== undefined, template: replacement || undefined, orderable })}>ذخیره بسته‌بندی</Button>
+        {canEdit && <Button type="primary" loading={busy} onClick={() => void save({ replace: replacement !== undefined, template: replacement || undefined, orderable })}>ذخیره بسته‌بندی</Button>}
     </Space>;
 }
 
-function ProductImages({ detail, busy, change }: {
-    detail: Detail;
+function ProductImages({ detail, access, busy, change }: {
+    detail: Detail; access: ProductAccess;
     busy: boolean;
     change: (action: (update: (data: Detail) => void) => Promise<Detail>) => Promise<void>;
 }) {
@@ -361,7 +365,7 @@ function ProductImages({ detail, busy, change }: {
         <Card size="small" title="نمایش در صفحه اصلی فروشگاه">
             <Space wrap size="middle">
                 {([['featured', 'نمایش در محصولات منتخب'], ['recent', 'نمایش در جدیدترین محصولات']] as const).map(([key, label]) =>
-                    <Checkbox key={key} checked={detail.shopVisibility[key]} disabled={busy}
+                    <Checkbox key={key} checked={detail.shopVisibility[key]} disabled={busy || !access.manageShop}
                         onChange={(event) => {
                             const visibility = detail.shopVisibility;
                             const checked = event.target.checked;
@@ -373,25 +377,25 @@ function ProductImages({ detail, busy, change }: {
         </Card>
         <section>
             <h3>تصاویر ({number.format(images.length)} از ۱۰)</h3>
-            <p id="product-image-limits">فرمت‌های مجاز JPG، JPEG، PNG و WebP هستند. حجم هر تصویر باید کمتر از ۵۰۰ کیلوبایت باشد.</p>
+            {access.edit && <p id="product-image-limits">فرمت‌های مجاز JPG، JPEG، PNG و WebP هستند. حجم هر تصویر باید کمتر از ۵۰۰ کیلوبایت باشد.</p>}
             {uploadError && <Alert type="error" showIcon message={uploadError} />}
-            <input type="file" multiple aria-label="افزودن تصاویر" aria-describedby="product-image-limits" accept=".jpg,.jpeg,.png,.webp"
+            {access.edit && <input type="file" multiple aria-label="افزودن تصاویر" aria-describedby="product-image-limits" accept=".jpg,.jpeg,.png,.webp"
                 disabled={busy || images.length >= 10} onChange={(event) => {
                     const files = Array.from(event.currentTarget.files ?? []);
                     event.currentTarget.value = '';
                     if (files.length) void upload(files);
-                }} />
+                }} />}
             {images.map((file, index) => <Card key={file.FileID} size="small" style={{ marginTop: 8 }}>
                 <Space wrap>
                     <Image src={path + '/files/' + file.FileID} alt={file.OriginalName} width={60} />
                     <span>{file.OriginalName}</span>
-                    {toBool(file.IsPrimary) ? <Tag color="blue">تصویر اصلی</Tag> : <Button disabled={busy} onClick={() => void arrange(images.map((item) => item.FileID), file.FileID)}>تصویر اصلی شود</Button>}
-                    <label>ترتیب نمایش{' '}
+                    {toBool(file.IsPrimary) ? <Tag color="blue">تصویر اصلی</Tag> : access.edit && <Button disabled={busy} onClick={() => void arrange(images.map((item) => item.FileID), file.FileID)}>تصویر اصلی شود</Button>}
+                    {access.edit && <label>ترتیب نمایش{' '}
                         <Select aria-label={'ترتیب نمایش ' + file.OriginalName} value={index} disabled={busy || images.length < 2 || primary === undefined}
                             options={images.map((_, position) => ({ value: position, label: number.format(position + 1) }))}
                             onChange={(position) => move(index, position)} />
-                    </label>
-                    <Button danger disabled={busy} onClick={() => remove(file)}>حذف</Button>
+                    </label>}
+                    {access.deleteFile && <Button danger disabled={busy} onClick={() => remove(file)}>حذف</Button>}
                 </Space>
             </Card>)}
         </section>

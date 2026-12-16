@@ -1,7 +1,8 @@
 import { Confirmation } from '../../../Components/Confirmation';
 import { compareGridValues } from '../../../Utils/gridSorting';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Card, Button, Input, Space, Tag, Tooltip, Typography, Row, Col, Select, Table } from 'antd';
+import { Card, Button, Input, Space, Tag, Tooltip, Typography, Row, Col, Select } from 'antd';
+import Table from '../../../Components/GridTable';
 import type { ColumnsType } from 'antd/es/table';
 import {
     PlusOutlined,
@@ -27,8 +28,10 @@ import PageHeader from '../../../Components/PageHeader';
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import { crmApi } from '../../../Components/Crm/crmApi';
 import PartyFormModal, { Party, PositionOption, RoleOption } from './PartyFormModal';
+import { commercialRoles } from './commercialRoles';
 import { THEME, STYLES } from '../../../theme';
 import { toBool } from '../../../Utils/bool';
+import { gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
 import PrimaryContactLine from '../../../Components/Crm/PrimaryContactLine';
 import PrimaryAddressCell from '../../../Components/Crm/PrimaryAddressCell';
@@ -48,6 +51,7 @@ const cooperationFilterOptions = [
 
 interface PartyRow extends Party {
     DisplayName: string;
+    CreatedByName?: string | null;
     DepartmentName: string | null;
     PartyTypeName: string | null;
     ActivityName: string | null;
@@ -75,6 +79,12 @@ interface PartyRow extends Party {
 
 const typeList = (p: PartyRow) => parseNameList(p.PartyTypeNames, p.PartyTypeName);
 const activityList = (p: PartyRow) => parseNameList(p.ActivityNames, p.ActivityName);
+
+function createdAtLabel(value: PartyRow['Date_InsertFirst']): string {
+    const time = value?.match(/[ T](\d{2}:\d{2}:\d{2})/)?.[1];
+    const date = time && gregorianToJalaliDisplay(value ?? null);
+    return date ? `${date} - ${time}` : '';
+}
 
 function CategoryFilter({ label, value, onChange, options, testId }: {
     label: string;
@@ -152,12 +162,15 @@ export default function CrmPartiesIndex() {
         mobile: { get: (p) => p.PrimaryMobile, mode: 'text' },
         city: { get: (p) => p.PrimaryAddressCity, mode: 'text' },
         address: { get: (p) => [p.PrimaryAddressTitle, p.PrimaryAddressProvince, p.PrimaryAddressCounty, p.PrimaryAddressCity, p.PrimaryAddressText].filter(Boolean).join(' '), mode: 'text' },
+        createdBy: { get: (p) => p.CreatedByName, mode: 'exact' },
+        createdAt: { get: (p) => createdAtLabel(p.Date_InsertFirst), mode: 'text' },
     });
     const filteredRows = useMemo(
         () => filterPartyCategories(colF.filtered, categories, {
             type: typeList,
             activity: activityList,
             nature: (p) => [p.PartyNature],
+            commercialRole: (p) => p.CommercialRole ? [p.CommercialRole] : [],
             status: (p) => [toBool(p.IsActive) ? '1' : '0'],
             cooperation: (p) => [p.CooperationEndedAt != null ? '1' : '0'],
         }),
@@ -191,7 +204,7 @@ export default function CrmPartiesIndex() {
     });
     const notify = (type: NotificationType, message: string) => setNotification({ open: true, type, message });
 
-    const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isFirstRender = useRef(true);
 
     const cardQuery = new URLSearchParams({
@@ -344,6 +357,17 @@ export default function CrmPartiesIndex() {
             render: (_, p) => natureTag(p),
         },
         {
+            title: (
+                <FilterHeader label="نقش تجاری">
+                    <CategoryFilter label="نقش تجاری" value={categories.commercialRole} onChange={(values) => setCategory('commercialRole', values)}
+                        options={[...Object.entries(commercialRoles).map(([value, label]) => ({ value, label })), { value: emptyCategory, label: 'بدون نقش تجاری' }]} />
+                </FilterHeader>
+            ),
+            key: 'commercialRole',
+            sorter: (a, b) => compareGridValues(a.CommercialRole && commercialRoles[a.CommercialRole], b.CommercialRole && commercialRoles[b.CommercialRole]),
+            render: (_, p) => p.CommercialRole ? commercialRoles[p.CommercialRole] : '—',
+        },
+        {
             title: <FilterHeader label="شناسه / کدِ ملی"><TextFilterInput value={colF.values.identifier} onChange={(v) => setColFilter('identifier', v)} /></FilterHeader>,
             key: 'identifier',
             sorter: (a, b) => compareGridValues(a.IdentifierNumber, b.IdentifierNumber),
@@ -450,6 +474,27 @@ export default function CrmPartiesIndex() {
             render: (_, p) => {
                 const ended = p.CooperationEndedAt != null;
                 return <Tag color={ended ? 'red' : 'success'}>{ended ? 'پایان‌یافته' : 'فعال'}</Tag>;
+            },
+        },
+        {
+            title: <FilterHeader label="ایجادکننده"><MultiSelectFilterInput label="ایجادکننده" value={colF.selections.createdBy}
+                onChange={(values) => setColSelection('createdBy', values)} options={distinctOptions(items, (p) => p.CreatedByName)} /></FilterHeader>,
+            key: 'createdBy',
+            dataIndex: 'CreatedByName',
+            width: 170,
+            sorter: (a, b) => compareGridValues(a.CreatedByName, b.CreatedByName),
+            render: (value: string | null) => value || <Text type="secondary">—</Text>,
+        },
+        {
+            title: <FilterHeader label="تاریخ و ساعت ایجاد"><TextFilterInput value={colF.values.createdAt}
+                onChange={(value) => setColFilter('createdAt', value)} /></FilterHeader>,
+            key: 'createdAt',
+            dataIndex: 'Date_InsertFirst',
+            width: 190,
+            sorter: (a, b) => compareGridValues(a.Date_InsertFirst, b.Date_InsertFirst),
+            render: (value: PartyRow['Date_InsertFirst']) => {
+                const label = createdAtLabel(value);
+                return label ? <Text dir="ltr">{label}</Text> : <Text type="secondary">—</Text>;
             },
         },
         {
@@ -575,7 +620,7 @@ export default function CrmPartiesIndex() {
                         size="middle"
                         locale={{ emptyText: 'ردیفی با این فیلترها یافت نشد' }}
                         tableLayout="fixed"
-                        scroll={{ x: 2800 }}
+                        scroll={{ x: 3160 }}
                         rowClassName={(p) => (toBool(p.IsActive) ? 'party-grid-row' : 'party-grid-row is-inactive')}
                         onRow={(p) => ({ onClick: () => router.visit(`/crm/parties/${p.PartyID}`) })}
                         onChange={(pg) => setPage({ current: pg.current ?? 1, pageSize: pg.pageSize ?? 20 })}

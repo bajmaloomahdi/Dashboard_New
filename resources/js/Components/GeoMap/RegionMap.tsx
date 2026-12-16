@@ -9,7 +9,9 @@ export type Region = Feature<Polygon | MultiPolygon, {
     name: string; parent: string; color: string;
     bounds: [number, number, number, number]; label: [number, number];
 }> & { id: string };
-export type RegionCollection = FeatureCollection<Region['geometry'], Region['properties']> & { features: Region[] };
+export type RegionCollection = Omit<FeatureCollection<Region['geometry'], Region['properties']>, 'features'> & {
+    features: Region[];
+};
 export type MapPin = { id: number; name: string; lng: number; lat: number; details?: string[] };
 const iran: [number, number, number, number] = [44, 24.6, 63.5, 40.2];
 const empty: RegionCollection = { type: 'FeatureCollection', features: [] };

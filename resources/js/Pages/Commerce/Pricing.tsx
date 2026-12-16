@@ -1,6 +1,7 @@
 import { DollarOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Alert, Button, Card, Col, Descriptions, Input, Modal, Row, Select, Space, Steps, Table, Tabs, Tag, TreeSelect, message } from 'antd';
+import { Alert, Button, Card, Col, Descriptions, Input, Modal, Row, Select, Space, Steps, Tabs, Tag, TreeSelect, message } from 'antd';
+import Table from '../../Components/GridTable';
 import type { TableProps } from 'antd';
 import axios from 'axios';
 import { useEffect, useState } from 'react';

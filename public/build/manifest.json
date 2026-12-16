@@ -1,4 +1,15 @@
 {
+  "_OrderBreakdown-BEtArrOi.js": {
+    "file": "assets/OrderBreakdown-BEtArrOi.js",
+    "name": "OrderBreakdown"
+  },
+  "_orderStatus-nGS4ZCYr.js": {
+    "file": "assets/orderStatus-nGS4ZCYr.js",
+    "name": "orderStatus",
+    "imports": [
+      "_OrderBreakdown-BEtArrOi.js"
+    ]
+  },
   "node_modules/@fontsource/vazirmatn/files/vazirmatn-arabic-400-normal.woff": {
     "file": "assets/vazirmatn-arabic-400-normal-C4W5XURk.woff",
     "src": "node_modules/@fontsource/vazirmatn/files/vazirmatn-arabic-400-normal.woff"
@@ -119,12 +130,12 @@
     "src": "resources/images/raga360-logo.webp"
   },
   "resources/js/Components/GeoMap/RegionMap.tsx": {
-    "file": "assets/RegionMap-BEVR-pmX.js",
+    "file": "assets/RegionMap-wCe4FWl_.js",
     "name": "RegionMap",
     "src": "resources/js/Components/GeoMap/RegionMap.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "resources/js/app.tsx"
+      "_OrderBreakdown-BEtArrOi.js"
     ],
     "css": [
       "assets/RegionMap-AgMWWGR8.css"
@@ -133,11 +144,26 @@
       "assets/maplibre-gl-worker-BZdkatZW.mjs"
     ]
   },
+  "resources/js/Visitor/OrderHistoryPanel.tsx": {
+    "file": "assets/OrderHistoryPanel-Bz3KR1GI.js",
+    "name": "OrderHistoryPanel",
+    "src": "resources/js/Visitor/OrderHistoryPanel.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_OrderBreakdown-BEtArrOi.js",
+      "_orderStatus-nGS4ZCYr.js",
+      "resources/js/visitor.tsx"
+    ]
+  },
   "resources/js/app.tsx": {
-    "file": "assets/app-DoSINXhW.js",
+    "file": "assets/app-DBJyQtVl.js",
     "name": "app",
     "src": "resources/js/app.tsx",
     "isEntry": true,
+    "imports": [
+      "_OrderBreakdown-BEtArrOi.js",
+      "_orderStatus-nGS4ZCYr.js"
+    ],
     "dynamicImports": [
       "resources/js/Components/GeoMap/RegionMap.tsx",
       "resources/js/Components/GeoMap/RegionMap.tsx",
@@ -145,7 +171,7 @@
       "node_modules/@neshan-maps-platform/maplibre-sdk/dist/neshan-maplibre-sdk.js"
     ],
     "css": [
-      "assets/app-CqwXFVc7.css"
+      "assets/app-CpxqViaH.css"
     ],
     "assets": [
       "assets/raga360-logo-DwJRW0aG.webp",
@@ -161,6 +187,41 @@
       "assets/vazirmatn-latin-ext-500-normal-4XgegWYb.woff",
       "assets/vazirmatn-latin-500-normal-6zZzgpg4.woff2",
       "assets/vazirmatn-latin-500-normal-Bg_BALlD.woff",
+      "assets/vazirmatn-arabic-600-normal-CPKvAnd1.woff2",
+      "assets/vazirmatn-arabic-600-normal-CWYTfCgi.woff",
+      "assets/vazirmatn-latin-ext-600-normal-CyxCUfFz.woff2",
+      "assets/vazirmatn-latin-ext-600-normal-Di8rk35l.woff",
+      "assets/vazirmatn-latin-600-normal-D-zF-Oec.woff2",
+      "assets/vazirmatn-latin-600-normal-BxJiDPKT.woff",
+      "assets/vazirmatn-arabic-700-normal-Dge_DOjm.woff2",
+      "assets/vazirmatn-arabic-700-normal-B5nPuCFv.woff",
+      "assets/vazirmatn-latin-ext-700-normal-BfoXmNMx.woff2",
+      "assets/vazirmatn-latin-ext-700-normal-DMYLqBto.woff",
+      "assets/vazirmatn-latin-700-normal-9BlbvDRV.woff2",
+      "assets/vazirmatn-latin-700-normal-DrB0PBU6.woff"
+    ]
+  },
+  "resources/js/visitor.tsx": {
+    "file": "assets/visitor-CFEjBOY9.js",
+    "name": "visitor",
+    "src": "resources/js/visitor.tsx",
+    "isEntry": true,
+    "imports": [
+      "_OrderBreakdown-BEtArrOi.js"
+    ],
+    "dynamicImports": [
+      "resources/js/Visitor/OrderHistoryPanel.tsx"
+    ],
+    "css": [
+      "assets/visitor-D_pAFStX.css"
+    ],
+    "assets": [
+      "assets/vazirmatn-arabic-400-normal-DMZFCm7K.woff2",
+      "assets/vazirmatn-arabic-400-normal-C4W5XURk.woff",
+      "assets/vazirmatn-latin-ext-400-normal-BdGhO0lm.woff2",
+      "assets/vazirmatn-latin-ext-400-normal-DPxMaNjI.woff",
+      "assets/vazirmatn-latin-400-normal-BT_DHTc7.woff2",
+      "assets/vazirmatn-latin-400-normal-GKyMcI03.woff",
       "assets/vazirmatn-arabic-600-normal-CPKvAnd1.woff2",
       "assets/vazirmatn-arabic-600-normal-CWYTfCgi.woff",
       "assets/vazirmatn-latin-ext-600-normal-CyxCUfFz.woff2",

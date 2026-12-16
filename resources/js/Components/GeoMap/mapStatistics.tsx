@@ -15,7 +15,7 @@ type StatisticsQuery = { province?: string; county?: string; population: boolean
 const digits = new Intl.NumberFormat('fa-IR');
 
 export function useMapStatistics(province?: string, county?: string) {
-    const [options, setOptions] = useState<{ types: Option[]; brands: Option[] }>();
+    const [options, setOptions] = useState<{ types: Option[]; brands: Option[]; canViewBusinessMetrics: boolean }>();
     const [optionsError, setOptionsError] = useState('');
     const [population, setPopulation] = useState(false);
     const [types, setTypes] = useState<number[]>([]);
@@ -29,8 +29,8 @@ export function useMapStatistics(province?: string, county?: string) {
         const controller = new AbortController();
         crmApi('/geo-map/options', 'GET', undefined, controller.signal).then(response => {
             if (controller.signal.aborted) return;
-            if (!response.ok) throw new Error(response.status === 403 ? 'مجوز مشاهده آمار CRM را ندارید.' : 'دریافت شاخص‌ها انجام نشد.');
-            setOptions({ types: response.types, brands: response.brands });
+            if (!response.ok) throw new Error(response.status === 403 ? 'مجوز مشاهده اطلاعات نقشه را ندارید.' : 'دریافت شاخص‌ها انجام نشد.');
+            setOptions({ types: response.types, brands: response.brands, canViewBusinessMetrics: response.canViewBusinessMetrics });
         }).catch(error => {
             if (!controller.signal.aborted) setOptionsError(error.message || 'دریافت شاخص‌ها انجام نشد.');
         });

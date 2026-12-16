@@ -19,6 +19,8 @@ interface PersianDateInputProps {
     placeholder?: string;
     disabled?: boolean;
     size?: 'large' | 'middle' | 'small';
+    id?: string;
+    onValidityChange?: (valid: boolean) => void;
 }
 
 /**
@@ -31,6 +33,8 @@ export default function PersianDateInput({
     placeholder = 'مثال: 14040101',
     disabled = false,
     size = 'large',
+    id,
+    onValidityChange,
 }: PersianDateInputProps) {
     const [inputValue, setInputValue] = useState('');
 
@@ -54,15 +58,21 @@ export default function PersianDateInput({
         const digits = toEnglishDigits(raw).replace(/\D/g, '');
         if (digits.length === 8) {
             const parsed = parseJalaliString(formatted);
-            if (parsed) onChange(dateToGregorianISO(parsed));
+            const valid = parsed !== null && (!onValidityChange || gregorianToJalaliDisplay(parsed) === formatted);
+            onValidityChange?.(valid);
+            if (valid) onChange(dateToGregorianISO(parsed));
         } else if (digits.length === 0) {
+            onValidityChange?.(true);
             onChange(null);
+        } else {
+            onValidityChange?.(false);
         }
     };
 
     return (
         <div style={{ position: 'relative', width: '100%' }}>
             <Input
+                id={id}
                 value={inputValue}
                 onChange={handleInputChange}
                 placeholder={placeholder}
@@ -92,6 +102,7 @@ export default function PersianDateInput({
                 <DatePicker
                     value={value ? new Date(value) : null}
                     onChange={(date: any) => {
+                        onValidityChange?.(true);
                         onChange(date ? dateToGregorianISO(date.toDate()) : null);
                     }}
                     calendar={persian}

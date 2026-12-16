@@ -1,8 +1,8 @@
 export const emptyCategory = '\u0000';
 
-export type CategorySelections = { type: string[]; activity: string[]; nature: string[]; status: string[]; cooperation: string[] };
+export type CategorySelections = { type: string[]; activity: string[]; nature: string[]; status: string[]; cooperation: string[]; commercialRole: string[] };
 
-export const emptySelections = (): CategorySelections => ({ type: [], activity: [], nature: [], status: [], cooperation: [] });
+export const emptySelections = (): CategorySelections => ({ type: [], activity: [], nature: [], status: [], cooperation: [], commercialRole: [] });
 
 export function filterPartyCategories<T>(
     rows: T[],

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Crm;
 
 use App\Services\Crm\CrmMasterDataService;
 use App\Services\Crm\GeoCityPointCatalog;
+use App\Services\Crm\GeographyAccess;
 use Illuminate\Http\Request;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Database\QueryException;
@@ -16,7 +17,7 @@ use Inertia\Inertia;
  */
 class CrmGeographyController extends CrmApiController
 {
-    private const PERM = 'CRM_MANAGE_MASTER_DATA';
+    private const PERM = GeographyAccess::MANAGE;
     private const MAP_DATASET = 'irn-ocha-v01';
 
     public function __construct(private CrmMasterDataService $masterData)
@@ -26,7 +27,8 @@ class CrmGeographyController extends CrmApiController
     /** GET crm/geography — صفحهٔ Inertia با هر پنج فهرست. */
     public function page()
     {
-        $this->authorizeCrm(self::PERM);
+        $this->authorizeGeographyView();
+        $canManage = $this->userCan(self::PERM);
 
         return Inertia::render('Crm/MasterData/Geography', [
             'provinces'      => $this->masterData->listProvinces(),
@@ -34,16 +36,21 @@ class CrmGeographyController extends CrmApiController
             'cities'         => $this->masterData->listCities(),
             'neighborhoods'  => $this->masterData->listNeighborhoods(),
             'municipalZones' => $this->masterData->listMunicipalZones(),
-            'canManage'      => true,
-            'canManageMap'   => $this->canManageMap(),
-            'canDelete'      => $this->userCan(CrmDeleteController::PERM_DELETE),
+            'canManage'      => $canManage,
+            'canManageMap'   => $canManage && $this->canManageMap(),
+            'canViewMap'     => GeographyAccess::mapEnabled() && GeographyAccess::canViewMap($this->actorId()),
+            'canDelete'      => $canManage && $this->userCan(CrmDeleteController::PERM_DELETE),
         ]);
+    }
+
+    private function authorizeGeographyView(): void
+    {
+        abort_unless(GeographyAccess::canViewGeography($this->actorId()), 403);
     }
 
     private function canManageMap(): bool
     {
-        return collect(DB::select('EXEC dbo.sp_GetUserMenus @UserID = ?', [$this->actorId()]))
-            ->contains(fn ($menu) => trim((string) ($menu->Url ?? ''), '/') === 'geo-map');
+        return GeographyAccess::hasMapMenu($this->actorId());
     }
 
     public function mapMappings()
@@ -248,7 +255,7 @@ class CrmGeographyController extends CrmApiController
 
     public function provincesIndex(Request $request)
     {
-        $this->authorizeCrm(self::PERM);
+        $this->authorizeGeographyView();
         $validated = $request->validate(['search' => 'nullable|string|max:200', 'isActive' => 'nullable|boolean']);
 
         return $this->runCrm(fn () => ['items' => $this->masterData->listProvinces(
@@ -288,7 +295,7 @@ class CrmGeographyController extends CrmApiController
 
     public function countiesIndex(Request $request)
     {
-        $this->authorizeCrm(self::PERM);
+        $this->authorizeGeographyView();
         $validated = $request->validate([
             'provinceId' => 'nullable|integer',
             'search'     => 'nullable|string|max:200',
@@ -334,7 +341,7 @@ class CrmGeographyController extends CrmApiController
 
     public function citiesIndex(Request $request)
     {
-        $this->authorizeCrm(self::PERM);
+        $this->authorizeGeographyView();
         $validated = $request->validate([
             'countyId' => 'nullable|integer',
             'search'   => 'nullable|string|max:200',
@@ -386,7 +393,7 @@ class CrmGeographyController extends CrmApiController
 
     public function neighborhoodsIndex(Request $request)
     {
-        $this->authorizeCrm(self::PERM);
+        $this->authorizeGeographyView();
         $validated = $request->validate([
             'cityId'   => 'nullable|integer',
             'search'   => 'nullable|string|max:200',
@@ -432,7 +439,7 @@ class CrmGeographyController extends CrmApiController
 
     public function municipalZonesIndex(Request $request)
     {
-        $this->authorizeCrm(self::PERM);
+        $this->authorizeGeographyView();
         $validated = $request->validate(['search' => 'nullable|string|max:200', 'isActive' => 'nullable|boolean']);
 
         return $this->runCrm(fn () => ['items' => $this->masterData->listMunicipalZones(

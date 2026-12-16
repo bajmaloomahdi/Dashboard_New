@@ -6,8 +6,9 @@ import { normalizeForSearch } from '../../Utils/persianSearch';
 
 /** ارتباطِ رویداد (پچِ ۱۳۸) — برگشتی از GET /calendar/events/{id} */
 export interface EventLink {
-    LinkType: 'PARTY' | 'PERSON' | 'PROJECT' | 'MESSAGE';
+    LinkType: 'PARTY' | 'PERSON' | 'PROJECT' | 'MESSAGE' | 'CRM_INTERACTION';
     EntityID: number;
+    PartyID?: number;
     DisplayName: string | null;
 }
 

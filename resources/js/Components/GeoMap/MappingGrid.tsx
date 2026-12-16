@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, lazy, Suspense } from 'react';
-import { Alert, Button, Card, Modal, Select, Space, Table, Tag, theme } from 'antd';
+import { Alert, Button, Card, Modal, Select, Space, Tag, theme } from 'antd';
+import Table from '../GridTable';
 import type { ColumnsType } from 'antd/es/table';
 import { crmApi } from '../Crm/crmApi';
 import { FilterHeader, MultiSelectFilterInput, TextFilterInput, filterHeaderCss, normalizeForFilter, useColumnFilters } from '../Crm/tableFilters';

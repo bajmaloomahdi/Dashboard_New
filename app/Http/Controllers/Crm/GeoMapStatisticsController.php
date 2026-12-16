@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Crm;
 
+use App\Services\Crm\GeographyAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,21 +13,24 @@ class GeoMapStatisticsController extends CrmApiController
 
     private function authorizeStatistics(): void
     {
-        abort_unless(app()->environment(['local', 'development', 'testing']), 404);
-        $this->authorizeCrm('CRM_VIEW');
-        $menus = DB::select('EXEC dbo.sp_GetUserMenus @UserID = ?', [$this->actorId()]);
-        abort_unless(collect($menus)->contains(
-            fn ($menu) => trim((string) ($menu->Url ?? ''), '/') === 'geo-map'
-        ), 403);
+        abort_unless(GeographyAccess::mapEnabled(), 404);
+        abort_unless(GeographyAccess::canViewMap($this->actorId()), 403);
     }
 
     public function options(): JsonResponse
     {
         $this->authorizeStatistics();
+
+        if (! GeographyAccess::canViewBusinessMetrics($this->actorId())) {
+            return response()->json(['types' => [], 'brands' => [], 'canViewBusinessMetrics' => false])
+                ->header('Cache-Control', 'no-store');
+        }
+
         $types = DB::select('EXEC dbo.sp_Crm_GetPartyTypes @SearchText = NULL, @IsActive = 1');
         $brands = DB::select('EXEC dbo.sp_Crm_GetBrands @SearchText = NULL, @IsActive = 1');
 
         return response()->json([
+            'canViewBusinessMetrics' => true,
             'types' => array_map(fn ($row) => ['id' => (int) $row->PartyTypeID, 'name' => $row->DisplayName], $types),
             'brands' => array_map(fn ($row) => ['id' => (int) $row->BrandID, 'name' => $row->Name], $brands),
         ])->header('Cache-Control', 'no-store');
@@ -45,6 +49,9 @@ class GeoMapStatisticsController extends CrmApiController
             'brands.*' => 'integer|min:1|max:2147483647|distinct',
         ]);
         abort_if(isset($filters['county']) && !isset($filters['province']), 422);
+        if ($filters['types'] !== [] || $filters['brands'] !== []) {
+            abort_unless(GeographyAccess::canViewBusinessMetrics($this->actorId()), 403);
+        }
 
         $rows = DB::select('EXEC dbo.sp_GeoMap_GetStatistics @DatasetKey=?, @ProvinceCode=?, @CountyCode=?, @Population=?, @TypeIds=?, @BrandIds=?', [
             self::DATASET, $filters['province'] ?? null, $filters['county'] ?? null, (int) $filters['population'],

@@ -50,6 +50,7 @@ interface Menu {
     SortOrder: number;
     OpenInNewTab: boolean | number;
     IsVisible: boolean | number;
+    IsHomeTab: boolean | number;
     IsActive: boolean | number;
     Description: string | null;
     CreateDate: string;

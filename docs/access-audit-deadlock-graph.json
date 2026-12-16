@@ -1,0 +1,50 @@
+{
+  "time": "2026-12-16T14:06:36.239Z",
+  "victim": "process20d2940aca8",
+  "processes": [
+    {
+      "key": "process20d2940aca8",
+      "spid": 80,
+      "isolation": "read committed",
+      "trancount": 1,
+      "waitresource": "KEY: 6:72057594049265664 (c42dd057b9b5)",
+      "proc": "Dashboard_DB.dbo.sp_GetUserPermissions"
+    },
+    {
+      "key": "process20d36445468",
+      "spid": 65,
+      "isolation": "read committed",
+      "trancount": 1,
+      "waitresource": "KEY: 6:72057594049265664 (3d61bbc05cb9)",
+      "proc": "Dashboard_DB.dbo.sp_GetUserPermissions"
+    }
+  ],
+  "locks": [
+    {
+      "object": "Dashboard_DB.dbo.UserRoles",
+      "index": "PK__UserRole__3D978A55E1CACDFA",
+      "owner": "process20d36445468",
+      "held": "X",
+      "waiter": "process20d2940aca8",
+      "request": "S"
+    },
+    {
+      "object": "Dashboard_DB.dbo.UserRoles",
+      "index": "PK__UserRole__3D978A55E1CACDFA",
+      "owner": "process20d2940aca8",
+      "held": "X",
+      "waiter": "process20d36445468",
+      "request": "S"
+    }
+  ],
+  "reproduction": {
+    "target": "Dashboard_DB",
+    "fixture": "Uncommitted test_map memberships in two roles with zero grants using dbo.sp_InsertUserRole",
+    "sessionOutcomes": [
+      { "spid": 58, "sqlError": 1205, "elapsedMs": 60 },
+      { "spid": 59, "permissionReadCompleted": true, "elapsedMs": 60 }
+    ],
+    "accessTableSnapshotsMatched": true,
+    "graphCaptured": false
+  }
+}

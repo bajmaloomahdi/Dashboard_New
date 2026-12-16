@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Services\AttachmentBatch;
 use App\Services\AttachmentDownload;
+use App\Services\Commerce\ProductAccess;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
@@ -15,7 +16,13 @@ class ProductController
     public function page(Request $request)
     {
         $this->actor($request);
-        return Inertia::render('Commerce/Products');
+        $user = $request->user();
+        return Inertia::render('Commerce/Products', ['access' => [
+            'create' => ProductAccess::hasGrant($user, ProductAccess::CREATE),
+            'edit' => ProductAccess::hasGrant($user, ProductAccess::EDIT),
+            'deleteFile' => ProductAccess::hasGrant($user, ProductAccess::DELETE_FILE),
+            'manageShop' => ProductAccess::hasGrant($user, ProductAccess::MANAGE_SHOP),
+        ]]);
     }
 
     public function index(Request $request)
@@ -81,6 +88,11 @@ class ProductController
     public function show(Request $request, int $product)
     {
         $this->actor($request);
+        return $this->details($product);
+    }
+
+    private function details(int $product): array
+    {
         [$products, $levels] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
         abort_if($products === [], 404);
         $files = array_map(static function ($file) {
@@ -96,23 +108,23 @@ class ProductController
 
     public function shopVisibility(Request $request, int $product)
     {
-        $actor = $this->actor($request);
+        $actor = $this->actor($request, ProductAccess::MANAGE_SHOP);
         $values = $request->validate([
             'featured' => 'required|boolean', 'recent' => 'required|boolean',
             'expectedFeatured' => 'required|boolean', 'expectedRecent' => 'required|boolean',
         ]);
-        $result = DB::selectOne('EXEC dbo.sp_SetCommerceProductShopVisibility ?,?,?,?,?,?', [
+        $result = $this->write(fn () => DB::selectOne('EXEC dbo.sp_SetCommerceProductShopVisibility ?,?,?,?,?,?', [
             $product, (int) $values['featured'], (int) $values['recent'],
             (int) $values['expectedFeatured'], (int) $values['expectedRecent'], $actor,
-        ]);
+        ]));
         abort_unless((int) $result->Applied === 1, 409, 'تنظیمات نمایش تغییر کرده‌اند. صفحه کالا را دوباره باز کنید.');
 
-        return $this->show($request, $product);
+        return $this->afterChange($request, $product);
     }
 
     public function save(Request $request, ?int $product = null)
     {
-        $actor = $this->actor($request);
+        $actor = $this->actor($request, $product === null ? ProductAccess::CREATE : ProductAccess::EDIT);
         $input = $request->validate([
             'SupplierPartyID' => 'required|integer|min:1', 'ProductCode' => 'required|string|max:80',
             'Name' => 'required|string|max:200', 'ShortName' => 'nullable|string|max:100',
@@ -138,7 +150,7 @@ class ProductController
 
     public function packaging(Request $request, int $product)
     {
-        $actor = $this->actor($request);
+        $actor = $this->actor($request, ProductAccess::EDIT);
         $input = $request->validate([
             'template' => 'nullable|integer|min:1', 'replace' => 'required|boolean',
             'orderable' => 'present|array|max:8', 'orderable.*' => 'required|integer|between:0,7|distinct',
@@ -147,12 +159,12 @@ class ProductController
             $product, $input['template'] ?? null, (int) $input['replace'],
             json_encode(array_map('intval', $input['orderable']), JSON_THROW_ON_ERROR), $actor,
         ]));
-        return $this->show($request, $product);
+        return $this->afterChange($request, $product);
     }
 
     public function upload(Request $request, int $product)
     {
-        $actor = $this->actor($request);
+        $actor = $this->actor($request, ProductAccess::EDIT);
         $file = $request->validate([
             'file' => ['bail', 'required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'extensions:jpg,jpeg,png,webp',
                 function ($attribute, $file, $fail) {
@@ -178,7 +190,7 @@ class ProductController
             AttachmentBatch::discard([$prepared]);
             throw $error;
         }
-        return $this->show($request, $product);
+        return $this->afterChange($request, $product);
     }
 
     public function download(Request $request, int $product, int $file)
@@ -194,7 +206,7 @@ class ProductController
 
     public function removeFile(Request $request, int $product, int $file)
     {
-        $actor = $this->actor($request);
+        $actor = $this->actor($request, ProductAccess::DELETE_FILE);
         $retired = DB::transaction(function () use ($product, $actor, $file) {
             $row = $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile ?,?,?,?', [$product, 'delete', $actor, $file]));
 
@@ -203,12 +215,12 @@ class ProductController
         if ($retired !== null) {
             DB::afterCommit(fn () => AttachmentBatch::cleanup($retired));
         }
-        return $this->show($request, $product);
+        return $this->afterChange($request, $product);
     }
 
     public function imageOrder(Request $request, int $product)
     {
-        $actor = $this->actor($request);
+        $actor = $this->actor($request, ProductAccess::EDIT);
         $input = $request->validate([
             'images' => 'required|list|min:1|max:10', 'images.*' => 'required|integer|min:1|distinct',
             'primary' => 'required|integer|min:1',
@@ -216,15 +228,19 @@ class ProductController
         $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile @ProductID=?, @Action=?, @Actor=?, @Images=?, @Primary=?', [
             $product, 'images', $actor, json_encode(array_map('intval', $input['images']), JSON_THROW_ON_ERROR), $input['primary'],
         ]));
-        return $this->show($request, $product);
+        return $this->afterChange($request, $product);
     }
 
-    private function actor(Request $request): int
+    private function afterChange(Request $request, int $product): array
     {
-        $actor = (int) $request->user()->getAuthIdentifier();
-        $menus = DB::select('EXEC dbo.sp_GetUserMenus @UserID=?', [$actor]);
-        abort_unless(collect($menus)->contains(fn ($menu) => trim((string) ($menu->Url ?? ''), '/') === 'commerce/products'), 403);
-        return $actor;
+        return ProductAccess::hasGrant($request->user(), ProductAccess::VIEW)
+            ? $this->details($product)
+            : ['success' => true];
+    }
+
+    private function actor(Request $request, string $permission = ProductAccess::VIEW): int
+    {
+        return ProductAccess::authorize($request->user(), $permission);
     }
 
     private function write(callable $operation): mixed
@@ -233,6 +249,7 @@ class ProductController
             return $operation();
         } catch (QueryException $error) {
             $number = (int) ($error->errorInfo[1] ?? 0);
+            abort_if($number === 51177, 403);
             abort_if($number === 51174, 404);
             $message = match ($number) {
                 2601, 2627 => 'این کد برای همین طرف‌حساب قبلاً ثبت شده است.',

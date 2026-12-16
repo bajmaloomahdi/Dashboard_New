@@ -24,12 +24,14 @@ class MessageComposer
     public function insert(array $fields): array
     {
         $jalaliYear = $this->getJalaliYear(now());
+        $template = $fields['LetterTemplateID'] ?? null;
 
         $result = DB::select(
             'EXEC sp_InsertMessage
                 @MessageTypeID = ?, @msgPriorityID = ?, @Subject = ?, @MessageText = ?,
                 @RecipientType = ?, @RecipientUserIDs = ?, @CopyUserIDs = ?,
-                @CopyDescription = ?, @SenderUserID = ?, @Year = ?, @CreateUser = ?, @DueDate = ?, @RequestID = ?',
+                @CopyDescription = ?, @SenderUserID = ?, @Year = ?, @CreateUser = ?, @DueDate = ?, @RequestID = ?'
+                . ($template === null ? '' : ', @LetterTemplateID = ?'),
             [
                 $fields['MessageTypeID'],
                 $fields['msgPriorityID'],
@@ -44,6 +46,7 @@ class MessageComposer
                 $fields['CreateUserID'],
                 $fields['DueDate'] ?? null,
                 $fields['RequestID'] ?? null,
+                ...($template === null ? [] : [$template]),
             ]
         );
 

@@ -122,6 +122,9 @@ class CrmPartyService
                 'activityId' => $input['activityId'] ?? null,
                 'userId' => $userId,
                 'allowDuplicateName' => ! empty($input['allowDuplicateName']), // کاربر هشدارِ نامِ تکراری را تأیید کرده
+                'setCommercialRole' => array_key_exists('commercialRole', $input),
+                'commercialRole' => $input['commercialRole'] ?? null,
+                'expectedCommercialRole' => $input['expectedCommercialRole'] ?? null,
                 ...$this->cooperationInput($input),
             ]);
 
@@ -530,6 +533,8 @@ class CrmPartyService
             'status' => $status,
             'followUpOfId' => $input['followUpOfId'] ?? null,
             'ownerUserId' => $input['ownerUserId'] ?? null,
+            'requestId' => $input['requestId'] ?? null,
+            'expectedVersion' => $input['expectedVersion'] ?? null,
             'userId' => $userId,
         ]);
     }
@@ -575,9 +580,9 @@ class CrmPartyService
         return $this->store->setInteractionStatus($interactionId, $status, $userId);
     }
 
-    public function toggleInteractionActive(int $interactionId, int $userId): object
+    public function toggleInteractionActive(int $interactionId, int $userId, ?bool $isActive = null): object
     {
-        return $this->store->toggleInteractionActive($interactionId, $userId);
+        return $this->store->toggleInteractionActive($interactionId, $userId, $isActive);
     }
 
     /* ---------- برند (موجودیتِ مستقل) ---------- */
@@ -670,6 +675,16 @@ class CrmPartyService
     public function listPartyBrandCategories(int $partyId): array
     {
         return $this->store->getPartyBrandCategories($partyId, null);
+    }
+
+    public function listCommercialBrands(int $partyId): array
+    {
+        return $this->store->getCommercialBrands($partyId);
+    }
+
+    public function saveCommercialBrand(int $partyId, array $input, int $actor): object
+    {
+        return $this->store->saveCommercialBrand($partyId, $input, $actor);
     }
 
     /**

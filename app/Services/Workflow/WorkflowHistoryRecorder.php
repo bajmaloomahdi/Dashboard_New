@@ -42,6 +42,11 @@ class WorkflowHistoryRecorder
 
     public function instanceStarted(object $instanceCtx, ?int $actorUserId): void
     {
+        $detail = ['definitionId' => $instanceCtx->definitionId, 'versionId' => $instanceCtx->versionId];
+        if (isset($instanceCtx->letterTemplateId)) {
+            $detail['letterTemplateId'] = $instanceCtx->letterTemplateId;
+        }
+
         $this->store->insertHistory([
             'entityType'   => $instanceCtx->entityType,
             'entityId'     => $instanceCtx->entityId,
@@ -50,7 +55,7 @@ class WorkflowHistoryRecorder
             'actorUserId'  => $actorUserId,
             'actorType'    => $actorUserId ? 'USER' : 'SYSTEM',
             'summary'      => 'فرایند آغاز شد',
-            'detail'       => ['definitionId' => $instanceCtx->definitionId, 'versionId' => $instanceCtx->versionId],
+            'detail'       => $detail,
         ]);
     }
 }

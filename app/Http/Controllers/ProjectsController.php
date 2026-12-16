@@ -668,8 +668,17 @@ class ProjectsController extends Controller
                 ]);
             }
             if ($scheduleChanged) {
-                $sync = DB::selectOne('EXEC dbo.sp_SyncProjectDeadlineEvent @ProjectID = ?, @ActorUserID = ?, @SyncSchedule = 1', [$id, $actor]);
-                if ($sync && (int) $sync->ScheduleSaved !== 1) {
+                $sync = DB::connection()->getPdo()->prepare(
+                    'EXEC dbo.sp_SyncProjectDeadlineEvent @ProjectID = ?, @ActorUserID = ?, @SyncSchedule = 1'
+                );
+                $sync->execute([$id, $actor]);
+                // The procedure returns no result set if the project has no active deadline event.
+                try {
+                    $scheduleSaved = $sync->columnCount() === 0 || (int) $sync->fetchColumn() === 1;
+                } finally {
+                    $sync->closeCursor();
+                }
+                if (! $scheduleSaved) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
                         'PlannedEndDate' => 'برای پروژه‌ای که رویداد موعد پایان دارد، تاریخ پایان پیش‌بینی‌شده الزامی است.',
                     ]);
@@ -690,7 +699,10 @@ class ProjectsController extends Controller
      */
     public function toggleActive(int $id)
     {
-        $result = DB::select('EXEC sp_ToggleProjectActive @ProjectID = ?, @ModifyUser = ?', [$id, Auth::id()]);
+        $actor = (int) Auth::id();
+        $this->authorizeProjectView($id);
+
+        $result = DB::select('EXEC sp_ToggleProjectActive @ProjectID = ?, @ModifyUser = ?', [$id, $actor]);
         $response = (array) ($result[0] ?? []);
 
         if (empty($response['Success'])) {
@@ -706,6 +718,7 @@ class ProjectsController extends Controller
      */
     public function members(int $id)
     {
+        $this->authorizeProjectView($id);
         $members = DB::select('EXEC sp_GetProjectMembers @ProjectID = ?', [$id]);
         $this->attachPositionTitles($members);
 
@@ -874,6 +887,7 @@ class ProjectsController extends Controller
      */
     public function contractors(int $id)
     {
+        $this->authorizeProjectView($id);
         $contractors = DB::select('EXEC sp_GetProjectContractors @ProjectID = ?', [$id]);
 
         return response()->json(['contractors' => $contractors]);
@@ -1039,6 +1053,12 @@ class ProjectsController extends Controller
         } catch (CrmException $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         }
+    }
+
+    private function authorizeProjectView(int $projectId): void
+    {
+        $projects = DB::select('EXEC dbo.sp_GetProjects @UserID = ?', [(int) Auth::id()]);
+        abort_unless(collect($projects)->contains(fn ($project) => (int) $project->ProjectID === $projectId), 404);
     }
 
     /**

@@ -54,27 +54,27 @@ class ShopController
     public function calculateCheckout(Request $request, CheckoutCalculation $calculator)
     {
         $actor = $this->actor($request);
-        $marketer = $request->routeIs('commerce.checkout.*');
+        $marketer = $this->isMarketerCheckout($request);
         if ($marketer) $this->requireCheckoutMenu($actor, 'commerce/checkout');
-        $data = $request->validate($this->checkoutRules() + [
+        $data = $request->validate($this->checkoutRules() + $this->checkoutScopeRules() + $this->checkoutQuoteRules() + [
             'payment' => 'required|in:CASH,NON_CASH', 'notes' => 'nullable|string|max:1000',
             ...($marketer ? ['party' => 'required|integer|min:1'] : []),
         ]);
-        $data['channel'] = $marketer ? 'MARKETER' : 'SHOP';
+        $data['channel'] = $this->checkoutChannel($request);
         return $this->checkoutOperation(fn () => $this->checkoutPreview($calculator, $actor, $data));
     }
 
     public function confirmCheckout(Request $request, CheckoutCalculation $calculator)
     {
         $actor = $this->actor($request);
-        $marketer = $request->routeIs('commerce.checkout.*');
+        $marketer = $this->isMarketerCheckout($request);
         if ($marketer) $this->requireCheckoutMenu($actor, 'commerce/checkout');
-        $data = $request->validate($this->checkoutRules() + [
+        $data = $request->validate($this->checkoutRules() + $this->checkoutScopeRules() + [
             'payment' => 'required|in:CASH,NON_CASH', 'notes' => 'nullable|string|max:1000',
             'quote' => 'required|string|max:4096', 'requestId' => 'required|uuid',
             ...($marketer ? ['party' => 'required|integer|min:1'] : []),
         ]);
-        $data['channel'] = $marketer ? 'MARKETER' : 'SHOP';
+        $data['channel'] = $this->checkoutChannel($request);
         $inputHash = $this->checkoutHash($data);
         try {
             $quote = json_decode(Crypt::decryptString($data['quote']), true, 512, JSON_THROW_ON_ERROR);
@@ -92,7 +92,7 @@ class ShopController
                 return ['orders' => $existing];
             }
             abort_if(($quote['expires'] ?? 0) < time(), 409, 'زمان تأیید محاسبه گذشته است. دوباره محاسبه کنید.');
-            $orders = $calculator->calculate($actor, $data['items'], $data['payment'], isset($data['party']) ? (int) $data['party'] : null, $data['channel']);
+            $orders = $this->calculateOrder($calculator, $actor, $data);
             abort_unless($this->checkoutComplete($orders), 409, 'قیمت معتبر برای همه اقلام موجود نیست.');
             abort_unless(hash_equals((string) ($quote['result'] ?? ''), hash('sha256', $this->checkoutJson($orders))), 409,
                 'نتیجه سفارش تغییر کرده است. دوباره محاسبه کنید.');
@@ -144,25 +144,83 @@ class ShopController
 
     public function receivedOrders(Request $request)
     {
-        $actor = $this->actor($request);
+        $actor = (int) $request->user()->getAuthIdentifier();
         $this->requireCheckoutMenu($actor, 'commerce/received-orders');
-        $orders = DB::select('EXEC dbo.sp_GetCommerceConfirmedOrders ?,?', [$actor, 'SUPPLIER']);
+        return Inertia::render('Commerce/ReceivedOrders', $this->orderPage($request, $actor, 'RECEIVED'));
+    }
 
-        return Inertia::render('Commerce/ReceivedOrders', ['orders' => array_map(self::orderSummary(...), $orders)]);
+    protected function orderPage(Request $request, int $actor, string $mode, ?array $ids = null): array
+    {
+        $rules = [
+            'search' => 'nullable|string|max:150', 'order' => 'nullable|string|max:30',
+            'from' => 'nullable|date_format:Y-m-d', 'through' => 'nullable|date_format:Y-m-d',
+            'status' => 'nullable|in:PENDING,APPROVED,REJECTED,CONFIRMED', 'page' => 'sometimes|integer|between:1,1000000',
+            'statuses' => 'sometimes|list|max:3', 'statuses.*' => 'distinct|in:PENDING,APPROVED,REJECTED',
+            'size' => 'sometimes|integer|between:1,100',
+            'sort' => 'sometimes|in:order,date,payable,customer,seller', 'direction' => 'sometimes|in:asc,desc',
+            'orderIds' => 'sometimes|list|max:100', 'orderIds.*' => ['regex:/^[1-9][0-9]{0,18}$/D','distinct'],
+            'channels' => 'sometimes|list|max:2', 'channels.*' => 'distinct|in:SHOP,MARKETER',
+        ];
+        foreach (['sellers', 'agents', 'suppliers', 'brands', 'marketers', 'customers'] as $name) {
+            $rules[$name] = 'sometimes|list|max:100';
+            $rules[$name.'.*'] = 'integer|between:1,2147483647|distinct';
+        }
+        if ($mode === 'RECEIVED' && $request->filled('from')) {
+            $rules['through'] .= '|after_or_equal:from';
+        }
+        $filters = $request->validate($rules, [
+            'through.after_or_equal' => 'تاریخ پایان باید برابر یا بعد از تاریخ شروع باشد.',
+        ]);
+        if (($filters['status'] ?? null) === 'CONFIRMED') {
+            $filters['status'] = 'PENDING';
+        }
+        $page = (int) ($filters['page'] ?? 1);
+        $size = (int) ($filters['size'] ?? 25);
+        $query = $filters;
+        $query['ids'] = $ids ?? $query['orderIds'] ?? [];
+        unset($query['orderIds']);
+        try {
+            [$count, $rows, $choices] = DB::selectResultSets('EXEC dbo.sp_GetCommerceOrderPage ?,?,?,?,?,?,?', [
+                $actor, $mode, json_encode($query, JSON_THROW_ON_ERROR), $query['ids'] ? 1 : $page,
+                $query['ids'] ? 100 : $size, $filters['sort'] ?? 'order', $filters['direction'] ?? 'desc',
+            ]);
+        } catch (QueryException $error) {
+            if ((int) ($error->errorInfo[1] ?? 0) === 51330) {
+                abort(403, 'دسترسی مشاهده این سفارش‌ها را ندارید.');
+            }
+            throw $error;
+        }
+
+        return [
+            'orders' => array_map(function (object $row): object {
+                $row->ItemCount = (int) $row->ItemCount;
+                return self::orderSummary($row);
+            }, $rows),
+            'total' => (int) $count[0]->Total,
+            'pageSize' => $size, 'page' => $page, 'filters' => (object) $filters,
+            'options' => (object) collect($choices)->groupBy('Kind')->map(fn ($entries) => $entries->map(
+                fn ($entry) => ['value' => (string) $entry->ID, 'label' => $entry->Label]
+            )->values())->all(),
+        ];
     }
 
     public static function orderSummary(object $order): object
     {
         $order->details = json_decode($order->PricingSnapshot, true, 512, JSON_THROW_ON_ERROR);
         unset($order->PricingSnapshot);
+        if (!empty($order->details['segments'])) {
+            $order->BrandName = implode('، ', array_unique(array_map(
+                fn ($segment) => $segment['group']['BrandName'], $order->details['segments']
+            )));
+        }
 
         return $order;
     }
 
     private function checkoutPreview(CheckoutCalculation $calculator, int $actor, array $data): array
     {
-        $orders = $calculator->calculate($actor, $data['items'], $data['payment'], isset($data['party']) ? (int) $data['party'] : null, $data['channel']);
-        $requestId = (string) Str::uuid();
+        $orders = $this->calculateOrder($calculator, $actor, $data);
+        $requestId = strtolower($data['requestId'] ?? (string) Str::uuid());
         $quote = $this->checkoutComplete($orders) ? Crypt::encryptString($this->checkoutJson([
             'actor' => $actor, 'requestId' => $requestId, 'input' => $this->checkoutHash($data), 'expires' => time() + 900,
             'result' => hash('sha256', $this->checkoutJson($orders)),
@@ -170,7 +228,37 @@ class ShopController
         return compact('orders', 'quote', 'requestId');
     }
 
-    private function requireCheckoutMenu(int $actor, string $path): void
+    protected function isMarketerCheckout(Request $request): bool
+    {
+        return $request->routeIs('commerce.checkout.*');
+    }
+
+    protected function checkoutChannel(Request $request): string
+    {
+        return $this->isMarketerCheckout($request) ? 'MARKETER' : 'SHOP';
+    }
+
+    protected function checkoutQuoteRules(): array
+    {
+        return [];
+    }
+
+    protected function checkoutScopeRules(): array
+    {
+        return [];
+    }
+
+    private function calculateOrder(CheckoutCalculation $calculator, int $actor, array $data): array
+    {
+        $party = isset($data['party']) ? (int) $data['party'] : null;
+        if (isset($data['brand'])) {
+            return $calculator->calculate($actor, $data['items'], $data['payment'], $party, $data['channel'], (int) $data['brand']);
+        }
+
+        return $calculator->calculate($actor, $data['items'], $data['payment'], $party, $data['channel']);
+    }
+
+    protected function requireCheckoutMenu(int $actor, string $path): void
     {
         abort_unless(in_array($path, $this->menuPaths($actor), true), 403);
     }
@@ -185,7 +273,11 @@ class ShopController
         $items = array_map(fn ($line) => [
             'productId' => (int) $line['productId'], 'unitId' => (int) $line['unitId'], 'quantity' => (int) $line['quantity'],
         ], $data['items']);
-        return hash('sha256', $this->checkoutJson([$items, $data['payment'], $data['notes'] ?? null, $data['channel'], (int) ($data['party'] ?? 0)]));
+        $scope = [$items, $data['payment'], $data['notes'] ?? null, $data['channel'], (int) ($data['party'] ?? 0)];
+        if (isset($data['brand'])) {
+            $scope[] = (int) $data['brand'];
+        }
+        return hash('sha256', $this->checkoutJson($scope));
     }
 
     private function checkoutJson(array $data): string
@@ -204,7 +296,7 @@ class ShopController
         ];
     }
 
-    private function checkoutOperation(callable $operation): mixed
+    protected function checkoutOperation(callable $operation): mixed
     {
         try {
             return $operation();
@@ -370,7 +462,7 @@ class ShopController
         ]);
     }
 
-    private function banners(): array
+    protected function banners(): array
     {
         $disk = Storage::disk('local');
 
@@ -454,17 +546,7 @@ class ShopController
         [$items, $units] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
         $row = $items[0] ?? null;
         abort_unless($row && (int) $row->IsActive === 1, 404);
-        [$price, $gifts, $discounts] = array_pad(
-            DB::selectResultSets('EXEC dbo.sp_GetCommerceShopProductOffers ?', [$product]),
-            3, [],
-        );
-        abort_unless($price, 404);
-        $offer = function ($rule): array {
-            return array_replace((array) $rule, [
-                'Tiers' => json_decode($rule->Tiers, true, 512, JSON_THROW_ON_ERROR),
-                'RestrictedCustomer' => (int) $rule->RestrictedCustomer === 1,
-            ]);
-        };
+        $offers = $this->productOffers($product);
         [$types] = DB::selectResultSets('EXEC dbo.sp_GetPackagingTypes');
         $orderableTypes = collect($types)->filter(fn ($type) => (int) $type->IsActive === 1)->pluck('PackagingTypeID');
         $images = collect(DB::select('EXEC dbo.sp_GetCommerceProductFiles ?', [$product]))
@@ -474,16 +556,35 @@ class ShopController
 
         return Inertia::render('Shop/Product', [
             'shopAccount' => $actor,
-            'gifts' => array_map($offer, $gifts),
-            'discounts' => array_map($offer, $discounts),
+            'gifts' => $offers['gifts'],
+            'discounts' => $offers['discounts'],
             'product' => [
                 'ProductID' => $product, 'Name' => $row->Name, 'ProductCode' => $row->ProductCode,
                 'Description' => $row->Description, 'Barcode' => $row->Barcode, 'ImageID' => $images->first(),
-                'BaseSaleAmount' => $price[0]->BaseSaleAmount,
+                'BaseSaleAmount' => $offers['price'],
                 'units' => collect($units)->filter(fn ($unit) => (int) $unit->CanOrder === 1 && $orderableTypes->contains($unit->PackagingTypeID))->values(),
                 'images' => $images,
             ],
         ]);
+    }
+
+    protected function productOffers(int $product): array
+    {
+        [$price, $gifts, $discounts] = array_pad(
+            DB::selectResultSets('EXEC dbo.sp_GetCommerceShopProductOffers ?', [$product]),
+            3, [],
+        );
+        abort_unless($price, 404);
+        $offer = static fn ($rule): array => array_replace((array) $rule, [
+            'Tiers' => json_decode($rule->Tiers, true, 512, JSON_THROW_ON_ERROR),
+            'RestrictedCustomer' => (int) $rule->RestrictedCustomer === 1,
+        ]);
+
+        return [
+            'price' => $price[0]->BaseSaleAmount,
+            'gifts' => array_map($offer, $gifts),
+            'discounts' => array_map($offer, $discounts),
+        ];
     }
 
     public function image(Request $request, int $product, int $file)
@@ -511,7 +612,7 @@ class ShopController
         ]);
     }
 
-    private function actor(Request $request): int
+    protected function actor(Request $request): int
     {
         $actor = (int) $request->user()->getAuthIdentifier();
         abort_unless(in_array('commerce/products', $this->menuPaths($actor), true), 403);
@@ -521,9 +622,6 @@ class ShopController
 
     private function menuPaths(int $actor): array
     {
-        return array_map(
-            fn ($menu) => trim((string) ($menu->Url ?? ''), '/'),
-            DB::select('EXEC dbo.sp_GetUserMenus @UserID=?', [$actor]),
-        );
+        return \App\Services\Commerce\CommerceMenuAccess::paths($actor);
     }
 }

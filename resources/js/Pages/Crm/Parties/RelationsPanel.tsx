@@ -307,7 +307,7 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
 
     return (
         <div>
-            {orderCustomer && <OrderCustomerAccess partyId={partyId} personId={Number(orderCustomer.PersonID)} name={orderCustomer.PersonName}
+            {orderCustomer && <OrderCustomerAccess partyId={partyId} personId={Number(orderCustomer.PersonID)} relationId={Number(orderCustomer.RelationID)} name={orderCustomer.PersonName}
                 onClose={() => setOrderCustomer(undefined)} />}
             {canManage ? (
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>

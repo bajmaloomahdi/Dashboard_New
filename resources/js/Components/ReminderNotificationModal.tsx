@@ -93,7 +93,6 @@ export default function ReminderNotificationModal({ reminder, queueCount, acknow
             footer={null}
             styles={{
                 mask: { background: 'rgba(17, 24, 39, 0.45)', backdropFilter: 'blur(2px)' },
-                content: { padding: 0, overflow: 'hidden', borderRadius: 18 },
             }}
         >
             <div className="reminder-pop" onPointerDown={onInteract} onMouseEnter={onInteract} onFocus={onInteract}>

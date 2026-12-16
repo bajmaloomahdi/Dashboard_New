@@ -1,10 +1,12 @@
 import { withGridSorting } from '../Utils/gridSorting';
 import { useMemo, useState, useEffect } from 'react';
-import { Table, Input, Typography, Tag, Empty } from 'antd';
+import { Input, Space, Typography, Tag, Empty } from 'antd';
 import { SearchOutlined, LoadingOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { applyGridColumnSettings, useGridColumnSettings } from './GridColumnSettings';
 import { THEME, STYLES, TABLE_CLASS_NAME, TABLE_CSS, columnHelpers } from '../theme';
+import GridTable from './GridTable';
+import { GridThemeBoundary, GridThemeButton } from './GridTheme';
 
 const { Text } = Typography;
 
@@ -124,7 +126,7 @@ export default function DataGrid({
                     if (isDate) return <span style={STYLES.dateBadge}>{columnHelpers.formatDate(value)}</span>;
                     if (isCode) return <span style={STYLES.codeBadge}>{String(value)}</span>;
                     if (isNumeric) return <span style={STYLES.numberBadge}>{columnHelpers.formatNumber(value)}</span>;
-                    return <span style={{ color: THEME.textPrimary }}>{String(value)}</span>;
+                    return <span>{String(value)}</span>;
                 },
             });
         });
@@ -138,9 +140,9 @@ export default function DataGrid({
     const columnSettings = useGridColumnSettings(gridKey, sortableColumns.map((column) => String(column.key)));
 
     return (
-        <>
-            {columnSettings.control}
-            <Table
+        <GridThemeBoundary>
+            <Space size={8} wrap style={{ marginBottom: 8 }}>{columnSettings.control}<GridThemeButton /></Space>
+            <GridTable themeControl={false}
                 className={TABLE_CLASS_NAME}
                 columns={applyGridColumnSettings(sortableColumns, columnSettings)}
                 dataSource={filteredData.map((row, index) => ({ ...row, __key: index }))}
@@ -196,6 +198,6 @@ export default function DataGrid({
             />
 
             <style>{TABLE_CSS + '.row-clickable { cursor: pointer; }'}</style>
-        </>
+        </GridThemeBoundary>
     );
 }

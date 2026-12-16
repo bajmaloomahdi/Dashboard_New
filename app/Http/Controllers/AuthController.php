@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -82,17 +83,33 @@ class AuthController extends Controller
             return back()->withErrors(['UserName' => 'نام کاربری یا کلمه عبور اشتباه است.']);
         }
 
+        $user = User::find($user_data['UserID']);
+        if (! $user || ! $user->canLogin() || ! hash_equals($user_data['PasswordHash'], $user->PasswordHash)) {
+            return back()->withErrors(['UserName' => 'دسترسی حساب تغییر کرده است. دوباره وارد شوید.']);
+        }
+
         // ✅ اجرای SP برای ثبت لاگین موفق
         DB::statement(
             'EXEC sp_UpdateLoginStatus @UserID = ?, @Success = 1, @IPAddress = ?',
             [$user_data['UserID'], $request->ip()]
         );
 
-        // پیدا کردن Model User برای Auth::login
-        $user = \App\Models\User::find($user_data['UserID']);
-        
         Auth::login($user);
         $request->session()->regenerate();
+        $request->session()->put(User::SESSION_VERSION_KEY, $user->SessionVersion);
+
+        $visitor = $request->routeIs('visitor.login.submit');
+        if ($user->MustChangePassword) {
+            $request->session()->forget('url.intended');
+            $request->session()->put('auth.password_change_visitor', $visitor);
+
+            return redirect()->route('profile.change-password');
+        }
+
+        if ($visitor) {
+            $request->session()->forget('url.intended');
+            return redirect()->route('visitor.app');
+        }
 
         return redirect()->intended(route('dashboard'));
     }
@@ -105,6 +122,6 @@ class AuthController extends Controller
         Auth::logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
-        return redirect()->route('login');
+        return redirect()->route($request->routeIs('visitor.logout') ? 'visitor.login' : 'login');
     }
 }

@@ -1,0 +1,24 @@
+diff --git a/node_modules/@rc-component/picker/es/PickerPanel/index.d.ts b/node_modules/@rc-component/picker/es/PickerPanel/index.d.ts
+--- a/node_modules/@rc-component/picker/es/PickerPanel/index.d.ts
++++ b/node_modules/@rc-component/picker/es/PickerPanel/index.d.ts
+@@ -37,7 +37,7 @@
+     /** @private This is internal usage. Do not use in your production env */
+     hideHeader?: boolean;
+ }
+-export interface SinglePickerPanelProps<DateType extends object = any> extends BasePickerPanelProps<DateType> {
++export interface SinglePickerPanelProps<DateType extends object = any> extends Omit<BasePickerPanelProps<DateType>, 'defaultValue'> {
+     multiple?: false;
+     defaultValue?: DateType | null;
+     value?: DateType | null;
+diff --git a/node_modules/@rc-component/picker/lib/PickerPanel/index.d.ts b/node_modules/@rc-component/picker/lib/PickerPanel/index.d.ts
+--- a/node_modules/@rc-component/picker/lib/PickerPanel/index.d.ts
++++ b/node_modules/@rc-component/picker/lib/PickerPanel/index.d.ts
+@@ -37,7 +37,7 @@
+     /** @private This is internal usage. Do not use in your production env */
+     hideHeader?: boolean;
+ }
+-export interface SinglePickerPanelProps<DateType extends object = any> extends BasePickerPanelProps<DateType> {
++export interface SinglePickerPanelProps<DateType extends object = any> extends Omit<BasePickerPanelProps<DateType>, 'defaultValue'> {
+     multiple?: false;
+     defaultValue?: DateType | null;
+     value?: DateType | null;

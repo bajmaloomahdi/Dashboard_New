@@ -213,26 +213,27 @@ class UserController extends Controller
             ->with('success', $response['Message']);
     }
 
-    /**
-     * بازنشانی پسورد کاربر به 123456
-     */
-    public function resetPassword(int $id)
+    public function resetPassword(Request $request, int $id)
     {
-        $passwordHash = Hash::make('123456');
+        abort_unless($request->expectsJson(), 406);
+        $temporaryPassword = bin2hex(random_bytes(16));
 
         $result = DB::select(
             'EXEC sp_ResetUserPassword @UserID = ?, @PasswordHash = ?, @ModifyUser = ?',
-            [$id, $passwordHash, Auth::id()]
+            [$id, Hash::make($temporaryPassword), Auth::id()]
         );
 
         $response = (array) ($result[0] ?? []);
 
         if (empty($response['Success'])) {
-            return back()->with('error', $response['Message'] ?? 'خطا در بازنشانی پسورد');
+            return response()->json(['message' => 'بازنشانی رمز انجام نشد.'], 422);
         }
 
-        return redirect()->route('users.index')
-            ->with('success', $response['Message']);
+        return response()->json(
+            ['temporaryPassword' => $temporaryPassword],
+            200,
+            ['Cache-Control' => 'private, no-store'],
+        );
     }
 
     /**

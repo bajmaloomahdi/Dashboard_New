@@ -34,6 +34,7 @@ export interface BrandCategoryRow {
 }
 
 interface BrandCategoriesPanelProps {
+    commercialBrandRevision?: number;
     partyId: number;
     items: BrandCategoryRow[];
     canManage: boolean;
@@ -65,7 +66,7 @@ const coversToday = (r: BrandCategoryRow, today: string) =>
  * برند اجباری؛ دسته و تاریخ‌ها اختیاری؛ درصد پیش‌فرض ۰. هر ردیفِ گرید کامل قابلِ ویرایش است.
  * یکتاییِ فعال (Party+Brand+Category) و سقفِ ۱۰۰٪ (فقط ردیف‌هایِ دارایِ دسته) مرجعشان SP است؛ پیامِ آن نمایش داده می‌شود.
  */
-export default function BrandCategoriesPanel({ partyId, items, canManage, canDelete = false, onChanged }: BrandCategoriesPanelProps) {
+export default function BrandCategoriesPanel({ partyId, items, canManage, canDelete = false, onChanged, commercialBrandRevision }: BrandCategoriesPanelProps) {
     const [draft, setDraft] = useState<Draft>(emptyDraft());
     const [editingId, setEditingId] = useState<number | null>(null);
     const [editDraft, setEditDraft] = useState<Draft>(emptyDraft());
@@ -83,11 +84,11 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
     useEffect(() => {
         if (!canManage) return;
         (async () => {
-            const [cats, brands] = await Promise.all([crmApi('/crm/product-categories-list'), crmApi('/crm/brands?isActive=1')]);
+            const [cats, brands] = await Promise.all([crmApi('/crm/product-categories-list'), crmApi(`/crm/parties/${partyId}/commercial-brands`)]);
             if (cats.ok && cats.success) setCategories(cats.items || []);
-            if (brands.ok && brands.success) setActiveBrands((brands.items || []).map((b: any) => ({ value: Number(b.BrandID), label: b.Name })));
+            if (brands.ok && brands.success) setActiveBrands((brands.items || []).map((b: { BrandID: number; BrandName: string }) => ({ value: Number(b.BrandID), label: b.BrandName })));
         })();
-    }, [canManage]);
+    }, [canManage, partyId, commercialBrandRevision]);
 
     /** گزینه‌هایِ برند: برندهایِ فعال + برندِ فعلیِ ردیف (اگر غیرفعال شده) تا مقدارِ فعلی از دست نرود */
     const brandOptionsFor = (currentId: number | null, currentName?: string) =>

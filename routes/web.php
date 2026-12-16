@@ -6,7 +6,9 @@ use App\Http\Controllers\Commerce\DiscountController;
 use App\Http\Controllers\Commerce\GiftController;
 use App\Http\Controllers\Commerce\OrderSimulatorController;
 use App\Http\Controllers\Commerce\PricingController;
+use App\Http\Controllers\Commerce\ReceivedOrderStatusController;
 use App\Http\Controllers\Commerce\ShopController;
+use App\Http\Controllers\Commerce\VisitorController;
 use App\Http\Controllers\Commerce\ProductController;
 use App\Http\Controllers\MasterParameterController;
 use App\Http\Controllers\MenuController;
@@ -36,6 +38,8 @@ use App\Http\Controllers\Crm\CrmContactController;
 use App\Http\Controllers\Crm\CrmDirectoryController;
 use App\Http\Controllers\Crm\CrmGeographyController;
 use App\Http\Controllers\Crm\GeoMapStatisticsController;
+use App\Services\Crm\GeographyAccess;
+use App\Http\Middleware\RequireMenuAccess;
 use App\Http\Controllers\Crm\CrmInteractionController;
 use App\Http\Controllers\Crm\CrmProductCategoryController;
 use App\Http\Controllers\Crm\CrmPartyClassificationController;
@@ -70,16 +74,39 @@ use App\Http\Controllers\Workflow\WorkflowVersionController;
 Route::middleware('guest')->group(function () {
     Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
     Route::post('/login', [AuthController::class, 'login']);
+    Route::post('/visitor/login', [AuthController::class, 'login'])->name('visitor.login.submit');
+});
+
+Route::redirect('/visitor', '/visitor/app')->name('visitor.root');
+Route::get('/visitor/login', [VisitorController::class, 'login'])->name('visitor.login');
+Route::get('/visitor/manifest.webmanifest', fn () => response()->file(
+    public_path('visitor-assets/manifest.webmanifest'),
+    ['Content-Type' => 'application/manifest+json; charset=UTF-8'],
+))->name('visitor.manifest');
+Route::prefix('visitor')->name('visitor.')->middleware('auth')->controller(VisitorController::class)->group(function () {
+    Route::get('/app', 'screen')->name('app');
+    Route::get('/catalog', 'products')->name('catalog');
+    Route::get('/customers', 'customers')->name('customers');
+    Route::get('/customers/recent', 'recentCustomers')->name('customers.recent');
+    Route::get('/orders', 'history')->name('orders');
+    Route::get('/orders/purchases', 'recentPurchases')->name('orders.purchases');
+    Route::get('/orders/{order}/repeat', 'repeatOrder')->whereNumber('order')->name('orders.repeat');
+    Route::get('/notifications', 'notifications')->name('notifications');
+    Route::get('/banners/{banner}', 'bannerImage')->name('banner');
+    Route::get('/brands/{brand}/logo', 'brandLogo')->whereNumber('brand')->name('logo');
+    Route::get('/products/{product}/images', 'productImages')->whereNumber('product')->name('images');
+    Route::get('/products/{product}/images/{file}', 'image')->whereNumber(['product', 'file'])->name('image');
+    Route::get('/products/{product}/offers', 'offers')->whereNumber('product')->name('offers');
+    Route::post('/calculate', 'calculateCheckout')->name('calculate');
+    Route::post('/confirm', 'confirmCheckout')->name('confirm');
+    Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 });
 
 // --- مسیرهای احراز هویت‌شده ---
 Route::middleware('auth')->group(function () {
     Route::get('/geo-map', function () {
-        abort_unless(app()->environment(['local', 'development', 'testing']), 404);
-        $menus = DB::select('EXEC dbo.sp_GetUserMenus @UserID = ?', [auth()->id()]);
-        abort_unless(collect($menus)->contains(
-            fn ($menu) => trim((string) ($menu->Url ?? ''), '/') === 'geo-map'
-        ), 403);
+        abort_unless(GeographyAccess::mapEnabled(), 404);
+        abort_unless(GeographyAccess::canViewMap((int) auth()->id()), 403);
 
         return \Inertia\Inertia::render('GeoMap/Index');
     })->name('geo-map.preview');
@@ -113,6 +140,10 @@ Route::middleware('auth')->group(function () {
         Route::post('/confirm', 'confirmCheckout')->name('commerce.checkout.confirm');
     });
     Route::get('/commerce/received-orders', [ShopController::class, 'receivedOrders'])->name('commerce.received-orders');
+    Route::get('/commerce/received-orders/{order}', [ReceivedOrderStatusController::class, 'show'])
+        ->where('order', '[1-9][0-9]{0,18}')->name('commerce.received-orders.show');
+    Route::patch('/commerce/received-orders/{order}/status', [ReceivedOrderStatusController::class, 'update'])
+        ->where('order', '[1-9][0-9]{0,18}')->name('commerce.received-orders.status');
     Route::prefix('commerce/order-simulator')->controller(OrderSimulatorController::class)->group(function () {
         Route::get('/', 'page')->name('commerce.order-simulator');
         Route::get('/lookups', 'lookups');
@@ -227,7 +258,7 @@ Route::middleware('auth')->group(function () {
     })->name('dashboard');
 
     // کاربران
-    Route::prefix('users')->name('users.')->group(function () {
+    Route::prefix('users')->name('users.')->middleware(RequireMenuAccess::class.':users')->group(function () {
         Route::get('/', [UserController::class, 'index'])->name('index');
         Route::get('/crm-options', [UserController::class, 'crmOptions'])->name('crm-options');
         Route::post('/', [UserController::class, 'store'])->name('store');
@@ -236,14 +267,12 @@ Route::middleware('auth')->group(function () {
         Route::get('/{id}/roles', [UserController::class, 'roles'])->name('roles');
         Route::post('/{id}/roles', [UserController::class, 'saveRoles'])->name('save-roles');
         Route::post('/{id}/reset-password', [UserController::class, 'resetPassword'])->name('reset-password');
+        Route::get('/{id}/positions', [UserPositionController::class, 'index'])->name('positions.index');
+        Route::post('/{id}/positions', [UserPositionController::class, 'store'])->name('positions.store');
     });
 
-    // سمت‌های کاربران
-    Route::get('users/{id}/positions', [UserPositionController::class, 'index'])->name('users.positions.index');
-    Route::post('users/{id}/positions', [UserPositionController::class, 'store'])->name('users.positions.store');
-
     // نقش‌ها
-    Route::prefix('roles')->name('roles.')->group(function () {
+    Route::prefix('roles')->name('roles.')->middleware(RequireMenuAccess::class.':roles')->group(function () {
         Route::get('/', [RoleController::class, 'index'])->name('index');
         Route::post('/', [RoleController::class, 'store'])->name('store');
         Route::put('/{id}', [RoleController::class, 'update'])->name('update');
@@ -257,7 +286,7 @@ Route::middleware('auth')->group(function () {
     });
 
     // منوها
-    Route::prefix('menus')->name('menus.')->group(function () {
+    Route::prefix('menus')->name('menus.')->middleware(RequireMenuAccess::class.':menus')->group(function () {
         Route::get('/', [MenuController::class, 'index'])->name('index');
         Route::get('/parent-options', [MenuController::class, 'parentOptions'])->name('parent-options');
         Route::post('/', [MenuController::class, 'store'])->name('store');
@@ -266,7 +295,7 @@ Route::middleware('auth')->group(function () {
     });
 
     // پارامترهای پایه
-    Route::prefix('master-parameters')->name('master-parameters.')->group(function () {
+    Route::prefix('master-parameters')->name('master-parameters.')->middleware(RequireMenuAccess::class.':master-parameters')->group(function () {
         Route::get('/', [MasterParameterController::class, 'index'])->name('index');
         Route::post('/', [MasterParameterController::class, 'store'])->name('store');
         Route::put('/{id}', [MasterParameterController::class, 'update'])->name('update');
@@ -300,13 +329,16 @@ Route::middleware('auth')->group(function () {
     });
 
     // واحدهای سازمانی
-    Route::get('organizational-units', [OrganizationalUnitController::class, 'index'])->name('organizational-units.index');
-    Route::post('organizational-units', [OrganizationalUnitController::class, 'store'])->name('organizational-units.store');
-    Route::put('organizational-units/{unit}', [OrganizationalUnitController::class, 'update'])->name('organizational-units.update');
-    Route::post('organizational-units/{unit}/toggle', [OrganizationalUnitController::class, 'toggleActive'])->name('organizational-units.toggle');
+    Route::prefix('organizational-units')->name('organizational-units.')->controller(OrganizationalUnitController::class)
+        ->middleware(RequireMenuAccess::class.':organizational-units')->group(function () {
+            Route::get('/', 'index')->name('index');
+            Route::post('/', 'store')->name('store');
+            Route::put('/{unit}', 'update')->name('update');
+            Route::post('/{unit}/toggle', 'toggleActive')->name('toggle');
+        });
 
     // سمت‌ها
-    Route::controller(PositionController::class)->group(function () {
+    Route::controller(PositionController::class)->middleware(RequireMenuAccess::class.':positions')->group(function () {
         Route::get('positions', 'index')->name('positions.index');
         Route::post('positions', 'store')->name('positions.store');
         Route::put('positions/{position}', 'update')->name('positions.update');
@@ -314,16 +346,22 @@ Route::middleware('auth')->group(function () {
     });
 
     // انواع پیام
-    Route::get('message-types', [MessageTypeController::class, 'index'])->name('message-types.index');
-    Route::post('message-types', [MessageTypeController::class, 'store'])->name('message-types.store');
-    Route::put('message-types/{id}', [MessageTypeController::class, 'update'])->name('message-types.update');
-    Route::post('message-types/{id}/toggle', [MessageTypeController::class, 'toggleActive'])->name('message-types.toggle');
+    Route::prefix('message-types')->name('message-types.')->controller(MessageTypeController::class)
+        ->middleware(RequireMenuAccess::class.':message-types')->group(function () {
+            Route::get('/', 'index')->name('index');
+            Route::post('/', 'store')->name('store');
+            Route::put('/{id}', 'update')->name('update');
+            Route::post('/{id}/toggle', 'toggleActive')->name('toggle');
+        });
 
     // وضعیت‌های پیام
-    Route::get('message-statuses', [MessageStatusController::class, 'index'])->name('message-statuses.index');
-    Route::post('message-statuses', [MessageStatusController::class, 'store'])->name('message-statuses.store');
-    Route::put('message-statuses/{id}', [MessageStatusController::class, 'update'])->name('message-statuses.update');
-    Route::post('message-statuses/{id}/toggle', [MessageStatusController::class, 'toggleActive'])->name('message-statuses.toggle');
+    Route::prefix('message-statuses')->name('message-statuses.')->controller(MessageStatusController::class)
+        ->middleware(RequireMenuAccess::class.':message-statuses')->group(function () {
+            Route::get('/', 'index')->name('index');
+            Route::post('/', 'store')->name('store');
+            Route::put('/{id}', 'update')->name('update');
+            Route::post('/{id}/toggle', 'toggleActive')->name('toggle');
+        });
 
     // پیام‌ها
     Route::get('messages', [MessageController::class, 'index'])->name('messages.index');
@@ -339,6 +377,7 @@ Route::middleware('auth')->group(function () {
     Route::get('notifications/snoozes/due', [NotificationSnoozeController::class, 'due'])->name('notifications.snoozes.due');
     Route::post('notifications/snoozes/{id}/shown', [NotificationSnoozeController::class, 'shown'])->whereNumber('id')->name('notifications.snoozes.shown');
     Route::get('messages/{id}',[MessageController::class, 'show'])->name('messages.show');
+    Route::post('messages/{id}/seen', [MessageController::class, 'markSeen'])->name('messages.seen');
     Route::post('messages/{id}/status', [MessageController::class, 'changeStatus'])->name('messages.change-status');
     Route::post('messages/{id}/forward', [MessageController::class, 'forward'])->name('messages.forward');
     Route::post('messages/{id}/comment', [MessageController::class, 'addComment'])->name('messages.comment');
@@ -362,10 +401,13 @@ Route::middleware('auth')->group(function () {
 
 
     // اولویت‌های پیام
-    Route::get('msg-priorities', [MsgPriorityController::class, 'index'])->name('msg-priorities.index');
-    Route::post('msg-priorities', [MsgPriorityController::class, 'store'])->name('msg-priorities.store');
-    Route::put('msg-priorities/{id}', [MsgPriorityController::class, 'update'])->name('msg-priorities.update');
-    Route::post('msg-priorities/{id}/toggle', [MsgPriorityController::class, 'toggleActive'])->name('msg-priorities.toggle');
+    Route::prefix('msg-priorities')->name('msg-priorities.')->controller(MsgPriorityController::class)
+        ->middleware(RequireMenuAccess::class.':msg-priorities')->group(function () {
+            Route::get('/', 'index')->name('index');
+            Route::post('/', 'store')->name('store');
+            Route::put('/{id}', 'update')->name('update');
+            Route::post('/{id}/toggle', 'toggleActive')->name('toggle');
+        });
 
 
     // ───────────────────────── پروژه‌ها ─────────────────────────
@@ -715,6 +757,10 @@ Route::middleware('auth')->group(function () {
             ->whereNumber('brandId')->name('brands.toggle');
         // سهمِ برند در دستهٔ محصول — فقط از تبِ «برندها»ی جزئیاتِ طرف‌حساب
         Route::get('party-brand-categories', [CrmPartyController::class, 'brandCategoriesIndex'])->name('party-brand-categories.index'); // ?partyId=
+        Route::get('parties/{partyId}/commercial-brands', [CrmPartyController::class, 'commercialBrandsIndex'])
+            ->whereNumber('partyId')->name('parties.commercial-brands.index');
+        Route::post('parties/{partyId}/commercial-brands', [CrmPartyController::class, 'commercialBrandsStore'])
+            ->whereNumber('partyId')->name('parties.commercial-brands.store');
         Route::post('party-brand-categories', [CrmPartyController::class, 'brandCategoriesStore'])->name('party-brand-categories.store');
         Route::post('party-brand-categories/{partyBrandCategoryId}/toggle', [CrmPartyController::class, 'brandCategoriesToggle'])
             ->whereNumber('partyBrandCategoryId')->name('party-brand-categories.toggle');
@@ -783,18 +829,24 @@ Route::middleware('auth')->group(function () {
         Route::get('relations', [CrmPersonController::class, 'relationsIndex'])->name('relations.index'); // ?partyId=
         Route::get('relations/{relationId}/roles', [CrmPersonController::class, 'relationRoles'])
             ->whereNumber('relationId')->name('relations.roles');
+        Route::get('relations/{relationId}/commercial-access', [\App\Http\Controllers\Crm\CrmOrderCustomerAccessController::class, 'operatorAccess'])
+            ->whereNumber('relationId')->name('relations.commercial-access.show');
+        Route::post('relations/{relationId}/commercial-access', [\App\Http\Controllers\Crm\CrmOrderCustomerAccessController::class, 'saveOperatorAccess'])
+            ->whereNumber('relationId')->name('relations.commercial-access.save');
         Route::post('relations', [CrmPersonController::class, 'relationsStore'])->name('relations.store');
         Route::post('relations/{relationId}/toggle', [CrmPersonController::class, 'relationsToggle'])
             ->whereNumber('relationId')->name('relations.toggle');
     });
 
     // تنظیمات شرکت
-    Route::get('company', [CompanyController::class, 'index'])->name('company.index');
-    Route::post('company', [CompanyController::class, 'store'])->name('company.store');
+    Route::middleware(RequireMenuAccess::class.':company')->group(function () {
+        Route::get('company', [CompanyController::class, 'index'])->name('company.index');
+        Route::post('company', [CompanyController::class, 'store'])->name('company.store');
+    });
 
     // پروفایل
     Route::get('/change-password', [ProfileController::class, 'showChangePassword'])->name('profile.change-password');
-    Route::post('/change-password', [ProfileController::class, 'changePassword']);
+    Route::post('/change-password', [ProfileController::class, 'changePassword'])->name('profile.change-password.update');
 
     // خروج
     Route::post('/logout', [AuthController::class, 'logout'])->name('logout');

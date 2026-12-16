@@ -1,3 +1,4 @@
+import { requestForm as api } from '../../Utils/formRequest';
 import { Confirmation } from '../../Components/Confirmation';
 import { useEffect, useState } from 'react';
 import { Drawer, List, Button, Empty, Spin, Tag, Space, Typography, Form, Input, Select, TimePicker, Divider } from 'antd';
@@ -22,27 +23,6 @@ interface RemindersDrawerProps {
     users: UserOption[];
     permissions: CalendarPermission[];
     currentUserId: number;
-}
-
-function getXsrfToken(): string {
-    const m = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-    return m ? decodeURIComponent(m[1]) : '';
-}
-
-async function api(url: string, method: string, body?: any) {
-    const res = await fetch(url, {
-        method,
-        headers: {
-            'X-XSRF-TOKEN': getXsrfToken(),
-            'X-Requested-With': 'XMLHttpRequest',
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-        },
-        credentials: 'same-origin',
-        body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    return { success: !!data.success, message: data.message || (res.ok ? 'انجام شد.' : 'خطا در ارتباط با سرور') };
 }
 
 export default function RemindersDrawer({ open, onClose, users, permissions, currentUserId }: RemindersDrawerProps) {

@@ -62,6 +62,11 @@ class CommerceOrderSimulatorTest extends TestCase
     {
         $user = new User;
         $user->UserID = 42;
+        $user->IsActive = true;
         $this->actingAs($user);
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
+            ->andReturn(array_map(fn ($code) => (object) ['PermissionCode' => $code], [
+                'COMMERCE_ORDER_SIMULATOR_VIEW', 'COMMERCE_PRICING_VIEW', 'COMMERCE_GIFT_VIEW', 'COMMERCE_DISCOUNT_VIEW',
+            ]));
     }
 }

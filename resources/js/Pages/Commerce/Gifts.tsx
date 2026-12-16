@@ -1,7 +1,8 @@
 import { DocumentFilterHeader, emptyDocumentFilters, type DocumentFilterOptions } from './DocumentFilterHeader';
 import { GiftOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Steps, Switch, Table, Tabs, Tag, TreeSelect, message } from 'antd';
+import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Steps, Switch, Tabs, Tag, TreeSelect, message } from 'antd';
+import Table from '../../Components/GridTable';
 import type { TableProps } from 'antd';
 import axios from 'axios';
 import { useEffect, useState } from 'react';

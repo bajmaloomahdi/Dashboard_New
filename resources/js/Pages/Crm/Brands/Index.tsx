@@ -77,7 +77,7 @@ export default function CrmBrandsIndex() {
     });
     const notify = (type: NotificationType, message: string) => setNotification({ open: true, type, message });
 
-    const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isFirstRender = useRef(true);
 
     const reload = async () => {

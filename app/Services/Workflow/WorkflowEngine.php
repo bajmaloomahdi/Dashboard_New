@@ -68,6 +68,7 @@ class WorkflowEngine
             'entityUnitId'      => $req->entityUnitId ?? $resolver->unitId($req->entityType, $req->entityId),
             'entityTitle'       => $resolver->title($req->entityType, $req->entityId),
             'preCreatedMessageId' => $req->preCreatedMessageId,
+            'letterTemplateId'   => $req->letterTemplateId,
         ];
 
         // Validate/Cast قبل از Transaction — Contextِ نامعتبر نباید هرگز Instanceِ
@@ -153,6 +154,7 @@ class WorkflowEngine
         ?array $copyUserIds = null,
         ?string $copyDescription = null,
         array $formValues = [],
+        ?int $letterTemplateId = null,
     ): EngineResult {
         $preview = $this->previewAssignment($definitionId, $startedByUserId);
 
@@ -169,11 +171,11 @@ class WorkflowEngine
         if ($rules['deferred']) {
             return $this->startDeferredTaskMessage(
                 $definitionId, $startedByUserId, $subject, $messageText, $priorityId, $dueDate,
-                $copyUserIds, $copyDescription, $formValues, (int) $preview['versionId']
+                $copyUserIds, $copyDescription, $formValues, (int) $preview['versionId'], $letterTemplateId,
             );
         }
 
-        return DB::transaction(function () use ($definitionId, $startedByUserId, $subject, $messageText, $priorityId, $dueDate, $copyUserIds, $copyDescription, $preview) {
+        return DB::transaction(function () use ($definitionId, $startedByUserId, $subject, $messageText, $priorityId, $dueDate, $copyUserIds, $copyDescription, $preview, $letterTemplateId) {
             $assigneeUserIds = array_map(fn ($u) => (int) $u['userId'], $preview['users']);
 
             $msg = $this->store->createTaskMessage([
@@ -194,8 +196,8 @@ class WorkflowEngine
                 entityId: $messageId,
                 startedByUserId: $startedByUserId,
                 definitionId: $definitionId,
-                context: [],
                 preCreatedMessageId: $messageId,
+                letterTemplateId: $letterTemplateId,
             ));
 
             // دفاعی: انجام‌دهندگانِ ثبت‌شدهٔ Task (حلِ مجددِ Engine) باید دقیقاً همان کسانی باشند که
@@ -239,12 +241,13 @@ class WorkflowEngine
         ?string $copyDescription,
         array $formValues,
         int $versionId,
+        ?int $letterTemplateId,
     ): EngineResult {
         $context = $this->contextBuilder->extractRelevantContext($versionId, $formValues);
 
         return DB::transaction(function () use (
             $definitionId, $startedByUserId, $subject, $messageText, $priorityId, $dueDate,
-            $copyUserIds, $copyDescription, $context
+            $copyUserIds, $copyDescription, $context, $letterTemplateId
         ) {
             $msg = $this->store->createTaskMessage([
                 'subject'          => $subject,
@@ -267,6 +270,7 @@ class WorkflowEngine
                 definitionId: $definitionId,
                 context: $context,
                 preCreatedMessageId: $messageId,
+                letterTemplateId: $letterTemplateId,
             ));
         });
     }

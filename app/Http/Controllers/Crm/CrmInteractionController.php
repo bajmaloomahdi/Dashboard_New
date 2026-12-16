@@ -75,13 +75,38 @@ class CrmInteractionController extends CrmApiController
             'status' => 'nullable|string|max:20',
             'followUpOfId' => 'nullable|integer|exists:CrmInteractions,InteractionID',
             'ownerUserId' => 'nullable|integer|exists:Users,UserID',
+            'requestId' => 'nullable|uuid',
+            'expectedVersion' => 'nullable|date',
+            'followUp' => 'sometimes|array:interactionTypeId,subject,description,interactionDate,requestId',
+            'followUp.interactionTypeId' => 'required_with:followUp|integer',
+            'followUp.subject' => 'required_with:followUp|string|max:200',
+            'followUp.description' => 'nullable|string',
+            'followUp.interactionDate' => 'required_with:followUp|date',
+            'followUp.requestId' => 'required_with:followUp|uuid|different:requestId',
         ], [
             'partyId.required_without' => 'طرف‌حساب یا فردِ مرتبطِ تعامل باید مشخص باشد.',
             'personId.required_without' => 'طرف‌حساب یا فردِ مرتبطِ تعامل باید مشخص باشد.',
         ]);
 
         return $this->runCrm(function () use ($validated) {
-            $res = $this->parties->saveInteraction($validated, $this->actorId());
+            $actor = $this->actorId();
+            if (! isset($validated['followUp'])) {
+                $res = $this->parties->saveInteraction($validated, $actor);
+
+                return ['message' => $res->Message ?? 'تعامل ذخیره شد.', 'interactionId' => (int) $res->InteractionID];
+            }
+            if (isset($validated['interactionId']) || ! isset($validated['requestId'])) {
+                throw new CrmValidationException('پیگیری همراه باید در درخواست ثبت تعامل جدید ارسال شود.');
+            }
+            $res = DB::transaction(function () use ($validated, $actor) {
+                $interaction = $this->parties->saveInteraction($validated, $actor);
+                $this->parties->saveInteraction($validated['followUp'] + [
+                    ...array_intersect_key($validated, array_flip(['partyId', 'personId', 'projectId', 'ownerUserId'])),
+                    'followUpOfId' => (int) $interaction->InteractionID,
+                ], $actor);
+
+                return $interaction;
+            });
 
             return ['message' => $res->Message ?? 'تعامل ذخیره شد.', 'interactionId' => (int) $res->InteractionID];
         });
@@ -110,12 +135,14 @@ class CrmInteractionController extends CrmApiController
         });
     }
 
-    public function toggleActive(int $interactionId)
+    public function toggleActive(Request $request, int $interactionId)
     {
         $this->authorizeCrm(self::PERM_MANAGE);
 
-        return $this->runCrm(function () use ($interactionId) {
-            $res = $this->parties->toggleInteractionActive($interactionId, $this->actorId());
+        $validated = $request->validate(['isActive' => 'sometimes|boolean']);
+
+        return $this->runCrm(function () use ($interactionId, $validated) {
+            $res = $this->parties->toggleInteractionActive($interactionId, $this->actorId(), $validated['isActive'] ?? null);
 
             return ['message' => $res->Message ?? 'وضعیتِ تعامل تغییر کرد.'];
         });

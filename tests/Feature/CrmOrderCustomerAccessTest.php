@@ -31,12 +31,24 @@ class CrmOrderCustomerAccessTest extends TestCase
         $user->UserID = 42;
         $this->actingAs($user);
 
+        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetUserMenus @UserID=?', [42])
+            ->andReturn([(object) ['Url' => '/commerce/checkout']]);
         DB::shouldReceive('select')->once()
             ->with('EXEC dbo.sp_Crm_GetAuthorizedOrderCustomers ?,?,?,?', [42, '9', '15', null])
             ->andReturn([]);
 
         $this->getJson('/crm/order-customers?brand=9&party=15&actor=99&person=99')
             ->assertOk()->assertExactJson(['items' => []]);
+    }
+
+    public function test_customer_lookup_requires_order_entry_permission(): void
+    {
+        $user = new User;
+        $user->UserID = 42;
+        $this->actingAs($user);
+        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetUserMenus @UserID=?', [42])->andReturn([]);
+
+        $this->getJson('/crm/order-customers?brand=9&party=15')->assertForbidden();
     }
 
     public function test_rule_save_supports_all_brands_and_batches_selected_brands(): void

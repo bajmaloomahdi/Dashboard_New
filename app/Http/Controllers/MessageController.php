@@ -11,6 +11,8 @@ use App\Services\Message\MessageComposer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Log;
 use App\Services\AttachmentBatch;
 use Inertia\Inertia;
@@ -59,85 +61,90 @@ class MessageController extends Controller
 
     public function index(Request $request, string $mode = 'inbox')
     {
-        $userId = Auth::id();
-        $modeValue = $mode === 'sent' ? 2 : 1;
-
-        $searchText = $request->input('search');
-        $messageTypeId = $request->input('message_type_id');
-        $messageStatusId = $request->input('message_status_id');
-        $msgPriorityId = $request->input('msg_priority_id');
-
-        $messages = DB::select(
-            'EXEC sp_GetMessages @UserID = ?, @Mode = ?, @IsArchive = 0, @SearchText = ?, @MessageTypeID = ?, @MessageStatusID = ?, @msgPriorityID = ?',
-            [
-                $userId,
-                $modeValue,
-                $searchText ?: null,
-                $messageTypeId !== null && $messageTypeId !== '' ? (int) $messageTypeId : null,
-                $messageStatusId !== null && $messageStatusId !== '' ? (int) $messageStatusId : null,
-                $msgPriorityId !== null && $msgPriorityId !== '' ? (int) $msgPriorityId : null,
-            ]
-        );
-
-        $messageTypes = DB::select('EXEC sp_GetMessageTypes @SearchText = NULL, @IsActive = 1');
-        $messageStatuses = DB::select('EXEC sp_GetMessageStatuses @SearchText = NULL, @IsActive = 1');
-        $priorities = $this->activePriorities();
-
-        return Inertia::render('Messages/Index', [
-            'messages' => $messages,
-            'mode' => $mode,
-            'messageTypes' => $messageTypes,
-            'messageStatuses' => $messageStatuses,
-            'priorities' => $priorities,
-            'filters' => [
-                'search' => $searchText,
-                'message_type_id' => $messageTypeId,
-                'message_status_id' => $messageStatusId,
-                'msg_priority_id' => $msgPriorityId,
-            ],
-        ]);
+        return $this->cartable($request, $mode === 'sent' ? 'sent' : 'inbox');
     }
 
     public function archive(Request $request)
     {
-        $userId = Auth::id();
+        return $this->cartable($request, 'archive');
+    }
 
-        $searchText = $request->input('search');
-        $messageTypeId = $request->input('message_type_id');
-        $messageStatusId = $request->input('message_status_id');
-        $msgPriorityId = $request->input('msg_priority_id');
-
-        $sql = 'EXEC dbo.sp_GetMessages @UserID = ?, @Mode = ?, @IsArchive = 1, @SearchText = ?, @MessageTypeID = ?, @MessageStatusID = ?, @msgPriorityID = ?';
-        $filters = [
-            $searchText ?: null,
-            $messageTypeId !== null && $messageTypeId !== '' ? (int) $messageTypeId : null,
-            $messageStatusId !== null && $messageStatusId !== '' ? (int) $messageStatusId : null,
-            $msgPriorityId !== null && $msgPriorityId !== '' ? (int) $msgPriorityId : null,
-        ];
-        $messages = collect(DB::select($sql, [$userId, 1, ...$filters]))
-            ->concat(DB::select($sql, [$userId, 2, ...$filters]))
-            ->unique('MessageID')
-            ->sortByDesc('CreateDate')
-            ->sortByDesc('PrioritySortOrder')
-            ->values()
-            ->all();
-
-        $messageTypes = DB::select('EXEC sp_GetMessageTypes @SearchText = NULL, @IsActive = 1');
-        $messageStatuses = DB::select('EXEC sp_GetMessageStatuses @SearchText = NULL, @IsActive = 1');
-        $priorities = $this->activePriorities();
-
-        return Inertia::render('Messages/Archive', [
-            'messages' => $messages,
-            'messageTypes' => $messageTypes,
-            'messageStatuses' => $messageStatuses,
-            'priorities' => $priorities,
-            'filters' => [
-                'search' => $searchText,
-                'message_type_id' => $messageTypeId,
-                'message_status_id' => $messageStatusId,
-                'msg_priority_id' => $msgPriorityId,
-            ],
+    private function cartable(Request $request, string $mode)
+    {
+        $filter = $request->validate([
+            'category' => 'sometimes|in:task,workflow,info',
+            'search' => 'nullable|string|max:200',
+            'templates' => 'sometimes|array|max:100',
+            'templates.*' => 'integer|min:1',
+            'statuses' => 'sometimes|array|max:100',
+            'statuses.*' => 'integer|min:1',
+            'priorities' => 'sometimes|array|max:100',
+            'priorities.*' => 'integer|min:1',
+            'open' => 'sometimes|boolean',
+            'page' => 'sometimes|integer|between:1,100000',
+            'size' => 'sometimes|integer|in:10,20,50,100',
+            'sort' => 'sometimes|in:date,template,subject,priority',
+            'ascending' => 'sometimes|boolean',
         ]);
+        $category = $filter['category'] ?? 'task';
+        $page = (int) ($filter['page'] ?? 1);
+        $size = (int) ($filter['size'] ?? 20);
+        $filter['ascending'] = $request->boolean('ascending');
+        $filter['open'] = $mode === 'archive' && $request->boolean('open');
+        $row = DB::selectOne(
+            'EXEC dbo.sp_GetPersonalCartablePage @UserID=?, @Mode=?, @Category=?, @Search=?,
+                @TemplateIDs=?, @StatusIDs=?, @PriorityIDs=?, @OpenOnly=?, @Page=?, @PageSize=?, @Sort=?, @Ascending=?',
+            [
+                Auth::id(), $mode, $category, $filter['search'] ?? null,
+                json_encode($filter['templates'] ?? [], JSON_THROW_ON_ERROR),
+                json_encode($filter['statuses'] ?? [], JSON_THROW_ON_ERROR),
+                json_encode($filter['priorities'] ?? [], JSON_THROW_ON_ERROR),
+                (int) $filter['open'], $page, $size, $filter['sort'] ?? 'date', (int) $filter['ascending'],
+            ],
+        );
+        $decode = fn (string $key): array => json_decode($row->$key ?? '[]', true, flags: JSON_THROW_ON_ERROR);
+        $messages = $decode('Items');
+        if ($mode === 'sent') {
+            foreach ($messages as &$message) {
+                $recipients = $message['Recipients'] ?? [];
+                $message['Recipients'] = is_string($recipients)
+                    ? json_decode($recipients, true, flags: JSON_THROW_ON_ERROR) ?? []
+                    : $recipients;
+            }
+            unset($message);
+        }
+
+        return Inertia::render('Messages/PersonalCartable', [
+            'mode' => $mode,
+            'category' => $category,
+            'messages' => $messages,
+            'counts' => $decode('Counts'),
+            'templates' => $decode('Templates'),
+            'statuses' => $decode('Statuses'),
+            'priorities' => $decode('Priorities'),
+            'total' => (int) $row->Total,
+            'page' => $page,
+            'size' => $size,
+            'filters' => $filter,
+        ]);
+    }
+
+    public function markSeen(Request $request, int $id)
+    {
+        $validated = $request->validate(['token' => 'required|string|max:2048']);
+        try {
+            [$messageId, $userId, $version, $notificationId] = explode(':', Crypt::decryptString($validated['token']));
+        } catch (DecryptException) {
+            abort(403);
+        }
+        abort_unless((int) $messageId === $id && (int) $userId === (int) Auth::id(), 403);
+
+        $result = DB::selectOne('EXEC dbo.sp_MarkPersonalCartableMessageSeen ?, ?, ?, ?', [
+            $userId, $id, $version, $notificationId,
+        ]);
+        abort_unless((bool) ($result->Accepted ?? false), 403);
+
+        return response()->noContent();
     }
 
     public function create()
@@ -226,6 +233,9 @@ class MessageController extends Controller
     public function show($id)
     {
         $id = (int) $id;
+        $state = DB::selectOne('EXEC dbo.sp_GetPersonalCartableMessageState ?, ?', [Auth::id(), $id]);
+        abort_unless($state !== null, 403, 'شما به این پیام دسترسی ندارید.');
+        $token = Crypt::encryptString(implode(':', [$id, Auth::id(), $state->Revision, $state->NotificationID]));
 
         $header = DB::select('EXEC dbo.sp_GetMessageHeader @MessageID = ?, @ViewerID = ?', [$id, Auth::id()]);
         $message = $header[0] ?? null;
@@ -234,15 +244,6 @@ class MessageController extends Controller
             return redirect()->route('messages.index')
                 ->with('error', 'پیام مورد نظر یافت نشد');
         }
-
-        // بدونِ این بررسی، هر کاربرِ احراز هویت‌شده‌ای با دانستنِ MessageID می‌توانست
-        // محتوایِ کاملِ هر پیامی (حتی بی‌ربط به خودش) را ببیند — همان قاعده‌ای که
-        // downloadAttachment/downloadCommentAttachment در همین فایل از قبل اعمال می‌کنند.
-        if (!$this->isMessageParticipant($id)) {
-            abort(403, 'شما به این پیام دسترسی ندارید.');
-        }
-
-        DB::statement('EXEC sp_MarkNotificationRead @UserID = ?, @MessageID = ?', [Auth::id(), $id]);
 
         $details = DB::select('EXEC sp_GetMessageDetailsList @MessageID = ?', [$id]);
         $copies = DB::select('EXEC sp_GetMessageCopiesList @MessageID = ?', [$id]);
@@ -280,6 +281,7 @@ class MessageController extends Controller
 
         return Inertia::render('Messages/Show', [
             'message' => $message,
+            'cartableSeenToken' => $token,
             'details' => $details,
             'copies' => $copies,
             'attachments' => $attachments,
@@ -321,7 +323,7 @@ class MessageController extends Controller
      */
     public function downloadAttachment(int $id, int $attachmentId)
     {
-        if (!$this->isMessageParticipant($id)) {
+        if (DB::selectOne('EXEC dbo.sp_GetPersonalCartableMessageState ?, ?', [Auth::id(), $id]) === null) {
             abort(403, 'شما به این پیام دسترسی ندارید.');
         }
 
@@ -340,7 +342,7 @@ class MessageController extends Controller
      */
     public function downloadCommentAttachment(int $id, int $commentId, int $attachmentId)
     {
-        if (!$this->isMessageParticipant($id)) {
+        if (DB::selectOne('EXEC dbo.sp_GetPersonalCartableMessageState ?, ?', [Auth::id(), $id]) === null) {
             abort(403, 'شما به این پیام دسترسی ندارید.');
         }
 

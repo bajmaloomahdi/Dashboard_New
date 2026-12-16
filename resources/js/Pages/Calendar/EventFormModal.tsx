@@ -1,4 +1,4 @@
-import { askConfirmation, showConfirmation } from '../../Components/Confirmation';
+import { askConfirmation } from '../../Components/Confirmation';
 import { useEffect, useRef, useState } from 'react';
 import { Modal, Form, Input, Select, Switch, Row, Col, Divider, Spin, Upload, Button, Checkbox, ColorPicker, Space, Tooltip, Tag } from 'antd';
 import { BgColorsOutlined, PaperClipOutlined, TagOutlined, UploadOutlined } from '@ant-design/icons';
@@ -11,6 +11,7 @@ import { WEEKDAY_LABELS_FA, toApiDateTime } from '../../Utils/jalaliCalendar';
 import { gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
 import { jalaliWeekIndex, parseWeekDays, recurrenceSummary } from './calendarUtils';
 import { normalizeForSearch } from '../../Utils/persianSearch';
+import { requestForm } from '../../Utils/formRequest';
 import EventAttachmentList, { EventAttachment, uploadEventAttachments } from './EventAttachments';
 import EventLinksFields, { EventLink } from './EventLinksFields';
 
@@ -67,27 +68,6 @@ const RECURRENCE_OPTIONS = [
     { value: 'YEARLY', label: 'سالانه' },
 ];
 
-function getXsrfToken(): string {
-    const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-    return match ? decodeURIComponent(match[1]) : '';
-}
-
-async function api(url: string, method: string, body?: any): Promise<{ success: boolean; message: string; [k: string]: any }> {
-    const res = await fetch(url, {
-        method,
-        headers: {
-            'X-XSRF-TOKEN': getXsrfToken(),
-            'X-Requested-With': 'XMLHttpRequest',
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-        },
-        credentials: 'same-origin',
-        body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    return { success: !!data.success, message: data.message || (res.ok ? 'عملیات انجام شد.' : 'خطا در ارتباط با سرور'), ...data };
-}
-
 interface FormValues {
     Title: string;
     Description?: string;
@@ -138,8 +118,11 @@ export default function EventFormModal({
     const pendingPalette = useRef(Promise.resolve());
     const savePalette = (colors: string[], names: Record<string, string>) => {
         pendingPalette.current = pendingPalette.current.then(async () => {
-            const result = await api('/calendar/color-palette', 'PUT', { customColors: colors, colorNames: names });
-            if (!result.success) throw new Error(result.message);
+            const result = await requestForm('/calendar/color-palette', 'PUT', { customColors: colors, colorNames: names });
+            if (!result.success) {
+                showNotification('error', result.message);
+                return;
+            }
             onPaletteSaved(names);
         }).catch(() => showNotification('error', 'ذخیرهٔ رنگ‌های شخصی انجام نشد.'));
     };
@@ -159,6 +142,7 @@ export default function EventFormModal({
     const manageableUnits = units.filter((u) => Number(u.CanManageEvents) === 1 || u.CanManageEvents === true);
     const [form] = Form.useForm<FormValues>();
     const [saving, setSaving] = useState(false);
+    const submitting = useRef(false);
     const [loadingDetail, setLoadingDetail] = useState(false);
     const [loadedEventId, setLoadedEventId] = useState<typeof eventId>(null);
     const seriesAnchor = useRef<string | null>(null);
@@ -343,11 +327,10 @@ export default function EventFormModal({
     }
 
     const handleSubmit = async () => {
-        if (isEdit && loadedEventId !== eventId) return;
+        if (submitting.current || (isEdit && loadedEventId !== eventId)) return;
+        submitting.current = true;
         try {
             const values = await form.validateFields();
-            setSaving(true);
-
             let singleOccurrence = false;
             if (isEdit && loadedRecurrenceType.current !== 'NONE') {
                 const applyToAll = await askConfirmation({
@@ -381,17 +364,12 @@ export default function EventFormModal({
             // شروعِ گذشته (مثلاً اشتباه در ساعت): یادآوری برایش ارسال نمی‌شود — اول تأیید
             const startsInPast = values.IsAllDay ? endDate < new Date() : startDate < new Date();
             if (startsInPast && (values.RecurrenceType ?? 'NONE') === 'NONE' && (!isEdit || canEditSchedule)) {
-                const proceed = await new Promise<boolean>((resolve) =>
-                    showConfirmation({
-                        title: 'زمانِ رویداد گذشته است',
-                        centered: true,
-                        content: <div dir="rtl">زمانِ شروع ({gregorianToJalaliDateTimeDisplay(startDate)}) قبل از الان است و برایش یادآوری ارسال نمی‌شود. با همین زمان ذخیره شود؟</div>,
-                        okText: 'بله، ذخیره شود',
-                        cancelText: 'اصلاحِ زمان',
-                        onOk: () => resolve(true),
-                        onCancel: () => resolve(false),
-                    }),
-                );
+                const proceed = await askConfirmation({
+                    title: 'زمانِ رویداد گذشته است',
+                    content: <div dir="rtl">زمانِ شروع ({gregorianToJalaliDateTimeDisplay(startDate)}) قبل از الان است و برایش یادآوری ارسال نمی‌شود. با همین زمان ذخیره شود؟</div>,
+                    okText: 'بله، ذخیره شود',
+                    cancelText: 'اصلاحِ زمان',
+                });
                 if (!proceed) {
                     setSaving(false);
                     return;
@@ -471,13 +449,14 @@ export default function EventFormModal({
                 return;
             }
             // فقط مجوزِ موضوع/متن (بدونِ ویرایشِ زمان): مسیرِ جداگانهٔ همان دو فیلد
+            setSaving(true);
             const result = eventId
                 ? singleOccurrence
-                    ? await api(`/calendar/events/${eventId}/occurrence`, 'PUT', { ...payload, OriginalStart: occurrence?.start ?? seriesAnchor.current })
+                    ? await requestForm(`/calendar/events/${eventId}/occurrence`, 'PUT', { ...payload, OriginalStart: occurrence?.start ?? seriesAnchor.current })
                     : canEditSchedule
-                    ? await api(`/calendar/events/${eventId}`, 'PUT', payload)
-                    : await api(`/calendar/events/${eventId}/content`, 'POST', content)
-                : await api('/calendar/events', 'POST', payload);
+                    ? await requestForm(`/calendar/events/${eventId}`, 'PUT', payload)
+                    : await requestForm(`/calendar/events/${eventId}/content`, 'POST', content)
+                : await requestForm('/calendar/events', 'POST', payload);
 
             if (result.success) {
                 // فایل‌هایِ ضمیمه پس از ثبت/ویرایشِ رویداد (همان رویداد)
@@ -495,9 +474,12 @@ export default function EventFormModal({
             } else {
                 showNotification('error', result.message);
             }
-        } catch {
-            // خطای Validation فرم — نیازی به پیام جدا نیست، آنتی‌دیزاین خودش نشان می‌دهد
+        } catch (error) {
+            if (!(error && typeof error === 'object' && 'errorFields' in error)) {
+                showNotification('error', 'ارتباط با سرور برقرار نشد.');
+            }
         } finally {
+            submitting.current = false;
             setSaving(false);
         }
     };
@@ -727,7 +709,7 @@ export default function EventFormModal({
 
                         {canForOthers && attendeeIds.length > 0 && (
                             <div style={{ marginBottom: 16 }}>
-                                <Divider orientation="right" plain>
+                                <Divider titlePlacement="right" plain>
                                     یادآوری کاربران مرتبط (اختیاری)
                                 </Divider>
                                 {attendeeIds.map((uid) => {
@@ -754,7 +736,7 @@ export default function EventFormModal({
                             </div>
                         )}
 
-                        <Divider orientation="right" plain>
+                        <Divider titlePlacement="right" plain>
                             تکرار رویداد
                         </Divider>
 

@@ -261,8 +261,8 @@ export default function ReportFormModal({ open, onClose, editingReport, availabl
                             ]} />
                         </Form.Item>
                         {data.ReportType !== 'NORMAL' ? <div>
-                            <Form.Item label="Schema"><Input value={data.ViewSchema} onChange={(e) => setData({...data, ViewSchema:e.target.value, PivotConfig:{fields:[],parameters:[],defaultLayout:undefined}})} /></Form.Item>
-                            <Form.Item label="نام View"><Input value={data.ViewName} onChange={(e) => setData({...data, ViewName:e.target.value, PivotConfig:{fields:[],parameters:[],defaultLayout:undefined}})} /></Form.Item>
+                            <Form.Item label="Schema"><Input value={data.ViewSchema} onChange={(e) => setData({...data, ViewSchema:e.target.value, PivotConfig:{fields:[],parameters:[],defaultLayout:undefined,chartDefault:undefined}})} /></Form.Item>
+                            <Form.Item label="نام View"><Input value={data.ViewName} onChange={(e) => setData({...data, ViewName:e.target.value, PivotConfig:{fields:[],parameters:[],defaultLayout:undefined,chartDefault:undefined}})} /></Form.Item>
                             <Button onClick={async () => {
                                 try {
                                     const response = await axios.get('/reports-manage/pivot-fields',{params:{ViewSchema:data.ViewSchema,ViewName:data.ViewName}});

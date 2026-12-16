@@ -22,14 +22,14 @@ import {
     CheckCircleOutlined,
     CloseCircleOutlined,
 } from '@ant-design/icons';
-import { useForm, usePage } from '@inertiajs/react';
+import { router, useForm, usePage } from '@inertiajs/react';
 import MainLayout from '../../Layouts/MainLayout';
 import PageHeader from '../../Components/PageHeader';
 import NotificationModal, { NotificationType } from '../../Components/NotificationModal';
 
 const { Title, Text } = Typography;
 
-export default function ChangePassword() {
+export default function ChangePassword({ required = false }: { required?: boolean }) {
     const { auth, flash } = usePage().props as any;
     const [form] = Form.useForm();
 
@@ -140,9 +140,17 @@ export default function ChangePassword() {
         },
     ];
 
-    return (
-        <MainLayout>
-            <PageHeader
+    const content = (
+        <>
+            {required ? (
+                <Row justify="center">
+                    <Col xs={24} md={20} lg={16} xl={14}>
+                        <Title level={2}>تعیین کلمه عبور جدید</Title>
+                        <Alert message="برای ادامه، رمز موقت را با یک کلمه عبور جدید جایگزین کنید." type="info" showIcon />
+                        <Button type="link" onClick={() => router.post('/logout')}>خروج</Button>
+                    </Col>
+                </Row>
+            ) : <PageHeader
                 icon={<KeyOutlined />}
                 title="تغییر کلمه عبور"
                 subtitle="برای امنیت بیشتر، کلمه عبور خود را به‌روز نگه دارید"
@@ -150,7 +158,7 @@ export default function ChangePassword() {
                     { icon: <SafetyOutlined />, label: 'کاربر', value: auth?.user?.FullName || '—' },
                     { icon: <LockOutlined />, label: 'نام کاربری', value: `@${auth?.user?.UserName || ''}` },
                 ]}
-            />
+            />}
 
             <Row justify="center">
                 <Col xs={24} md={20} lg={16} xl={14}>
@@ -172,7 +180,7 @@ export default function ChangePassword() {
                                 >
                                     {/* کلمه عبور فعلی */}
                                     <Form.Item
-                                        label="کلمه عبور فعلی"
+                                        label={required ? 'رمز موقت' : 'کلمه عبور فعلی'}
                                         name="current_password"
                                         rules={[
                                             { required: true, message: 'کلمه عبور فعلی الزامی است' },
@@ -386,6 +394,10 @@ export default function ChangePassword() {
                 message={notification.message}
                 onClose={closeNotification}
             />
-        </MainLayout>
+        </>
     );
+
+    return required
+        ? <main dir="rtl" style={{ minHeight: '100vh', padding: 24 }}>{content}</main>
+        : <MainLayout>{content}</MainLayout>;
 }

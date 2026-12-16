@@ -154,6 +154,18 @@ class PushStore
         return DB::selectOne('EXEC sp_GetReminderById @ReminderID = ?, @UserID = ?', [$reminderId, $userId]) ?: null;
     }
 
+    public function isCrmFollowUpEvent(int $eventId): bool
+    {
+        return collect(DB::select('EXEC dbo.sp_Calendar_GetEventLinks @EventID = ?', [$eventId]))
+            ->contains('LinkType', 'CRM_INTERACTION');
+    }
+
+    public function canViewCrmFollowUp(int $userId): bool
+    {
+        return collect(DB::select('EXEC dbo.sp_GetUserPermissions @UserID = ?', [$userId]))
+            ->contains('PermissionCode', 'CRM_VIEW');
+    }
+
     /** شمارهٔ نامه/وظیفه برایِ عنوانِ Push — فقط اگر همین کاربر اعلانی از این نامه دارد (طرفِ نامه است) */
     public function messageNumber(int $messageId, int $userId): ?string
     {

@@ -1,6 +1,7 @@
 import { Head } from '@inertiajs/react';
 import { CalculatorOutlined, PlusOutlined, ShoppingCartOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Descriptions, Form, Input, Modal, Select, Space, Table, Tabs, Tag } from 'antd';
+import { Alert, Button, Card, Descriptions, Form, Input, Modal, Select, Space, Tabs, Tag } from 'antd';
+import Table from '../../Components/GridTable';
 import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
 import DatePicker from 'react-multi-date-picker';

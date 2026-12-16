@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Empty, Table, Tag } from 'antd';
+import { Alert, Button, Empty, Tag } from 'antd';
+import Table from '../GridTable';
 import { crmApi } from './crmApi';
 import { gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
 

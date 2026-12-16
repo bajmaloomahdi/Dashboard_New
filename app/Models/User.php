@@ -10,11 +10,20 @@ class User extends Authenticatable
 {
     use HasFactory, Notifiable;
 
+    public const SESSION_VERSION_KEY = 'auth.session_version';
+
     protected $table = 'Users';
     protected $primaryKey = 'UserID';
     public $incrementing = true;
     protected $keyType = 'int';
     public $timestamps = false;
+
+    protected $attributes = [
+        'IsActive' => true,
+        'IsLocked' => false,
+        'MustChangePassword' => false,
+        'SessionVersion' => 0,
+    ];
 
     protected $fillable = [
         'UserCode',
@@ -34,11 +43,15 @@ class User extends Authenticatable
         'PasswordHash',
         'RowGuid',
         'RememberToken',
+        'MustChangePassword',
+        'SessionVersion',
     ];
 
     protected $casts = [
         'IsActive' => 'boolean',
         'IsLocked' => 'boolean',
+        'MustChangePassword' => 'boolean',
+        'SessionVersion' => 'integer',
         'CreateDate' => 'datetime',
         'ModifyDate' => 'datetime',
         'LastLoginDate' => 'datetime',

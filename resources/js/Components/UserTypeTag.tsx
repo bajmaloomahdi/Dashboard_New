@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import { Tag, Tooltip } from 'antd';
 import { BankOutlined, ContactsOutlined, HomeOutlined } from '@ant-design/icons';
 

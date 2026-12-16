@@ -1,28 +1,30 @@
-import { Alert, Button, Card, Modal, Radio, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Card, Modal, Radio, Select, Space, Tag } from 'antd';
+import Table from '../../../Components/GridTable';
 import { useEffect, useState } from 'react';
 import { crmApi, type CrmApiResult } from '../../../Components/Crm/crmApi';
 import { toBool } from '../../../Utils/bool';
+import CommercialOperatorAccess from './CommercialOperatorAccess';
 
 const modes = {
     OWN: 'روش قبلی · غیرفعال',
     SELECTED: 'طرف‌حساب‌های انتخابی',
     CLASSIFIED: 'بر اساس نوع و فعالیت',
-    ALL: 'همه طرف‌حساب‌های مرتبط با برند',
+    ALL: 'همه مشتریان در محدوده فروش',
 };
 type Mode = keyof typeof modes;
 type Customer = { PartyID: number; DisplayName: string };
 type CriterionKind = 'CUSTOMER' | 'TYPE' | 'ACTIVITY';
 type SavedCriterion = { DisplayName: string; IsActive: boolean | number };
 type Criterion = SavedCriterion & { kind: CriterionKind; id: number };
-type Rule = { RuleID: number; BrandID: number | null; BrandName: string; AccessMode: Mode; IsActive: boolean | number; Types: (SavedCriterion & { PartyTypeID: number })[]; Activities: (SavedCriterion & { ActivityID: number })[]; Customers: (Customer & SavedCriterion)[] };
+type Rule = { RuleID: number; BrandID: number | null; BrandName: string; AccessMode: Mode; IsActive: boolean | number; RequiresSeller?: boolean | number; Types: (SavedCriterion & { PartyTypeID: number })[]; Activities: (SavedCriterion & { ActivityID: number })[]; Customers: (Customer & SavedCriterion)[] };
 type Master = { rules: Rule[]; brands: { BrandID: number; Name: string }[];
     types: { PartyTypeID: number; DisplayName: string }[]; activities: { ActivityID: number; DisplayName: string }[] };
 const empty: Master = { rules: [], brands: [], types: [], activities: [] };
 const newRule = () => ({ brands: [] as number[], mode: 'SELECTED' as Mode,
     types: [] as number[], activities: [] as number[], active: true });
 
-export default function OrderCustomerAccess({ partyId, personId, name, onClose }: {
-    partyId: number; personId: number; name: string; onClose: () => void;
+export default function OrderCustomerAccess({ partyId, personId, relationId, name, onClose }: {
+    partyId: number; personId: number; relationId: number; name: string; onClose: () => void;
 }) {
     const path = '/crm/parties/' + partyId + '/people/' + personId + '/order-customers';
     const [data, setData] = useState(empty);
@@ -66,7 +68,7 @@ export default function OrderCustomerAccess({ partyId, personId, name, onClose }
         return () => { clearTimeout(timer); abort.abort(); };
     }, [draft.mode, path, search]);
 
-    async function change(endpoint: string, payload: { action: 'SAVE' | 'TOGGLE' | 'DELETE' | 'SETITEM' | 'REMOVE'; [key: string]: unknown }, reset = false) {
+    async function change(endpoint: string, payload: { action: 'SAVE' | 'TOGGLE' | 'DELETE' | 'SETITEM' | 'REMOVE' | 'ASSIGN'; [key: string]: unknown }, reset = false) {
         setBusy(true);
         setError('');
         try {
@@ -103,6 +105,7 @@ export default function OrderCustomerAccess({ partyId, personId, name, onClose }
     return <Modal open title="تعریف مشتریان سفارش‌گیری" width={900} footer={null} onCancel={() => { if (!busy) onClose(); }} mask={{ closable: false }}>
         {holder}
         <Card size="small" style={{ marginBottom: 12 }}>شخص مرتبط · <strong>{name}</strong></Card>
+        <CommercialOperatorAccess relationId={relationId} />
         {error && <Alert type="error" showIcon message={error} />}
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
                 <label>برند (اختیاری)
@@ -149,10 +152,20 @@ export default function OrderCustomerAccess({ partyId, personId, name, onClose }
                     { title: 'جزئیات', render: (_, { criterion }) => criterion
                         ? ({ CUSTOMER: 'طرف‌حساب', TYPE: 'نوع', ACTIVITY: 'فعالیت' }[criterion.kind] + ' · ' + criterion.DisplayName)
                         : 'کل قانون' },
-                    { title: 'وضعیت', render: (_, { rule, criterion }) => status(criterion?.IsActive ?? rule.IsActive) },
+                    { title: 'وضعیت', render: (_, { rule, criterion }) => toBool(rule.RequiresSeller)
+                        ? <Tag color="gold">فروشنده تعیین نشده</Tag> : status(criterion?.IsActive ?? rule.IsActive) },
                     { title: 'عملیات', render: (_, { rule, criterion }) => {
                         const target = { rule: rule.RuleID, criterionKind: criterion?.kind, criterionId: criterion?.id };
                         const active = toBool(criterion?.IsActive ?? rule.IsActive);
+                        if (toBool(rule.RequiresSeller)) {
+                            return criterion ? null : <Button size="small" disabled={busy} onClick={() => modal.confirm({
+                                centered: true,
+                                title: 'تعیین همین طرف‌حساب به‌عنوان فروشنده',
+                                content: 'این قانون فقط در محدودهٔ تجاری همین طرف‌حساب اعمال خواهد شد.',
+                                okText: 'تأیید', cancelText: 'انصراف',
+                                onOk: () => change('/rules', { action: 'ASSIGN', rule: rule.RuleID }),
+                            })}>تعیین فروشنده</Button>;
+                        }
                         return <Space wrap size={4}>
                             <Button size="small" disabled={busy || rule.AccessMode === 'OWN'} onClick={() => void change('/rules', {
                                 ...target, action: criterion ? 'SETITEM' : 'TOGGLE', active: !active,

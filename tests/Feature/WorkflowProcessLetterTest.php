@@ -250,6 +250,33 @@ class WorkflowProcessLetterTest extends TestCase
         $this->assertSame('REVIEW', $si->StepCode);
         $assignees = array_map(fn ($r) => (int) $r->UserID, DB::select('SELECT UserID FROM WorkflowTaskAssignees WHERE StepInstanceID = ?', [$si->StepInstanceID]));
         $this->assertSame([$this->managerId], $assignees);
+
+        $template = DB::table('LetterTemplates')->where('LetterTemplateID', $tplId)->soleValue('Name');
+        $parameters = http_build_query(['category' => 'workflow', 'templates' => [$tplId]]);
+        $inbox = $this->as($this->managerId)->get('/messages?' . $parameters)->assertOk()->viewData('page')['props'];
+        $this->assertSame(1, $inbox['total']);
+        $this->assertSame($messageId, (int) $inbox['messages'][0]['MessageID']);
+        $this->assertSame($template, $inbox['messages'][0]['TemplateName']);
+        $this->assertTrue($inbox['messages'][0]['CanAct']);
+
+        $viewToken = $this->get("/messages/{$messageId}")->assertOk()->viewData('page')['props']['cartableSeenToken'];
+        $this->postJson("/messages/{$messageId}/seen", ['token' => $viewToken])->assertNoContent();
+        $inbox = $this->get('/messages?' . $parameters)->assertOk()->viewData('page')['props'];
+        $this->assertSame(0, $inbox['total']);
+        $archive = $this->get('/messages/archive?open=1&' . $parameters)->assertOk()->viewData('page')['props'];
+        $this->assertSame(1, $archive['total']);
+        $this->assertSame($messageId, (int) $archive['messages'][0]['MessageID']);
+        $this->assertTrue($archive['messages'][0]['CanAct']);
+
+        $version = DB::selectOne('SELECT sys.fn_varbintohexstr(RowVersion) AS Version
+            FROM dbo.WorkflowStepInstances WHERE StepInstanceID = ?', [$si->StepInstanceID])->Version;
+        $this->postJson("/workflow/messages/{$messageId}/actions", [
+            'actionCode' => 'APPROVE', 'rowVersion' => $version,
+        ])->assertOk();
+        $updated = $this->get('/messages?' . $parameters)->assertOk()->viewData('page')['props'];
+        $this->assertSame($messageId, (int) $updated['messages'][0]['MessageID']);
+        $this->assertTrue($updated['messages'][0]['HasUnread']);
+        $this->assertFalse($updated['messages'][0]['CanAct']);
     }
 
     public function test_letter_ignores_recipient_and_starter_supplied_by_client(): void

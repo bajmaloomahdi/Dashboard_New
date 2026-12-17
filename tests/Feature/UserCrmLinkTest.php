@@ -8,10 +8,6 @@ use Illuminate\Support\Facades\DB;
 use Tests\Concerns\CreatesCrmTitle;
 use Tests\TestCase;
 
-/**
- * نوعِ کاربر (پچِ ۱۲۱): داخلی / مخاطب / طرف‌حساب و اتصال از دو طرف — فرمِ کاربر (sp_SetUserCrmLink) و صفحهٔ CRM
- * (sp_Crm_SetEntityUser). هر مخاطب/طرف‌حساب حداکثر یک کاربر؛ خطایِ اتصال در فرمِ کاربر یعنی کاربر هم ساخته نشود.
- */
 class UserCrmLinkTest extends TestCase
 {
     use CreatesCrmTitle, DatabaseTransactions;
@@ -44,10 +40,11 @@ class UserCrmLinkTest extends TestCase
         ])->assertOk()->json('personId');
     }
 
-    private function newUser(array $extra = []): ?object
+    private function newUser(): object
     {
         $name = 'crmlink_' . bin2hex(random_bytes(4));
-        $this->as(self::ADMIN)->post('/users', $extra + ['UserName' => $name, 'Password' => 'secret123', 'FirstName' => 'تست', 'LastName' => 'اتصال']);
+        $this->as(self::ADMIN)->post('/users', ['UserName' => $name, 'Password' => 'secret123', 'FirstName' => 'تست', 'LastName' => 'اتصال'])
+            ->assertRedirect('/users')->assertSessionHasNoErrors();
 
         return DB::table('Users')->where('UserName', $name)->first(['UserID', 'UserType', 'CrmPersonID', 'CrmPartyID']);
     }
@@ -57,51 +54,41 @@ class UserCrmLinkTest extends TestCase
         return DB::table('Users')->where('UserID', $id)->first(['UserType', 'CrmPersonID', 'CrmPartyID']);
     }
 
-    public function test_user_form_sets_type_and_link_and_rejects_a_taken_record(): void
+    public function test_user_form_only_creates_internal_users_and_cannot_overwrite_existing_crm_links(): void
     {
         $personId = $this->person();
+        $user = $this->newUser();
+        $this->assertSame('INTERNAL', $user->UserType);
+        $this->assertNull($user->CrmPersonID);
+        $this->assertNull($user->CrmPartyID);
 
-        $plain = $this->newUser();
-        $this->assertSame('INTERNAL', $plain->UserType, 'پیش‌فرض: کاربرِ داخلی');
+        $url = "/crm/persons/{$personId}/user";
+        $this->as(self::ADMIN)->postJson($url, ['userId' => $user->UserID, 'userType' => 'INTERNAL'])->assertOk();
+        $this->as(self::ADMIN)->put("/users/{$user->UserID}", ['FirstName' => 'نام اصلاح‌شده'])->assertSessionHasNoErrors();
+        $this->assertSame($personId, (int) $this->userRow($user->UserID)->CrmPersonID);
 
-        $u = $this->newUser(['UserType' => 'PERSON', 'CrmPersonID' => $personId]);
-        $this->assertSame('PERSON', $u->UserType);
-        $this->assertSame($personId, (int) $u->CrmPersonID);
-
-        // همان مخاطب برایِ کاربرِ دوم → خطا و کاربرِ دوم هم ساخته نمی‌شود
-        $name = 'crmlink_dup_' . bin2hex(random_bytes(3));
-        $this->as(self::ADMIN)->post('/users', ['UserName' => $name, 'Password' => 'secret123', 'UserType' => 'PERSON', 'CrmPersonID' => $personId])
-            ->assertSessionHasErrors('UserType');
+        $name = 'crmlink_invalid_' . bin2hex(random_bytes(3));
+        $this->as(self::ADMIN)->post('/users', [
+            'UserName' => $name, 'Password' => 'secret123', 'UserType' => 'PERSON', 'CrmPersonID' => $personId,
+        ])->assertSessionHasErrors(['UserType', 'CrmPersonID']);
         $this->assertFalse(DB::table('Users')->where('UserName', $name)->exists());
 
-        // طرف‌حساب بدونِ انتخابِ رکورد → خطا
-        $this->as(self::ADMIN)->put("/users/{$u->UserID}", ['UserType' => 'PARTY'])->assertSessionHasErrors('UserType');
-        $this->assertSame('PERSON', $this->userRow($u->UserID)->UserType);
-
-        // کاربرِ داخلی هم می‌تواند مخاطب (برایِ آدرس/تلفن) داشته باشد — پچِ ۱۲۲
-        $this->as(self::ADMIN)->put("/users/{$u->UserID}", ['UserType' => 'INTERNAL', 'CrmPersonID' => $personId])->assertSessionHasNoErrors();
-        $row = $this->userRow($u->UserID);
+        $this->as(self::ADMIN)->put("/users/{$user->UserID}", [
+            'UserType' => 'PARTY', 'CrmPartyID' => $this->party(),
+        ])->assertSessionHasErrors(['UserType', 'CrmPartyID']);
+        $row = $this->userRow($user->UserID);
         $this->assertSame('INTERNAL', $row->UserType);
         $this->assertSame($personId, (int) $row->CrmPersonID);
-        $listed = collect($this->as(self::ADMIN)->get('/users')->assertOk()->viewData('page')['props']['users'])->firstWhere('UserID', $u->UserID);
-        $this->assertNotEmpty($listed->CrmLinkName ?? ($listed['CrmLinkName'] ?? null), 'نامِ مخاطبِ کاربرِ داخلی در فهرست');
+        $this->assertNull($row->CrmPartyID);
 
-        // داخلی بدونِ مخاطب
-        $this->as(self::ADMIN)->put("/users/{$u->UserID}", ['UserType' => 'INTERNAL'])->assertSessionHasNoErrors();
-        $this->assertNull($this->userRow($u->UserID)->CrmPersonID);
-
-        // طرف‌حساب → مخاطب پاک و طرف‌حساب ثبت می‌شود
-        $partyId = $this->party();
-        $this->as(self::ADMIN)->put("/users/{$u->UserID}", ['UserType' => 'PARTY', 'CrmPartyID' => $partyId, 'CrmPersonID' => $personId])->assertSessionHasNoErrors();
-        $row = $this->userRow($u->UserID);
-        $this->assertSame('PARTY', $row->UserType);
-        $this->assertNull($row->CrmPersonID);
-        $this->assertSame($partyId, (int) $row->CrmPartyID);
-
-        // فهرستِ گزینه‌هایِ فرم: کاربرِ متصل کنارِ هر مورد
-        $this->as(self::ADMIN)->put("/users/{$u->UserID}", ['UserType' => 'PERSON', 'CrmPersonID' => $personId])->assertSessionHasNoErrors();
-        $item = collect($this->as(self::ADMIN)->getJson('/users/crm-options?type=PERSON&search=' . urlencode('کاربردار'))->assertOk()->json('items'))->firstWhere('id', $personId);
-        $this->assertSame((int) $u->UserID, $item['linkedUserId']);
+        $second = $this->newUser();
+        $otherPerson = $this->person();
+        $this->as(self::ADMIN)->postJson("/crm/persons/{$otherPerson}/user", ['userId' => $user->UserID])
+            ->assertUnprocessable();
+        $this->assertSame($personId, (int) $this->userRow($user->UserID)->CrmPersonID);
+        $this->as(self::ADMIN)->postJson($url, ['userId' => $second->UserID])->assertOk();
+        $this->assertNull($this->userRow($user->UserID)->CrmPersonID);
+        $this->assertSame($personId, (int) $this->userRow($second->UserID)->CrmPersonID);
     }
 
     public function test_crm_page_assigns_replaces_and_removes_the_user(): void

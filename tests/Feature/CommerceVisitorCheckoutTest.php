@@ -3,11 +3,15 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\Push\Contracts\PushTransport;
+use App\Services\Push\PushDispatcher;
+use App\Services\Push\PushStore;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\Concerns\CreatesPermissionlessUser;
+use Tests\Feature\Push\FakePushTransport;
 use Tests\TestCase;
 
 final class CommerceVisitorCheckoutTest extends TestCase
@@ -106,7 +110,7 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $this->actingAs(User::findOrFail(2));
         $title = (int) DB::scalar('SELECT MIN(TitleID) FROM dbo.CrmTitles WHERE IsActive=1');
         $buyers = [];
-        foreach (['First', 'Second', 'Outside'] as $name) {
+        foreach (['First', 'Second', 'Outside', 'Third', 'Inactive'] as $name) {
             $gallery = $name === 'Outside' ? $party('CUSTOMER', 'outside gallery') : $customer;
             $person = (int) $this->postJson('/crm/persons', [
                 'titleId' => $title, 'firstName' => $name, 'lastName' => $tag,
@@ -125,7 +129,9 @@ final class CommerceVisitorCheckoutTest extends TestCase
             auth()->logout();
             $this->post('/visitor/login', ['UserName' => $username, 'Password' => $password])->assertRedirect('/visitor/app');
             $this->get('/visitor/app')->assertOk()->assertViewHas('boot', fn ($boot) => $boot['customer']['PartyID'] === $gallery);
-            $buyers[$name]['order'] = $confirm([$items[0]], 1, 1)[0]['OrderID'];
+            if (in_array($name, ['First', 'Second', 'Outside'], true)) {
+                $buyers[$name]['order'] = $confirm([$items[0]], 1, 1)[0]['OrderID'];
+            }
             $this->actingAs(User::findOrFail(2));
         }
         $managedIds = array_column($buyers, 'order');
@@ -218,6 +224,21 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $detail = "/commerce/received-orders/{$first}";
         $this->getJson($detail)->assertOk()->assertJsonPath('status', 'PENDING')->assertJsonPath('version', 0);
         $snapshot = DB::scalar('SELECT PricingSnapshot FROM dbo.CommerceOrders WHERE OrderID=?', [$first]);
+
+        config(['push.enabled' => true, 'push.vapid.public_key' => 'test-public', 'push.vapid.private_key' => 'test-private',
+            'push.vapid.subject' => 'mailto:test@example.com']);
+        $transport = new FakePushTransport();
+        $this->app->instance(PushTransport::class, $transport);
+        $push = app(PushStore::class);
+        $endpoints = [];
+        foreach ([$buyer, ...array_column($buyers, 'id')] as $id) {
+            $endpoint = 'https://fcm.googleapis.com/fcm/send/'.bin2hex(random_bytes(12));
+            $this->assertSame(1, (int) $push->saveSubscription($id, $endpoint, 'test-key', 'test-auth', 'aes128gcm', null)->Success);
+            $endpoints[$id] = $endpoint;
+        }
+        DB::selectOne('EXEC dbo.sp_ToggleUserActive @UserID=?, @ModifyUser=?', [$buyers['Inactive']['id'], 2]);
+        $this->assertFalse((bool) User::findOrFail($buyers['Inactive']['id'])->IsActive);
+        $push->activate(true, resetBoundary: true);
         foreach (['APPROVED', 'PENDING', 'REJECTED', 'PENDING', 'REJECTED'] as $version => $status) {
             $payload = ['version' => $version, 'status' => $status,
                 'reason' => $status === 'APPROVED' ? null : 'توضیح آزمون '.$version, 'requestId' => (string) Str::uuid()];
@@ -234,6 +255,13 @@ final class CommerceVisitorCheckoutTest extends TestCase
             ->assertJsonPath('orders.0.RejectionReason', 'توضیح آزمون 4');
         $notices = DB::select('EXEC dbo.sp_GetUserNotifications @UserID=?', [$buyer]);
         $this->assertCount(5, array_filter($notices, fn ($notice) => str_starts_with($notice->Subject, "سفارش {$first} ·")));
+        app(PushDispatcher::class)->run('order-status-fixture');
+        $this->assertCount(5, $transport->sentTo($endpoints[$buyer]));
+        foreach (['First' => 0, 'Inactive' => 0, 'Outside' => 0, 'Second' => 5, 'Third' => 5] as $name => $count) {
+            $notices = DB::select('EXEC dbo.sp_GetUserNotifications @UserID=?', [$buyers[$name]['id']]);
+            $this->assertCount($count, array_filter($notices, fn ($notice) => str_starts_with($notice->Subject, "سفارش {$first} ·")), $name);
+            $this->assertCount($count, $transport->sentTo($endpoints[$buyers[$name]['id']]), $name);
+        }
     }
 
     public function test_customer_checkout_on_sql_server_supports_large_baskets_and_replays(): void

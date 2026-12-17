@@ -130,7 +130,7 @@
     "src": "resources/images/raga360-logo.webp"
   },
   "resources/js/Components/GeoMap/RegionMap.tsx": {
-    "file": "assets/RegionMap-BsJ2S69k.js",
+    "file": "assets/RegionMap-TYLhKHR-.js",
     "name": "RegionMap",
     "src": "resources/js/Components/GeoMap/RegionMap.tsx",
     "isDynamicEntry": true,
@@ -145,7 +145,7 @@
     ]
   },
   "resources/js/Visitor/OrderHistoryPanel.tsx": {
-    "file": "assets/OrderHistoryPanel-LlMFqd85.js",
+    "file": "assets/OrderHistoryPanel-EyvtF-NM.js",
     "name": "OrderHistoryPanel",
     "src": "resources/js/Visitor/OrderHistoryPanel.tsx",
     "isDynamicEntry": true,
@@ -156,7 +156,7 @@
     ]
   },
   "resources/js/app.tsx": {
-    "file": "assets/app-B4XrrG9X.js",
+    "file": "assets/app-DUfKfbcd.js",
     "name": "app",
     "src": "resources/js/app.tsx",
     "isEntry": true,
@@ -202,7 +202,7 @@
     ]
   },
   "resources/js/visitor.tsx": {
-    "file": "assets/visitor-srLeOsq_.js",
+    "file": "assets/visitor-D49iD_IM.js",
     "name": "visitor",
     "src": "resources/js/visitor.tsx",
     "isEntry": true,

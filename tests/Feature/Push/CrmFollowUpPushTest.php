@@ -42,13 +42,15 @@ class CrmFollowUpPushTest extends PushTestCase
         $endpoint = $this->subscribe($recipient);
         $interaction = $this->createFollowUp($recipient);
         $event = $this->queueDueFollowUp($interaction);
+        $this->actingAs(User::findOrFail($recipient))->getJson("/calendar/events/{$event}")->assertOk();
         DB::table('Users')->where('UserID', $recipient)->update(['IsActive' => 0]);
 
         $this->dispatch();
         $this->assertCount(0, $this->fake->sentTo($endpoint));
         $this->assertSame('SKIPPED_INVALID', $this->outbox($recipient, 'REMINDER')[0]->Status);
-        $this->actingAs(User::findOrFail($recipient))->getJson("/calendar/events/{$event}")->assertNotFound();
-        $this->getJson('/calendar/reminders/due')->assertOk()->assertJsonCount(0, 'reminders');
+        $this->actingAs(User::findOrFail($recipient))->getJson("/calendar/events/{$event}")->assertUnauthorized();
+        $this->assertGuest();
+        $this->getJson('/calendar/reminders/due')->assertUnauthorized();
     }
 
     public function test_cancellation_between_worker_claim_and_delivery_prevents_send(): void

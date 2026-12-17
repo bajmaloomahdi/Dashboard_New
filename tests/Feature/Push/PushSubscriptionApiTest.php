@@ -53,6 +53,26 @@ class PushSubscriptionApiTest extends PushTestCase
         $this->assertSame(0, (int) DB::scalar('SELECT IsActive FROM dbo.PushSubscriptions WHERE Endpoint=?', [$endpoint]));
         $this->assertSame(1, (int) DB::scalar('SELECT IsActive FROM dbo.PushSubscriptions WHERE Endpoint=?', [$root]));
         $this->getJson('/visitor/push/receiver?recipient='.$owner)->assertUnauthorized();
+
+        $this->subscribe($owner, $root);
+        $this->store()->deactivateSubscription($owner, $id, null, 'LOGOUT');
+        $this->sendMessage([$owner]);
+        $this->dispatch();
+        $this->assertCount(1, $this->fake->sentTo($root));
+        $this->assertCount(0, $this->fake->sentTo($endpoint));
+
+        $this->actingAs(User::findOrFail($other));
+        $this->postJson('/visitor/push/subscriptions', $this->body($endpoint) + ['account' => $other])
+            ->assertOk()->assertJsonPath('subscriptionId', $id);
+        $this->getJson('/visitor/push/receiver?recipient='.$owner)->assertForbidden();
+        $this->getJson('/visitor/push/receiver?recipient='.$other)->assertOk();
+        $this->subscribe($other, $endpoint);
+        $this->sendMessage([$owner, $other]);
+        $this->dispatch();
+        $this->assertCount(2, $this->fake->sentTo($root));
+        $sent = $this->fake->sentTo($endpoint);
+        $this->assertCount(1, $sent);
+        $this->assertSame($other, $sent[0]['payload']['recipient']);
     }
 
     public function test_subscribe_list_and_unsubscribe_own_devices(): void

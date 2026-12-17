@@ -15,6 +15,8 @@ use Illuminate\Support\Facades\Log;
  */
 class PushSubscriptionController extends Controller
 {
+    public const VISITOR_DEVICE = 'visitor.push.device';
+
     public function __construct(private PushStore $store)
     {
     }
@@ -45,10 +47,12 @@ class PushSubscriptionController extends Controller
     public function index(Request $request): JsonResponse
     {
         $v = $request->validate(['endpoint' => 'nullable|string|max:2000']);
+        $visitor = $this->checkVisitorAccount($request);
+        $devices = $this->store->userSubscriptions((int) Auth::id(), $v['endpoint'] ?? null);
         $current = null;
         if (! empty($v['endpoint'])) {
-            $row = $this->store->subscriptionByEndpoint($v['endpoint']);
-            $mine = $row && (int) $row->UserID === (int) Auth::id();
+            $row = collect($devices)->first(fn ($device) => (int) $device->IsCurrent === 1);
+            $mine = $row !== null;
             $current = [
                 'registered' => $mine,
                 'active' => $mine && (int) $row->IsActive === 1,
@@ -56,24 +60,28 @@ class PushSubscriptionController extends Controller
                 'lastSuccessAt' => $mine ? $row->LastSuccessAt : null,
                 'lastFailureAt' => $mine ? $row->LastFailureAt : null,
             ];
+            if ($visitor && $current['active']) {
+                $request->session()->put(self::VISITOR_DEVICE, (int) $row->PushSubscriptionID);
+            }
         }
 
         return response()->json([
             'success' => true,
-            'items' => $this->store->userSubscriptions((int) Auth::id(), $v['endpoint'] ?? null),
+            'items' => $devices,
             'current' => $current,
         ]);
     }
 
     public function store(Request $request): JsonResponse
     {
+        $visitor = $this->checkVisitorAccount($request);
         $v = $request->validate([
             'endpoint' => 'required|string|max:2000',
             'keys.p256dh' => ['required', 'string', 'max:200', 'regex:/^[A-Za-z0-9_\-=+\/]+$/'],
             'keys.auth' => ['required', 'string', 'max:100', 'regex:/^[A-Za-z0-9_\-=+\/]+$/'],
             'contentEncoding' => 'nullable|string|in:aes128gcm,aesgcm',
             // manual = کلیکِ کاربر (فعال‌سازیِ دوباره هم مجاز است)؛ auto = همگام‌سازیِ خودکار پس از ورود
-            'source' => 'nullable|string|in:manual,auto',
+            'source' => $visitor ? 'nullable|string|in:manual' : 'nullable|string|in:manual,auto',
         ]);
 
         $host = (string) parse_url($v['endpoint'], PHP_URL_HOST);
@@ -104,12 +112,37 @@ class PushSubscriptionController extends Controller
         if ((int) ($r->Success ?? 0) !== 1) {
             Log::channel('push')->warning('push: subscription not saved', ['user' => (int) Auth::id(), 'host' => mb_substr($host, 0, 100), 'message' => (string) ($r->Message ?? '')]);
         }
+        if ($visitor && (int) ($r->Success ?? 0) === 1) {
+            $request->session()->put(self::VISITOR_DEVICE, (int) $r->PushSubscriptionID);
+        }
 
         return response()->json([
             'success' => (int) ($r->Success ?? 0) === 1,
             'message' => (string) ($r->Message ?? ''),
             'subscriptionId' => isset($r->PushSubscriptionID) ? (int) $r->PushSubscriptionID : null,
         ], (int) ($r->Success ?? 0) === 1 ? 200 : 422);
+    }
+
+    public function visitorReceiver(Request $request): JsonResponse
+    {
+        $recipient = $request->validate(['recipient' => 'required|integer|min:1'])['recipient'];
+        $deviceId = (int) $request->session()->get(self::VISITOR_DEVICE);
+        abort_unless((int) $recipient === (int) Auth::id() && $deviceId > 0, 403);
+        abort_unless(collect($this->store->userSubscriptions((int) $recipient))->contains(
+            fn ($device) => (int) $device->PushSubscriptionID === $deviceId && (int) $device->IsActive === 1
+        ), 403);
+
+        return response()->json(['allowed' => true])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function checkVisitorAccount(Request $request): bool
+    {
+        $visitor = $request->routeIs('visitor.push.*');
+        if ($visitor) {
+            $account = $request->validate(['account' => 'required|integer|min:1'])['account'];
+            abort_unless((int) $account === (int) Auth::id(), 403);
+        }
+        return $visitor;
     }
 
     /** لغو با endpointِ همین مرورگر یا شناسهٔ یکی از دستگاه‌هایِ خودِ کاربر */

@@ -9,7 +9,8 @@
 const DB_NAME = 'raga360-push';
 const STORE = 'seen';
 const KEEP = 300;
-const DEFAULT_URL = '/dashboard';
+const visitor = self.registration?.scope?.endsWith('/visitor/') === true;
+const DEFAULT_URL = visitor ? '/visitor/app' : '/dashboard';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
@@ -64,31 +65,42 @@ self.addEventListener('push', (event) => {
         } catch (e) {
             data = {};
         }
+        if (visitor) {
+            if (!Number.isSafeInteger(data.recipient) || data.recipient < 1) return;
+            try {
+                const response = await fetch('/visitor/push/receiver?recipient=' + data.recipient, {
+                    headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store',
+                });
+                if (!response.ok || (await response.json()).allowed !== true) return;
+            } catch {
+                return;
+            }
+        }
         const tag = typeof data.tag === 'string' && data.tag ? data.tag : 'raga360';
         const duplicate = data.id ? await seenBefore(String(data.id)) : false;
         // یادآوری: دکمه‌هایِ تعویق (اندروید/کروم؛ iOS دکمهٔ اعلان ندارد) — صفحهٔ تقویم با نشست و CSRFِ خودش ثبت می‌کند.
         // Chrome حداکثر ۲ دکمه نشان می‌دهد (Notification.maxActions = 2)؛ بقیهٔ زمان‌ها با لمسِ خودِ اعلان در پنجرهٔ برنامه
-        const reminderId = typeof data.rid === 'string' && /^\d+$/.test(data.rid) ? data.rid : null;
+        const reminderId = !visitor && typeof data.rid === 'string' && /^\d+$/.test(data.rid) ? data.rid : null;
         // پچِ ۱۳۲: بقیهٔ انواع (نامه، دعوت، لغو، فعالیتِ رویداد، اعلانِ عمومی) — تعویق با شناسهٔ همین ردیفِ Push
-        const pushId = !reminderId && data.snz === 1 && typeof data.id === 'string' && /^\d+$/.test(data.id) ? data.id : null;
+        const pushId = !visitor && !reminderId && data.snz === 1 && typeof data.id === 'string' && /^\d+$/.test(data.id) ? data.id : null;
 
         // مرورگرها (به‌خصوص iOS) برایِ هر Push یک اعلانِ قابلِ‌مشاهده می‌خواهند؛ تکراری فقط جایگزینِ بی‌صدا می‌شود
         // اپل (iPhone/iPad و Safariِ مک): سیستم «from نامِ برنامهٔ نصب‌شده» (= نامِ شرکت) را خودش زیرِ عنوان می‌نویسد →
         // عنوان فقط نامِ نرم‌افزار، تا نامِ شرکت تکرار نشود؛ بقیهٔ دستگاه‌ها همان «راگا ۳۶۰ — نامِ شرکت»
         const ua = (self.navigator && self.navigator.userAgent) || '';
         const appleWebPush = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|CriOS|Edg|Firefox|FxiOS/.test(ua));
-        const title = appleWebPush && typeof data.app === 'string' && data.app ? data.app : data.title || 'راگا ۳۶۰';
+        const title = visitor ? 'اقیانوس آبی' : appleWebPush && typeof data.app === 'string' && data.app ? data.app : data.title || 'راگا ۳۶۰';
 
         await self.registration.showNotification(title, {
             body: data.body || '',
             tag,
             renotify: !duplicate,
             silent: duplicate,
-            icon: '/company/pwa-icon/192',
-            badge: '/company/pwa-icon/192',
+            icon: visitor ? '/visitor-assets/raga-192.png' : '/company/pwa-icon/192',
+            badge: visitor ? '/visitor-assets/raga-192.png' : '/company/pwa-icon/192',
             dir: 'rtl',
             lang: 'fa',
-            data: { url: safeUrl(data.url), reminderId, pushId },
+            data: { url: visitor ? DEFAULT_URL : safeUrl(data.url), reminderId, pushId },
             actions: reminderId || pushId
                 ? [
                       { action: 'snooze-5', title: '۵ دقیقه بعد' },
@@ -114,7 +126,7 @@ self.addEventListener('notificationclick', (event) => {
     event.waitUntil((async () => {
         const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
         for (const client of windows) {
-            if (new URL(client.url).origin === self.location.origin && 'focus' in client) {
+            if (new URL(client.url).origin === self.location.origin && (!visitor || new URL(client.url).pathname.startsWith('/visitor/')) && 'focus' in client) {
                 await client.focus();
                 if ('navigate' in client) {
                     try {

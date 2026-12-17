@@ -25,6 +25,36 @@ class PushSubscriptionApiTest extends PushTestCase
         $this->postJson('/push/test')->assertStatus(401);
     }
 
+    public function test_visitor_subscription_stays_bound_to_the_current_account_and_is_released_on_logout(): void
+    {
+        $owner = $this->createUserWithoutRoles();
+        $other = $this->createUserWithoutRoles();
+        $endpoint = $this->endpoint();
+        $root = $this->endpoint();
+        $body = $this->body($endpoint) + ['account' => $owner];
+
+        $this->actingAs(User::findOrFail($owner));
+        $this->postJson('/push/subscriptions', $this->body($root))->assertOk();
+        $id = $this->postJson('/visitor/push/subscriptions', $body)->assertOk()->json('subscriptionId');
+        $this->postJson('/visitor/push/subscriptions', $body)->assertOk()->assertJsonPath('subscriptionId', $id);
+        $this->postJson('/visitor/push/subscriptions/list', ['account' => $owner, 'endpoint' => $endpoint])
+            ->assertOk()->assertJsonPath('current.active', true);
+        $this->getJson('/visitor/push/receiver?recipient='.$owner)->assertOk();
+        $this->getJson('/visitor/push/receiver?recipient='.$other)->assertForbidden();
+
+        $this->actingAs(User::findOrFail($other));
+        $this->postJson('/visitor/push/subscriptions', $body)->assertForbidden();
+        $this->postJson('/visitor/push/subscriptions/list', ['account' => $other, 'endpoint' => $endpoint])
+            ->assertOk()->assertJsonPath('current.active', false);
+        $this->getJson('/visitor/push/receiver?recipient='.$owner)->assertForbidden();
+
+        $this->actingAs(User::findOrFail($owner));
+        $this->post('/visitor/logout')->assertRedirect('/visitor/login');
+        $this->assertSame(0, (int) DB::scalar('SELECT IsActive FROM dbo.PushSubscriptions WHERE Endpoint=?', [$endpoint]));
+        $this->assertSame(1, (int) DB::scalar('SELECT IsActive FROM dbo.PushSubscriptions WHERE Endpoint=?', [$root]));
+        $this->getJson('/visitor/push/receiver?recipient='.$owner)->assertUnauthorized();
+    }
+
     public function test_subscribe_list_and_unsubscribe_own_devices(): void
     {
         $user = $this->createUserWithoutRoles();

@@ -5,11 +5,42 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('../../public/visitor-worker.js', import.meta.url), 'utf8');
 const origin = 'http://localhost:8080';
+const pushScript = readFileSync(new URL('../../public/push-sw.js', import.meta.url), 'utf8');
+
+test('visitor push displays only for the recipient allowed by the current session', async () => {
+    const listeners = new Map();
+    const shown = [];
+    let allowed = true;
+    runInNewContext(pushScript, {
+        fetch: async path => {
+            assert.equal(path, '/visitor/push/receiver?recipient=42');
+            return { ok: allowed, json: async () => ({ allowed }) };
+        },
+        self: { addEventListener: (name, handler) => listeners.set(name, handler), registration: {
+            scope: origin + '/visitor/',
+            showNotification: async (title, options) => shown.push({ title, options }),
+        } },
+    });
+    const deliver = (recipient) => {
+        let pending;
+        listeners.get('push')({ data: { json: () => ({ recipient, body: 'Test', url: '/dashboard' }) },
+            waitUntil: promise => { pending = promise; } });
+        return pending;
+    };
+    await deliver(42);
+    assert.equal(shown[0].title, 'اقیانوس آبی');
+    assert.equal(shown[0].options.data.url, '/visitor/app');
+    allowed = false;
+    await deliver(42);
+    await deliver(undefined);
+    assert.equal(shown.length, 1);
+});
 
 function worker(fetch) {
     const listeners = new Map();
     runInNewContext(script, {
         URL, Response, fetch,
+        importScripts: path => assert.equal(path, '/push-sw.js'),
         self: { location: { origin }, addEventListener: (name, listener) => listeners.set(name, listener) },
     });
     return (path, method = 'GET', mode = 'navigate') => {

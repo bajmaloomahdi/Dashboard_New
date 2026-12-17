@@ -99,7 +99,10 @@ Route::prefix('visitor')->name('visitor.')->middleware('auth')->controller(Visit
     Route::get('/products/{product}/offers', 'offers')->whereNumber('product')->name('offers');
     Route::post('/calculate', 'calculateCheckout')->name('calculate');
     Route::post('/confirm', 'confirmCheckout')->name('confirm');
-    Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+    Route::post('/logout', [AuthController::class, 'logout'])->block()->name('logout');
+    Route::post('/push/subscriptions/list', [\App\Http\Controllers\PushSubscriptionController::class, 'index'])->block()->name('push.list');
+    Route::post('/push/subscriptions', [\App\Http\Controllers\PushSubscriptionController::class, 'store'])->block()->name('push.store');
+    Route::get('/push/receiver', [\App\Http\Controllers\PushSubscriptionController::class, 'visitorReceiver'])->block()->name('push.receiver');
 });
 
 // --- مسیرهای احراز هویت‌شده ---
@@ -856,7 +859,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/change-password', [ProfileController::class, 'changePassword'])->name('profile.change-password.update');
 
     // خروج
-    Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+    Route::post('/logout', [AuthController::class, 'logout'])->block()->name('logout');
     
 });
 

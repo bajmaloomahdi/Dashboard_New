@@ -93,6 +93,7 @@ class PushPayloadFactory
             'id' => (string) $outbox->PushOutboxID,
             'tag' => (string) $outbox->Tag,
             'kind' => $kind,
+            ...(isset($outbox->UserID) ? ['recipient' => (int) $outbox->UserID] : []),
             'title' => $this->brandTitle(),
             // دستگاه‌هایِ اپل (وب‌اپِ نصب‌شده) خودشان «from نامِ برنامه» (= نامِ شرکت) را زیرِ عنوان می‌گذارند؛
             // Service Worker آن‌جا فقط همین نامِ نرم‌افزار را عنوان می‌کند تا نامِ شرکت دو بار نیاید

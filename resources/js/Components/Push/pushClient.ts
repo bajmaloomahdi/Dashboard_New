@@ -150,7 +150,29 @@ function base64UrlToUint8Array(base64Url: string): Uint8Array {
     return out;
 }
 
-async function registration(): Promise<ServiceWorkerRegistration> {
+async function registration(visitor = false): Promise<ServiceWorkerRegistration> {
+    if (visitor) {
+        const reg = await navigator.serviceWorker.register('/visitor-worker.js', { scope: '/visitor/' });
+        if (reg.active) return reg;
+        const worker = reg.installing ?? reg.waiting;
+        if (!worker) throw new Error('Service Worker در دسترس نیست.');
+        await new Promise<void>((resolve, reject) => {
+            const finish = (error?: Error) => {
+                window.clearTimeout(timeout);
+                worker.removeEventListener('statechange', check);
+                if (error) reject(error);
+                else resolve();
+            };
+            const check = () => {
+                if (worker.state === 'activated') finish();
+                if (worker.state === 'redundant') finish(new Error('Service Worker فعال نشد.'));
+            };
+            const timeout = window.setTimeout(() => finish(new Error('فعال‌سازی Service Worker زمان‌بر شد.')), 10000);
+            worker.addEventListener('statechange', check);
+            check();
+        });
+        return reg;
+    }
     await navigator.serviceWorker.register(SW_URL, { scope: '/' });
     return navigator.serviceWorker.ready;
 }
@@ -172,11 +194,12 @@ export async function getConfig(): Promise<{ configured: boolean; publicKey: str
     return { configured: !!r.data.configured, publicKey: r.data.publicKey || null, serviceActive: !!r.data.serviceActive };
 }
 
-async function saveOnServer(sub: PushSubscription, source: 'manual' | 'auto'): Promise<PushResultInfo & { optedOut?: boolean }> {
+async function saveOnServer(sub: PushSubscription, source: 'manual' | 'auto', account?: number): Promise<PushResultInfo & { optedOut?: boolean }> {
     const json = sub.toJSON();
     let r: { ok: boolean; status: number; data: any };
     try {
-        r = await api('/push/subscriptions', 'POST', {
+        r = await api(account === undefined ? '/push/subscriptions' : '/visitor/push/subscriptions', 'POST', {
+            account,
             endpoint: json.endpoint,
             keys: { p256dh: json.keys?.p256dh, auth: json.keys?.auth },
             contentEncoding: (PushManager as any).supportedContentEncodings?.includes('aes128gcm') === false ? 'aesgcm' : 'aes128gcm',
@@ -222,6 +245,32 @@ export async function enablePush(): Promise<PushResultInfo> {
     return r;
 }
 
+export async function visitorPushStatus(account: number): Promise<boolean> {
+    if (pushSupport() !== 'supported' || permission() !== 'granted') return false;
+    const reg = await navigator.serviceWorker.getRegistration('/visitor/app');
+    if (reg?.scope !== new URL('/visitor/', location.href).href) return false;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub || (sub.expirationTime !== null && sub.expirationTime <= Date.now())) return false;
+    const cfg = await getConfig();
+    if (!cfg.configured || !cfg.publicKey || !matchesKey(sub, cfg.publicKey)) return false;
+    const response = await api('/visitor/push/subscriptions/list', 'POST', { account, endpoint: sub.endpoint });
+    return response.ok && response.data.current?.registered === true && response.data.current?.active === true;
+}
+
+function matchesKey(sub: PushSubscription, key: string): boolean {
+    const actual = sub.options.applicationServerKey;
+    if (!actual) return true;
+    const expected = base64UrlToUint8Array(key);
+    const bytes = new Uint8Array(actual);
+    return bytes.length === expected.length && bytes.every((byte, index) => byte === expected[index]);
+}
+
+export async function enableVisitorPush(account: number): Promise<PushResultInfo> {
+    return enablePushInner(account).catch(() => ({
+        ok: false, code: 'unknown', message: 'فعال‌سازی اعلان‌ها انجام نشد. دوباره تلاش کنید.',
+    }));
+}
+
 /** Notification.requestPermission — نسخه‌هایِ قدیمیِ Safari به‌جایِ Promise از Callback استفاده می‌کنند */
 function askPermission(): Promise<NotificationPermission> {
     return new Promise((resolve) => {
@@ -230,7 +279,7 @@ function askPermission(): Promise<NotificationPermission> {
     });
 }
 
-async function enablePushInner(): Promise<PushResultInfo> {
+async function enablePushInner(account?: number): Promise<PushResultInfo> {
     const support = pushSupport();
     if (support !== 'supported') return { ok: false, code: support, message: supportMessage(support) };
 
@@ -253,24 +302,33 @@ async function enablePushInner(): Promise<PushResultInfo> {
 
     let reg: ServiceWorkerRegistration;
     try {
-        reg = await registration();
+        reg = await registration(account !== undefined);
     } catch (e) {
         return { ok: false, code: 'sw-failed', message: `ثبتِ Service Worker ناموفق بود: ${describe(e)}` };
     }
     let sub: PushSubscription;
     try {
+        if (account !== undefined) {
+            const existing = await reg.pushManager.getSubscription();
+            if (existing && (!matchesKey(existing, cfg.publicKey) ||
+                (existing.expirationTime !== null && existing.expirationTime <= Date.now()))) {
+                await existing.unsubscribe();
+            }
+        }
         sub = await subscribeWith(reg, cfg.publicKey);
     } catch (e) {
         return { ok: false, code: 'subscribe-failed', message: `مرورگر اشتراکِ اعلان نساخت (سرویسِ Push مرورگر در دسترس نیست یا مسدود است): ${describe(e)}` };
     }
 
-    const saved = await saveOnServer(sub, 'manual');
+    const saved = account === undefined ? await saveOnServer(sub, 'manual') : await saveOnServer(sub, 'manual', account);
     if (!saved.ok) {
         await sub.unsubscribe().catch(() => undefined);
         return saved;
     }
-    storageSet(OPT_OUT, null);
-    markSynced();
+    if (account === undefined) {
+        storageSet(OPT_OUT, null);
+        markSynced();
+    }
     return { ok: true, message: saved.message };
 }
 

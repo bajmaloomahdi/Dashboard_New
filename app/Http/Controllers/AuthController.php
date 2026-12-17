@@ -119,6 +119,13 @@ class AuthController extends Controller
      */
     public function logout(Request $request)
     {
+        if ($device = $request->session()->pull(PushSubscriptionController::VISITOR_DEVICE)) {
+            try {
+                app(\App\Services\Push\PushStore::class)->deactivateSubscription((int) Auth::id(), (int) $device, null, 'LOGOUT');
+            } catch (\Throwable $error) {
+                report($error);
+            }
+        }
         Auth::logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();

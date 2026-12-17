@@ -24,6 +24,7 @@ final class VisitorController extends ShopController
         $banners = $context['mode'] === 'customer' ? $this->banners() : [];
 
         return $this->shell($context + [
+            'pushSession' => hash('sha256', $request->session()->getId()),
             'banners' => array_values(array_map(fn ($banner) => [
                 'id' => $banner['id'],
                 'url' => route('visitor.banner', $banner['id'], false),

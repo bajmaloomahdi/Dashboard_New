@@ -15,6 +15,7 @@ import { orderIdsFromHash, receiptOrdersHash } from './Visitor/orderNavigation';
 import type { Order, OrderHistoryPage } from './Visitor/OrderHistoryPanel';
 import { appName, shortName, BannerCarousel, BrandRail, CatalogFilters, Sheet, emptyFilters, type Brand, type Category, type Filters } from './Visitor/Storefront';
 import { AccountPassword } from './Visitor/AccountPassword';
+import { useVisitorNotifications } from './Visitor/NotificationPrompt';
 import { ProductGallery } from './Visitor/ProductGallery';
 
 const OrderHistoryPanel = lazy(() => import('./Visitor/OrderHistoryPanel').catch(() => ({
@@ -49,7 +50,7 @@ type ReceiptOrder = Pick<Order, 'OrderID' | 'BrandName' | 'OperationalSellerName
 type Notification = { MessageID: number; Subject: string; IsRead: boolean };
 type Boot = {
     login?: boolean; username?: string; loginError?: string;
-    account: number; name: string; mode: 'customer' | 'operator' | 'blocked'; customer: Customer | null;
+    account: number; name: string; mode: 'customer' | 'operator' | 'blocked'; customer: Customer | null; pushSession: string;
     brands: Brand[]; banners: { id: string; url: string; destination: string | null }[];
     salesPartyId?: number; salesPartyName?: string; purchaseBrands?: Brand[]; purchaseParty?: Customer;
     operatorRoles?: { Code: string; DisplayName: string }[]; managedCustomer?: boolean;
@@ -354,6 +355,7 @@ function salesCart(preferences: string, party: number, brands: Brand[]) {
 }
 
 function Visitor({ operation, changeOperation }: { operation: Operation; changeOperation?: (value: Operation) => void }) {
+    const push = useVisitorNotifications(boot.account, boot.pushSession, boot.mode !== 'blocked');
     const tabs = [...navigation.map(entry => entry.id), 'orders'] as string[];
     const hashTab = window.location.hash.slice(1).split('?', 1)[0];
     const [tab, setTab] = useState<Tab>(tabs.includes(hashTab) ? hashTab as Tab : 'home');
@@ -690,6 +692,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                     <button className="v-outline v-profile-orders" type="button" onClick={() => go('orders')}><SolutionOutlined />{orderTitle}</button>
                     <AccountPassword csrf={csrf} />
                     <VisitorInstall />
+                    {push.accountButton}
                     <form action="/visitor/logout" method="post" onSubmit={logout}>
                         <input type="hidden" name="_token" value={csrf} /><button className="v-outline">خروج از حساب</button>
                     </form></section>}
@@ -697,6 +700,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                     <CatalogRow product={productDetail} lines={lines} onChange={put} locked={locked} online={online} />
                 </Sheet>}
             </>} />}
+        {push.prompt}
         {notifications && <aside className="v-overlay" role="dialog" aria-modal="true" aria-label="اعلان‌ها"><section className="v-panel">
             <button className="v-icon" aria-label="بستن" onClick={() => setNotifications(false)}><CloseOutlined /></button><h2>اعلان‌ها</h2>
             {inbox.loading && <p role="status">در حال دریافت اعلان‌ها…</p>}

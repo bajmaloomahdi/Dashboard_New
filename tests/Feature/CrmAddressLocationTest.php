@@ -77,6 +77,28 @@ class CrmAddressLocationTest extends TestCase
         $this->assertNull($row['Longitude']);
     }
 
+    public function test_city_search_returns_namesakes_with_their_own_geography_without_a_county(): void
+    {
+        $fixture = $this->fixture();
+        $province = $this->postJson('/crm/geography/provinces', ['displayName' => 'استان دومِ نقشه'])
+            ->assertOk()->json('provinceId');
+        $county = $this->postJson('/crm/geography/counties', ['provinceId' => $province, 'displayName' => 'شهرستان دومِ نقشه'])
+            ->assertOk()->json('countyId');
+        $city = $this->postJson('/crm/geography/cities', ['countyId' => $county, 'displayName' => 'شهرِ نقشه'])
+            ->assertOk()->json('cityId');
+        $search = '/crm/addresses/cities?'.http_build_query(['search' => 'شهرِ نقشه']);
+
+        $matches = collect($this->getJson($search)->assertOk()->json('items'))->keyBy('CityID');
+        $this->assertSame('شهرستانِ نقشه', $matches[$fixture['address']['cityId']]['CountyName']);
+        $this->assertSame('شهرستان دومِ نقشه', $matches[$city]['CountyName']);
+        $this->assertSame('استان دومِ نقشه', $matches[$city]['ProvinceName']);
+        $this->assertSame((int) $province, (int) $matches[$city]['ProvinceID']);
+        $this->getJson('/crm/addresses/cities?countyId='.$county)->assertOk()->assertJsonCount(1, 'items');
+        $this->getJson('/crm/addresses/cities')->assertUnprocessable();
+        $this->postJson('/crm/addresses', array_replace($fixture['address'], ['cityId' => $city]))->assertUnprocessable();
+        $this->as($this->createUserWithoutRoles())->getJson($search)->assertForbidden();
+    }
+
     public function test_coordinates_must_come_in_pairs(): void
     {
         $f = $this->fixture();

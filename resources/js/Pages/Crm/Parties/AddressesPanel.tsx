@@ -5,6 +5,7 @@ import { Button, Input, Select, Space, Tag, Typography, Alert, Empty, Row, Col }
 import { PlusOutlined, SaveOutlined, CloseOutlined, EditOutlined, CheckCircleOutlined, StopOutlined, EnvironmentOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { crmApi } from '../../../Components/Crm/crmApi';
+import CitySelect, { type City } from '../../../Components/Crm/CitySelect';
 import AddressLocationPicker from '../../../Components/Crm/AddressLocationPicker';
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import { toBool } from '../../../Utils/bool';
@@ -93,7 +94,7 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
     const [formOpen, setFormOpen] = useState(false);
     const [draft, setDraft] = useState(emptyDraft);
     const [countyOptions, setCountyOptions] = useState<Opt[]>([]);
-    const [cityOptions, setCityOptions] = useState<Opt[]>([]);
+    const [selectedCity, setSelectedCity] = useState<City | null>(null);
     const [neighborhoodOptions, setNeighborhoodOptions] = useState<Opt[]>([]);
     const [municipalZones, setMunicipalZones] = useState<Opt[]>([]);
     const [saving, setSaving] = useState(false);
@@ -107,20 +108,33 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
         });
     }, []);
 
-    const loadCounties = async (provinceId: number) => {
-        const res = await crmApi(`/crm/addresses/counties?provinceId=${provinceId}`);
-        if (res.ok && res.success) setCountyOptions((res.items || []).map((c: any) => ({ value: c.CountyID, label: c.DisplayName })));
-    };
+    useEffect(() => {
+        setCountyOptions([]);
+        if (!formOpen || !draft.provinceId) return;
+        const request = new AbortController();
+        crmApi('/crm/addresses/counties?provinceId=' + draft.provinceId, 'GET', undefined, request.signal)
+            .then(response => {
+                if (!request.signal.aborted && response.ok && response.success) {
+                    setCountyOptions(response.items.map((county: { CountyID: number; DisplayName: string }) =>
+                        ({ value: Number(county.CountyID), label: county.DisplayName })));
+                }
+            }).catch(() => undefined);
+        return () => request.abort();
+    }, [formOpen, draft.provinceId]);
 
-    const loadCities = async (countyId: number) => {
-        const res = await crmApi(`/crm/addresses/cities?countyId=${countyId}`);
-        if (res.ok && res.success) setCityOptions((res.items || []).map((c: any) => ({ value: c.CityID, label: c.DisplayName })));
-    };
-
-    const loadNeighborhoods = async (cityId: number) => {
-        const res = await crmApi(`/crm/addresses/neighborhoods?cityId=${cityId}`);
-        if (res.ok && res.success) setNeighborhoodOptions((res.items || []).map((n: any) => ({ value: n.NeighborhoodID, label: n.DisplayName })));
-    };
+    useEffect(() => {
+        setNeighborhoodOptions([]);
+        if (!formOpen || !draft.cityId) return;
+        const request = new AbortController();
+        crmApi('/crm/addresses/neighborhoods?cityId=' + draft.cityId, 'GET', undefined, request.signal)
+            .then(response => {
+                if (!request.signal.aborted && response.ok && response.success) {
+                    setNeighborhoodOptions(response.items.map((area: { NeighborhoodID: number; DisplayName: string }) =>
+                        ({ value: Number(area.NeighborhoodID), label: area.DisplayName })));
+                }
+            }).catch(() => undefined);
+        return () => request.abort();
+    }, [formOpen, draft.cityId]);
 
     const ownerQuery = partyId ? `partyId=${partyId}` : `personId=${personId}`;
 
@@ -132,19 +146,19 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
     const openCreate = () => {
         setDraft(emptyDraft);
         setCountyOptions([]);
-        setCityOptions([]);
+        setSelectedCity(null);
         setNeighborhoodOptions([]);
         setError(null);
         setFormOpen(true);
     };
 
-    const openEdit = async (row: Address) => {
+    const openEdit = (row: Address) => {
         setDraft({
             id: row.AddressID,
             addressTitleId: row.AddressTitleID,
-            provinceId: row.ProvinceID,
-            countyId: row.CountyID,
-            cityId: row.CityID,
+            provinceId: Number(row.ProvinceID),
+            countyId: Number(row.CountyID),
+            cityId: Number(row.CityID),
             neighborhoodId: row.NeighborhoodID,
             municipalZoneId: row.MunicipalZoneID,
             postalCode: row.PostalCode || '',
@@ -154,7 +168,10 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
             latitude: toCoord(row.Latitude),
             longitude: toCoord(row.Longitude),
         });
-        await Promise.all([loadCounties(row.ProvinceID), loadCities(row.CountyID), loadNeighborhoods(row.CityID)]);
+        setSelectedCity({
+            CityID: Number(row.CityID), DisplayName: row.CityName, CountyID: Number(row.CountyID),
+            CountyName: row.CountyName, ProvinceID: Number(row.ProvinceID), ProvinceName: row.ProvinceName,
+        });
         setError(null);
         setFormOpen(true);
     };
@@ -307,11 +324,10 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
                                 value={draft.provinceId ?? undefined}
                                 onChange={(v) => {
                                     setDraft((d) => ({ ...d, provinceId: v, countyId: null, cityId: null, neighborhoodId: null }));
-                                    setCityOptions([]);
+                                    setSelectedCity(null);
                                     setNeighborhoodOptions([]);
-                                    loadCounties(v);
                                 }}
-                                options={provinces.map((p) => ({ value: p.ProvinceID, label: p.DisplayName }))}
+                                options={provinces.map((p) => ({ value: Number(p.ProvinceID), label: p.DisplayName }))}
                                 showSearch
                                 optionFilterProp="label"
                             />
@@ -325,9 +341,10 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
                                 onChange={(v) => {
                                     setDraft((d) => ({ ...d, countyId: v, cityId: null, neighborhoodId: null }));
                                     setNeighborhoodOptions([]);
-                                    loadCities(v);
+                                    setSelectedCity(null);
                                 }}
-                                options={countyOptions}
+                                options={selectedCity && !countyOptions.some(county => county.value === selectedCity.CountyID)
+                                    ? [...countyOptions, { value: selectedCity.CountyID, label: selectedCity.CountyName }] : countyOptions}
                                 showSearch
                                 optionFilterProp="label"
                                 notFoundContent="شهرستانی برایِ این استان ثبت نشده است"
@@ -335,19 +352,18 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
                         </Col>
                         <Col xs={24} md={6}>
                             <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>شهر</Text>
-                            <Select
-                                style={{ width: '100%' }}
-                                disabled={!draft.countyId}
-                                value={draft.cityId ?? undefined}
-                                onChange={(v) => {
-                                    setDraft((d) => ({ ...d, cityId: v, neighborhoodId: null }));
-                                    loadNeighborhoods(v);
+                            {formOpen && <CitySelect
+                                key={draft.countyId ?? 'nationwide'}
+                                countyId={draft.countyId}
+                                selected={selectedCity}
+                                onSelect={(city) => {
+                                    setSelectedCity(city);
+                                    setDraft((d) => ({
+                                        ...d, provinceId: city.ProvinceID, countyId: city.CountyID, cityId: city.CityID,
+                                        neighborhoodId: d.cityId === city.CityID ? d.neighborhoodId : null,
+                                    }));
                                 }}
-                                options={cityOptions}
-                                showSearch
-                                optionFilterProp="label"
-                                notFoundContent="شهری برایِ این شهرستان ثبت نشده است"
-                            />
+                            />}
                         </Col>
                         <Col xs={24} md={6}>
                             <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>محله (اختیاری)</Text>
@@ -389,7 +405,7 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
                                 <AddressLocationPicker
                                     apiKey={neshanMapKey}
                                     searchEnabled={neshanSearchEnabled}
-                                    cityName={cityOptions.find((c) => c.value === draft.cityId)?.label ?? null}
+                                    cityName={selectedCity?.DisplayName ?? null}
                                     latitude={draft.latitude}
                                     longitude={draft.longitude}
                                     onChange={(latitude, longitude) => setDraft((d) => ({ ...d, latitude, longitude }))}

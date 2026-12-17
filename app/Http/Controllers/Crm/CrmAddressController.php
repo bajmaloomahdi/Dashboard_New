@@ -67,13 +67,21 @@ class CrmAddressController extends CrmApiController
         return $this->runCrm(fn () => ['items' => $this->masterData->listCounties($validated['provinceId'], null, true)]);
     }
 
-    /** GET crm/addresses/cities?countyId= — برایِ Selectِ آبشاری در فرمِ آدرس. */
+    /** List a county's cities, or search active cities nationwide by name. */
     public function citiesByCounty(Request $request)
     {
         $this->authorizeCrm('CRM_VIEW');
-        $validated = $request->validate(['countyId' => 'required|integer']);
+        $validated = $request->validate([
+            'countyId' => 'required_without:search|integer|min:1',
+            'search' => 'required_without:countyId|string|min:2|max:100',
+        ]);
 
-        return $this->runCrm(fn () => ['items' => $this->masterData->listCities($validated['countyId'], null, true)]);
+        return $this->runCrm(function () use ($validated) {
+            $search = $validated['search'] ?? null;
+            $cities = $this->masterData->listCities($validated['countyId'] ?? null, $search, true);
+
+            return ['items' => $search === null ? $cities : array_slice($cities, 0, 50)];
+        });
     }
 
     /** GET crm/addresses/neighborhoods?cityId= — برایِ Selectِ آبشاری در فرمِ آدرس. */

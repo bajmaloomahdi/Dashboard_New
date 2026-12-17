@@ -146,7 +146,7 @@ public function permissions(int $id, Request $request)
     // دریافت لیست منوها با وضعیت دسترسی
     $roleMenus = DB::select(
         'EXEC sp_GetMenusForRole @RoleID = ?, @SearchText = ?',
-        [$id, $searchText ?: null]
+        [$id, null]
     );
 
     // دریافت لیست گزارشات با وضعیت دسترسی

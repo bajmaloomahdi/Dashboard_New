@@ -11,7 +11,7 @@ class GeoMapDevelopmentSmokeTest extends TestCase
 {
     use CreatesPermissionlessUser;
 
-    public function test_geography_menu_grants_read_only_geography_and_population(): void
+    public function test_map_access_can_be_assigned_separately_from_geography(): void
     {
         DB::beginTransaction();
         try {
@@ -26,7 +26,7 @@ class GeoMapDevelopmentSmokeTest extends TestCase
             $this->actingAs(User::findOrFail($user));
             $this->get('/crm/geography')->assertOk()->assertInertia(fn ($page) => $page
                 ->component('Crm/MasterData/Geography')->where('canManage', false)
-                ->where('canDelete', false)->where('canManageMap', false)->where('canViewMap', true));
+                ->where('canDelete', false)->where('canManageMap', false)->where('canViewMap', false));
             foreach (['provinces', 'counties', 'cities', 'neighborhoods', 'municipal-zones'] as $registry) {
                 $this->getJson("/crm/geography/{$registry}?search=XYZ_GEO_NO_MATCH")->assertOk()
                     ->assertJsonPath('items', []);
@@ -36,10 +36,23 @@ class GeoMapDevelopmentSmokeTest extends TestCase
             $this->getJson('/grid-column-preferences/crm.classification.departments')->assertForbidden();
             $this->get('/crm/parties')->assertForbidden();
             $this->getJson('/crm/geography/map-mappings')->assertForbidden();
+            $payload = ['population' => true, 'types' => [], 'brands' => []];
+            $this->get('/geo-map')->assertForbidden();
+            $this->getJson('/geo-map/options')->assertForbidden();
+            $this->postJson('/geo-map/statistics', $payload)->assertForbidden();
+
+            $mapMenu = (int) DB::table('Menu')->where('Url', '/geo-map')->soleValue('MenuID');
+            $this->actingAs(User::findOrFail(2));
+            $this->get("/roles/{$role}/permissions?search=geo")->assertOk()
+                ->assertInertia(fn ($page) => $page->where('roleMenus', fn ($menus) => collect($menus)->contains(
+                    fn ($item) => (int) $item['MenuID'] === $mapMenu
+                )));
+            $this->post("/roles/{$role}/menus", ['menu_ids' => [$menu, $mapMenu]])->assertSessionHasNoErrors();
+
+            $this->actingAs(User::findOrFail($user));
             $this->get('/geo-map?view=interactive')->assertOk()->assertInertia(fn ($page) => $page->component('GeoMap/Index'));
             $this->getJson('/geo-map/options')->assertOk()
                 ->assertExactJson(['canViewBusinessMetrics' => false, 'types' => [], 'brands' => []]);
-            $payload = ['population' => true, 'types' => [], 'brands' => []];
             $this->postJson('/geo-map/statistics', $payload)->assertOk()->assertJsonCount(31, 'areas');
             $this->postJson('/geo-map/statistics', array_replace($payload, ['types' => [1]]))->assertForbidden();
             $this->postJson('/geo-map/statistics', array_replace($payload, ['brands' => [1]]))->assertForbidden();
@@ -49,6 +62,11 @@ class GeoMapDevelopmentSmokeTest extends TestCase
             $this->getJson('/crm/geography/provinces')->assertForbidden();
             $this->get('/geo-map')->assertForbidden();
             $this->postJson('/geo-map/statistics', $payload)->assertForbidden();
+
+            $this->actingAs(User::findOrFail(2));
+            $this->post("/roles/{$role}/menus", ['menu_ids' => [$menu]])->assertSessionHasNoErrors();
+            $this->actingAs(User::findOrFail($user));
+            $this->get('/geo-map')->assertForbidden();
         } finally {
             DB::rollBack();
         }

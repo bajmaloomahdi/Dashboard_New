@@ -28,6 +28,8 @@ export function buildMenuTree(menus: Menu[]): MenuTree[] {
             const parent = menuMap.get(menu.ParentID);
             if (parent) {
                 parent.children.push(node);
+            } else if (node.Url === '/geo-map') {
+                tree.push(node);
             }
         }
     });

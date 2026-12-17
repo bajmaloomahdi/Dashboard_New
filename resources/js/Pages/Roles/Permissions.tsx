@@ -79,10 +79,10 @@ interface Permission {
 }
 
 export default function RolePermissions() {
-    const { role, roleMenus: menus, roleReports: reports, rolePermissions: permissions = [], flash } = usePage().props as any;
+    const { role, roleMenus: menus, roleReports: reports, rolePermissions: permissions = [], flash, filters } = usePage().props as any;
 
     const [activeTab, setActiveTab] = useState('menus');
-    const [searchText, setSearchText] = useState('');
+    const [searchText, setSearchText] = useState<string>(filters?.search ?? '');
 
     const [selectedMenuIds, setSelectedMenuIds] = useState<Set<number>>(new Set());
     const [selectedReportIds, setSelectedReportIds] = useState<Set<number>>(new Set());
@@ -136,19 +136,25 @@ export default function RolePermissions() {
     const sortedMenus = useMemo(() => {
         const result: Menu[] = [];
 
-        const rootMenus = menus
-            .filter((m: Menu) => m.ParentID === null)
-            .sort((a: Menu, b: Menu) => a.SortOrder - b.SortOrder);
-
-        rootMenus.forEach((root: Menu) => {
-            result.push(root);
-            const children = menus
-                .filter((m: Menu) => m.ParentID === root.MenuID)
-                .sort((a: Menu, b: Menu) => a.SortOrder - b.SortOrder);
-            children.forEach((child: Menu) => {
-                result.push(child);
-            });
-        });
+        const byParent = new Map<number, Menu[]>();
+        const ids = new Set<number>(menus.map((menu: Menu) => Number(menu.MenuID)));
+        const visited = new Set<number>();
+        for (const menu of (menus as Menu[]).slice().sort((a, b) => a.SortOrder - b.SortOrder)) {
+            const parent = Number(menu.ParentID);
+            const parentId = ids.has(parent) ? parent : 0;
+            const siblings = byParent.get(parentId) ?? [];
+            siblings.push(menu);
+            byParent.set(parentId, siblings);
+        }
+        function visit(menu: Menu) {
+            const id = Number(menu.MenuID);
+            if (visited.has(id)) return;
+            visited.add(id);
+            result.push(menu);
+            for (const child of byParent.get(id) ?? []) visit(child);
+        }
+        for (const root of byParent.get(0) ?? []) visit(root);
+        for (const menu of menus as Menu[]) visit(menu);
 
         return result;
     }, [menus]);

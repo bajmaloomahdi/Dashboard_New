@@ -16,7 +16,7 @@ final class GeographyAccess
 
     public static function canViewMap(int $userId): bool
     {
-        return self::hasMenu($userId, 'geo-map') || self::hasMenu($userId, 'crm/geography');
+        return self::hasMapMenu($userId);
     }
 
     public static function canViewBusinessMetrics(int $userId): bool

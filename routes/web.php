@@ -764,6 +764,10 @@ Route::middleware('auth')->group(function () {
             ->whereNumber('partyId')->name('parties.commercial-brands.index');
         Route::post('parties/{partyId}/commercial-brands', [CrmPartyController::class, 'commercialBrandsStore'])
             ->whereNumber('partyId')->name('parties.commercial-brands.store');
+        Route::get('parties/{partyId}/customer-market', [CrmPartyController::class, 'customerMarketAssociations'])->whereNumber('partyId');
+        Route::post('parties/{partyId}/customer-market', [CrmPartyController::class, 'saveCustomerMarketAssociations'])->whereNumber('partyId');
+        Route::get('parties/{partyId}/purchase-policy', [CrmPartyController::class, 'customerPurchasePolicy'])->whereNumber('partyId');
+        Route::post('parties/{partyId}/purchase-policy', [CrmPartyController::class, 'saveCustomerPurchasePolicy'])->whereNumber('partyId');
         Route::post('party-brand-categories', [CrmPartyController::class, 'brandCategoriesStore'])->name('party-brand-categories.store');
         Route::post('party-brand-categories/{partyBrandCategoryId}/toggle', [CrmPartyController::class, 'brandCategoriesToggle'])
             ->whereNumber('partyBrandCategoryId')->name('party-brand-categories.toggle');

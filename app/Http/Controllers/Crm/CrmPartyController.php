@@ -87,6 +87,7 @@ class CrmPartyController extends CrmApiController
             'partyRoles' => $this->parties->listPartyRoles($partyId),
             'partyPositions' => $this->parties->listPartyPositions($partyId),
             'brandCategories' => $this->parties->listPartyBrandCategories($partyId),
+            'commercialBrands' => fn () => $this->parties->listCommercialBrands($partyId),
             'addresses' => $this->parties->listAddresses($partyId),
             'contacts' => $this->parties->listContacts($partyId),
             'relations' => $this->parties->listRelations($partyId),
@@ -253,12 +254,86 @@ class CrmPartyController extends CrmApiController
         return $this->runCrm(fn () => ['items' => $this->parties->listCommercialBrands($partyId)]);
     }
 
+    public function customerMarketAssociations(int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_VIEW);
+        $row = $this->parties->customerMarketAssociations($partyId);
+        abort_if(! $row, 404);
+
+        return $this->runCrm(fn () => $this->customerSelections($row));
+    }
+
+    public function saveCustomerMarketAssociations(Request $request, int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_MANAGE);
+        $input = $request->validate([
+            'brands' => 'present|array|list|max:500', 'brands.*' => 'integer|min:1|max:2147483647|distinct',
+            'categories' => 'present|array|list|max:500', 'categories.*' => 'integer|min:1|max:2147483647|distinct',
+            'expectedBrands' => 'present|array|list|max:500', 'expectedBrands.*' => 'integer|min:1|max:2147483647|distinct',
+            'expectedCategories' => 'present|array|list|max:500', 'expectedCategories.*' => 'integer|min:1|max:2147483647|distinct',
+        ]);
+
+        return $this->customerConfigurationWrite(fn () => $this->parties->saveCustomerMarketAssociations($partyId, $input, $this->actorId()));
+    }
+
+    public function customerPurchasePolicy(int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_VIEW);
+        $row = $this->parties->customerPurchasePolicy($partyId);
+        abort_if(! $row, 404);
+
+        return $this->runCrm(fn () => $this->customerSelections($row) + [
+            'restrictBrands' => (bool) $row->RestrictBrands, 'restrictCategories' => (bool) $row->RestrictCategories,
+            'version' => $row->PolicyVersion,
+        ]);
+    }
+
+    public function saveCustomerPurchasePolicy(Request $request, int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_MANAGE);
+        $input = $request->validate([
+            'restrictBrands' => 'required|boolean', 'restrictCategories' => 'required|boolean',
+            'brands' => 'present|array|list|max:500', 'brands.*' => 'integer|min:1|max:2147483647|distinct',
+            'categories' => 'present|array|list|max:500', 'categories.*' => 'integer|min:1|max:2147483647|distinct',
+            'version' => ['nullable', 'regex:/^0x[0-9a-fA-F]{16}$/D'],
+        ]);
+        if (($input['restrictBrands'] && ! $input['brands']) || ($input['restrictCategories'] && ! $input['categories'])) {
+            return response()->json(['success' => false, 'message' => 'برای هر محدودیت فعال حداقل یک گزینه انتخاب کنید.'], 422);
+        }
+
+        return $this->customerConfigurationWrite(fn () => $this->parties->saveCustomerPurchasePolicy($partyId, $input, $this->actorId()));
+    }
+
+    private function customerSelections(object $row): array
+    {
+        return [
+            'brands' => array_map('intval', array_column(json_decode($row->Brands ?: '[]', true, flags: JSON_THROW_ON_ERROR), 'id')),
+            'categories' => array_map('intval', array_column(json_decode($row->Categories ?: '[]', true, flags: JSON_THROW_ON_ERROR), 'id')),
+        ];
+    }
+
+    private function customerConfigurationWrite(\Closure $save)
+    {
+        try {
+            return $this->runCrm(fn () => ['message' => $save()->Message]);
+        } catch (\Illuminate\Database\QueryException $e) {
+            [$status, $message] = match ((int) ($e->errorInfo[1] ?? 0)) {
+                51024 => [422, 'طرف‌حساب یا گزینه‌های انتخاب‌شده معتبر نیستند.'],
+                51026 => [409, 'اطلاعات هم‌زمان تغییر کرده است. صفحه را تازه‌سازی کنید.'],
+                51028 => [409, 'ارتباط قدیمی دارای وابستگی تجاری است و قابل تغییر نیست.'],
+                default => throw $e,
+            };
+            return response()->json(['success' => false, 'message' => $message], $status);
+        }
+    }
+
     public function commercialBrandsStore(Request $request, int $partyId)
     {
         $this->authorizeCrm(self::PERM_MANAGE);
         $input = $request->validate([
             'brandId' => 'required|integer|min:1',
-            'relationship' => 'required|in:SUPPLIER,SALES_AGENT',
+            'relationship' => 'required|in:SUPPLIER,SALES_AGENT,CUSTOMER',
+            'active' => 'sometimes|boolean',
             'version' => ['nullable', 'regex:/^0x[0-9a-fA-F]{16}$/D'],
             'directSales' => 'sometimes|boolean',
             'areas' => 'sometimes|array|max:2000',
@@ -268,6 +343,12 @@ class CrmPartyController extends CrmApiController
         ]);
         if (($input['directSales'] ?? false) && $input['relationship'] !== 'SUPPLIER') {
             return response()->json(['success' => false, 'message' => 'فروش مستقیم فقط برای تأمین‌کننده مجاز است.'], 422);
+        }
+        if ($input['relationship'] === 'CUSTOMER' && ! empty($input['areas'])) {
+            return response()->json(['success' => false, 'message' => 'محدوده فروش برای مشتری مجاز نیست.'], 422);
+        }
+        if (array_key_exists('active', $input) && $input['relationship'] !== 'CUSTOMER') {
+            return response()->json(['success' => false, 'message' => 'تغییر وضعیت از این مسیر فقط برای ارتباط مشتری مجاز است.'], 422);
         }
 
         try {

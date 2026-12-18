@@ -19,6 +19,135 @@ final class CommerceVisitorCheckoutTest extends TestCase
     use CreatesPermissionlessUser;
     use DatabaseTransactions;
 
+    public function test_customer_purchase_restrictions_are_independent_and_rechecked_for_all_order_takers(): void
+    {
+        $admin = User::findOrFail(2);
+        $this->actingAs($admin);
+        $tag = 'Purchase policy '.bin2hex(random_bytes(5));
+        $party = fn ($role) => (int) $this->postJson('/crm/parties', [
+            'partyNature' => 'INDIVIDUAL', 'officialName' => $tag.' '.$role, 'commercialRole' => $role,
+        ])->assertOk()->json('partyId');
+        $customer = $party('CUSTOMER');
+        $supplier = $party('SUPPLIER');
+        $place = DB::selectOne('SELECT TOP(1) p.ProvinceID,co.CountyID,c.CityID FROM dbo.CrmProvinces p JOIN dbo.CrmCounties co ON co.ProvinceID=p.ProvinceID AND co.IsActive=1 JOIN dbo.CrmCities c ON c.CountyID=co.CountyID AND c.IsActive=1 WHERE p.IsActive=1 ORDER BY p.ProvinceID,co.CountyID,c.CityID');
+        $this->postJson('/crm/addresses', [
+            'partyId' => $customer, 'addressTitleId' => (int) DB::scalar('SELECT MIN(AddressTitleID) FROM dbo.CrmAddressTitles WHERE IsActive=1'),
+            'provinceId' => (int) $place->ProvinceID, 'countyId' => (int) $place->CountyID, 'cityId' => (int) $place->CityID, 'addressText' => $tag,
+        ])->assertOk();
+        $marketUrl = "/crm/parties/{$customer}/customer-market";
+        $policyUrl = "/crm/parties/{$customer}/purchase-policy";
+        $this->getJson($policyUrl)->assertOk()->assertJsonPath('restrictBrands', false)->assertJsonPath('restrictCategories', false);
+        $category = fn ($name, $parent = null) => (int) $this->postJson('/crm/product-categories', [
+            'displayName' => $tag.' '.$name, 'parentCategoryId' => $parent,
+        ])->assertOk()->json('productCategoryId');
+        $parent = $category('parent');
+        $categories = [$category('child', $parent), $category('other')];
+        $brands = $products = [];
+        foreach ([0, 1] as $i) {
+            $brands[] = $brand = (int) $this->postJson('/crm/brands', ['name' => $tag.' brand '.$i])->assertOk()->json('brandId');
+            $link = (int) $this->postJson("/crm/parties/{$supplier}/commercial-brands", [
+                'brandId' => $brand, 'relationship' => 'SUPPLIER', 'directSales' => true,
+                'areas' => [['provinceId' => (int) $place->ProvinceID, 'countyId' => null]],
+            ])->assertOk()->json('partyBrandId');
+            foreach ($categories as $j => $cat) {
+                $this->postJson('/crm/party-brand-categories', ['partyId' => $supplier, 'brandId' => $brand, 'productCategoryId' => $cat])->assertOk();
+                $products[] = (int) DB::selectOne('EXEC dbo.sp_SaveCommerceProduct NULL,?,?,?,NULL,NULL,NULL,?,?,1,2', [$supplier, $tag."-{$i}{$j}", $tag." {$i}{$j}", $link, $cat])->ProductID;
+            }
+        }
+        [, $levels] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$products[0]]);
+        $unit = (int) collect($levels)->firstWhere('Position', 0)->PackagingTypeID;
+        $price = $this->postJson('/commerce/pricing', [
+            'effectiveFrom' => now('Asia/Tehran')->toDateString(), 'description' => $tag,
+            'items' => array_map(fn ($id) => ['productId' => $id, 'priceType' => 'SALE_BASE', 'amount' => '100'], $products),
+        ])->assertOk()->json('document');
+        foreach (['SUBMIT','APPROVE'] as $action) {
+            $price = $this->postJson('/commerce/pricing/'.$price['DocumentID'].'/status', ['action' => $action, 'revision' => $price['Revision']])->assertOk()->json('document');
+        }
+        $this->postJson($marketUrl, ['brands' => [], 'categories' => $categories, 'expectedBrands' => [], 'expectedCategories' => []])->assertOk();
+        $this->getJson($marketUrl)->assertOk()->assertJsonPath('brands', [])->assertJsonPath('categories', $categories);
+        $this->postJson($marketUrl, ['brands' => $brands, 'categories' => [], 'expectedBrands' => [], 'expectedCategories' => $categories])->assertOk();
+        $this->getJson($marketUrl)->assertOk()->assertJsonPath('brands', $brands)->assertJsonPath('categories', []);
+        $this->postJson($marketUrl, ['brands' => $brands, 'categories' => [$categories[1]], 'expectedBrands' => $brands, 'expectedCategories' => []])->assertOk();
+        $this->getJson($marketUrl)->assertOk()->assertJsonPath('brands', $brands)->assertJsonPath('categories', [$categories[1]]);
+        $this->getJson($policyUrl)->assertOk()->assertJsonPath('restrictBrands', false)->assertJsonPath('restrictCategories', false);
+
+        $direct = $this->permissionlessUser();
+        DB::statement("EXEC dbo.sp_SetUserCrmLink @UserID=?,@UserType='PARTY',@CrmPartyID=?,@ModifyUser=2", [$direct, $customer]);
+        $title = (int) DB::scalar('SELECT MIN(TitleID) FROM dbo.CrmTitles WHERE IsActive=1');
+        $actors = [['id' => $direct, 'operator' => false, 'role' => 'direct']];
+        foreach (['buyer', 'MARKETER', 'SALES_OPERATOR'] as $role) {
+            $isBuyer = $role === 'buyer';
+            $person = (int) $this->postJson('/crm/persons', ['titleId' => $title, 'firstName' => $role, 'lastName' => $tag])->assertOk()->json('personId');
+            $relation = (int) $this->postJson('/crm/relations', ['partyId' => $isBuyer ? $customer : $supplier, 'personId' => $person, 'roleIds' => []])->assertOk()->json('relationId');
+            $roleIds = $isBuyer ? [] : [(int) DB::scalar('SELECT ContactRoleID FROM dbo.CrmContactRoles WHERE Code=?', [$role])];
+            $account = $this->postJson("/crm/relations/{$relation}/commercial-account", [
+                'active' => true, 'allBrands' => true, 'roleIds' => $roleIds, 'partyBrandIds' => [],
+                'username' => 'purchase-policy-'.bin2hex(random_bytes(6)), 'password' => bin2hex(random_bytes(16)),
+            ])->assertOk()->json('account');
+            if (! $isBuyer) {
+                $this->postJson("/crm/parties/{$supplier}/people/{$person}/order-customers/rules", [
+                    'action' => 'SAVE', 'mode' => 'SELECTED', 'active' => true, 'brands' => [], 'customers' => [$customer],
+                ])->assertOk();
+            }
+            $actors[] = ['id' => (int) $account['UserID'], 'operator' => ! $isBuyer, 'role' => $role];
+        }
+        $assertCatalog = function (array $expected) use ($actors, $customer, $tag): void {
+            foreach ($actors as $actor) {
+                $this->actingAs(User::findOrFail($actor['id']));
+                $query = ['search' => $tag] + ($actor['operator'] ? ['party' => $customer] : []);
+                $response = $this->getJson('/visitor/catalog?'.http_build_query($query));
+                $this->assertSame(200, $response->status(), $actor['role'].': '.$response->json('message'));
+                $items = $response->assertJsonPath('total', count($expected))->json('items');
+                $this->assertEqualsCanonicalizing($expected, array_column($items, 'ProductID'));
+            }
+        };
+        $assertCatalog($products);
+        $this->actingAs(User::findOrFail($direct));
+        $orderInput = ['payment' => 'CASH', 'requestId' => (string) Str::uuid(), 'items' => [['productId' => $products[1], 'unitId' => $unit, 'quantity' => 1]]];
+        $oldQuote = $this->postJson('/visitor/calculate', $orderInput)->assertOk()->json();
+        $oldReceipt = $this->postJson('/visitor/confirm', $orderInput + ['quote' => $oldQuote['quote']])->assertOk()->json('orders.0.OrderID');
+        $newInput = array_replace($orderInput, ['requestId' => (string) Str::uuid()]);
+        $pendingQuote = $this->postJson('/visitor/calculate', $newInput)->assertOk()->json();
+        $setPolicy = function (bool $restrictBrands, bool $restrictCategories, array $allowedBrands, array $allowedCategories) use ($admin, $policyUrl): void {
+            $this->actingAs($admin);
+            $version = $this->getJson($policyUrl)->assertOk()->json('version');
+            $this->postJson($policyUrl, ['restrictBrands' => $restrictBrands, 'restrictCategories' => $restrictCategories,
+                'brands' => $allowedBrands, 'categories' => $allowedCategories, 'version' => $version])->assertOk();
+        };
+        $setPolicy(true, false, [$brands[0]], []);
+        $assertCatalog([$products[0], $products[1]]);
+        $setPolicy(false, true, [], [$parent]);
+        $assertCatalog([$products[0], $products[2]]);
+        $setPolicy(true, true, [$brands[0]], [$parent]);
+        $assertCatalog([$products[0]]);
+        foreach ($actors as $actor) {
+            $this->actingAs(User::findOrFail($actor['id']));
+            $input = ['payment' => 'CASH', 'items' => [['productId' => $products[1], 'unitId' => $unit, 'quantity' => 1]]]
+                + ($actor['operator'] ? ['party' => $customer, 'brand' => $brands[0]] : []);
+            $this->postJson('/visitor/calculate', $input)->assertForbidden();
+        }
+        $this->actingAs(User::findOrFail($direct));
+        $this->postJson('/visitor/confirm', $newInput + ['quote' => $pendingQuote['quote']])->assertForbidden();
+        $this->getJson('/visitor/orders')->assertOk()->assertJsonPath('0.OrderID', $oldReceipt);
+        $requestId = (string) Str::uuid();
+        try {
+            DB::select("EXEC dbo.sp_SaveCommerceCheckout ?,?,?,'SHOP',?,'CASH',NULL,?", [$direct, $requestId, hash('sha256', $requestId), $customer, json_encode($pendingQuote['orders'], JSON_THROW_ON_ERROR)]);
+            $this->fail('Final SQL persistence accepted a prohibited product.');
+        } catch (\Illuminate\Database\QueryException $error) {
+            $this->assertSame(51335, (int) $error->errorInfo[1]);
+        }
+        $this->assertEmpty(DB::select('EXEC dbo.sp_GetCommerceCheckoutReceipt ?,?', [$direct, $requestId]));
+        $this->getJson('/visitor/products/'.$products[1].'/offers')->assertNotFound();
+        $this->getJson($policyUrl)->assertForbidden();
+        $this->postJson($policyUrl, [])->assertForbidden();
+        $this->actingAs($admin);
+        $this->postJson($policyUrl, ['restrictBrands' => true, 'restrictCategories' => false, 'brands' => [], 'categories' => []])->assertUnprocessable();
+        $setPolicy(false, false, [], []);
+        $assertCatalog($products);
+        $this->actingAs($admin);
+        $this->getJson($marketUrl)->assertOk()->assertJsonPath('brands', $brands)->assertJsonPath('categories', [$categories[1]]);
+    }
+
     public function test_one_submission_creates_one_order_per_seller_and_scopes_orders_and_facets(): void
     {
         $this->actingAs(User::findOrFail(2));

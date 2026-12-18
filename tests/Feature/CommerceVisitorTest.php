@@ -46,7 +46,7 @@ final class CommerceVisitorTest extends TestCase
             'TradeName' => 'فروشگاه آزمایشی', 'OfficialName' => 'مشتری آزمایشی',
         ]);
         DB::shouldReceive('selectResultSets')->once()->with(
-            'EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?', ['12345', '[]', '[]', 1, 24, 0, null]
+            'EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?,?', ['12345', '[]', '[]', 1, 24, 0, null, 42]
         )->andReturn([[(object) ['Total' => 0]], [], [], [], []]);
         DB::shouldReceive('select')->once()->with('EXEC dbo.sp_Crm_GetBrands @SearchText=?, @IsActive=?', [null, 1])->andReturn([]);
         $this->get('/visitor/app')->assertOk()->assertSee('customer');
@@ -61,7 +61,7 @@ final class CommerceVisitorTest extends TestCase
             'TradeName' => 'آزمایشی', 'OfficialName' => 'آزمایشی',
         ]);
         DB::shouldReceive('selectResultSets')->once()->with(
-            'EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?', ['12345', '["11","12"]', '["21","22"]', 1, 6, 0, 'FEATURED']
+            'EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?,?', ['12345', '["11","12"]', '["21","22"]', 1, 6, 0, 'FEATURED', 42]
         )->andReturn([[(object) ['Total' => 1]], [(object) ['ProductID' => '31', 'Name' => 'کالا']], [], [], [
             (object) ['ProductCategoryID' => '22', 'ParentCategoryID' => '21', 'DisplayName' => 'زیرگروه'],
         ]]);
@@ -85,6 +85,8 @@ final class CommerceVisitorTest extends TestCase
         ]);
         DB::shouldReceive('selectOne')->once()->with('EXEC dbo.sp_GetCommerceProduct ?', [31])
             ->andReturn((object) ['IsActive' => 1]);
+        DB::shouldReceive('selectOne')->once()->with('EXEC dbo.sp_Crm_CheckCustomerPurchaseProduct ?,?', [42, 31])
+            ->andReturn((object) ['ProductID' => 31]);
         DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetCommerceProductFiles ?', [31])->andReturn([
             (object) ['FileID' => '200', 'IsImage' => 0, 'IsPrimary' => 0, 'SortOrder' => 0],
             (object) ['FileID' => '71', 'IsImage' => 1, 'IsPrimary' => 0, 'SortOrder' => 2],

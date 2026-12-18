@@ -14,6 +14,7 @@ import { toBool } from '../../../Utils/bool';
 import { gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import { THEME } from '../../../theme';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
+import type { BrandLink } from './CommercialBrandsPanel';
 
 const { Text, Link } = Typography;
 
@@ -34,7 +35,7 @@ export interface BrandCategoryRow {
 }
 
 interface BrandCategoriesPanelProps {
-    commercialBrandRevision?: number;
+    commercialBrands: BrandLink[];
     partyId: number;
     items: BrandCategoryRow[];
     canManage: boolean;
@@ -66,12 +67,13 @@ const coversToday = (r: BrandCategoryRow, today: string) =>
  * برند اجباری؛ دسته و تاریخ‌ها اختیاری؛ درصد پیش‌فرض ۰. هر ردیفِ گرید کامل قابلِ ویرایش است.
  * یکتاییِ فعال (Party+Brand+Category) و سقفِ ۱۰۰٪ (فقط ردیف‌هایِ دارایِ دسته) مرجعشان SP است؛ پیامِ آن نمایش داده می‌شود.
  */
-export default function BrandCategoriesPanel({ partyId, items, canManage, canDelete = false, onChanged, commercialBrandRevision }: BrandCategoriesPanelProps) {
+export default function BrandCategoriesPanel({ partyId, items, canManage, canDelete = false, onChanged, commercialBrands }: BrandCategoriesPanelProps) {
     const [draft, setDraft] = useState<Draft>(emptyDraft());
     const [editingId, setEditingId] = useState<number | null>(null);
     const [editDraft, setEditDraft] = useState<Draft>(emptyDraft());
     const [categories, setCategories] = useState<ProductCategoryRow[]>([]);
-    const [activeBrands, setActiveBrands] = useState<{ value: number; label: string }[]>([]);
+    const activeBrands = commercialBrands.filter((brand) => brand.CommercialRelationship !== 'CUSTOMER' || toBool(brand.IsActive))
+        .map((brand) => ({ value: Number(brand.BrandID), label: brand.BrandName }));
     const [saving, setSaving] = useState(false);
     const [togglingId, setTogglingId] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -84,11 +86,10 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
     useEffect(() => {
         if (!canManage) return;
         (async () => {
-            const [cats, brands] = await Promise.all([crmApi('/crm/product-categories-list'), crmApi(`/crm/parties/${partyId}/commercial-brands`)]);
+            const cats = await crmApi('/crm/product-categories-list');
             if (cats.ok && cats.success) setCategories(cats.items || []);
-            if (brands.ok && brands.success) setActiveBrands((brands.items || []).map((b: { BrandID: number; BrandName: string }) => ({ value: Number(b.BrandID), label: b.BrandName })));
         })();
-    }, [canManage, partyId, commercialBrandRevision]);
+    }, [canManage, partyId]);
 
     /** گزینه‌هایِ برند: برندهایِ فعال + برندِ فعلیِ ردیف (اگر غیرفعال شده) تا مقدارِ فعلی از دست نرود */
     const brandOptionsFor = (currentId: number | null, currentName?: string) =>
@@ -329,16 +330,18 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
                     );
                 }
                 const active = toBool(r.IsActive);
+                const inactiveCustomerBrand = commercialBrands.some((brand) => Number(brand.PartyBrandID) === Number(r.PartyBrandID)
+                    && brand.CommercialRelationship === 'CUSTOMER' && !toBool(brand.IsActive));
                 return (
                     <Space size={0}>
                         <Tooltip title="ویرایش">
-                            <Button type="text" size="small" disabled={editingId !== null} icon={<EditOutlined />} style={{ color: THEME.info }} onClick={() => startEdit(r)} />
+                            <Button type="text" size="small" disabled={editingId !== null || inactiveCustomerBrand} icon={<EditOutlined />} style={{ color: THEME.info }} onClick={() => startEdit(r)} />
                         </Tooltip>
-                        <Confirmation title={active ? 'غیرفعال‌کردنِ ردیف' : 'فعال‌کردنِ ردیف'} onConfirm={() => handleToggle(r)} okText="بله" cancelText="خیر" disabled={editingId !== null}>
+                        <Confirmation title={active ? 'غیرفعال‌کردنِ ردیف' : 'فعال‌کردنِ ردیف'} onConfirm={() => handleToggle(r)} okText="بله" cancelText="خیر" disabled={editingId !== null || inactiveCustomerBrand}>
                             <Button
                                 type="text"
                                 size="small"
-                                disabled={editingId !== null}
+                                disabled={editingId !== null || inactiveCustomerBrand}
                                 danger={active}
                                 loading={togglingId === Number(r.PartyBrandCategoryID)}
                                 icon={active ? <StopOutlined /> : <CheckCircleOutlined />}

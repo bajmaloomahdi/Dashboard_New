@@ -13,7 +13,8 @@ import { toBool } from '../../../Utils/bool';
 import { gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import PartyFormModal, { Party, PartyRoleRow, PartyPositionRow } from './PartyFormModal';
 import BrandCategoriesPanel, { BrandCategoryRow } from './BrandCategoriesPanel';
-import CommercialBrandsPanel from './CommercialBrandsPanel';
+import CommercialBrandsPanel, { type BrandLink } from './CommercialBrandsPanel';
+import CustomerProductConfiguration from './CustomerProductConfiguration';
 import AddressesPanel from './AddressesPanel';
 import ContactsPanel from './ContactsPanel';
 import RelationsPanel from './RelationsPanel';
@@ -51,6 +52,7 @@ export default function CrmPartyShow() {
         partyRoles: PartyRoleRow[];
         partyPositions: PartyPositionRow[];
         brandCategories: BrandCategoryRow[];
+        commercialBrands: BrandLink[];
         addresses: any[];
         contacts: any[];
         relations: any[];
@@ -80,14 +82,14 @@ export default function CrmPartyShow() {
     };
 
     const {
-        party: currentParty, partyRoles, partyPositions, brandCategories, addresses, contacts, relations, classifications, interactions, interactionTypes, partyImages, partyAttachments, supplementaryInfo, partyProjects, ownershipTypes, users, addressTitles, provinces, contactTypes,
+        party: currentParty, partyRoles, partyPositions, brandCategories, commercialBrands, addresses, contacts, relations, classifications, interactions, interactionTypes, partyImages, partyAttachments, supplementaryInfo, partyProjects, ownershipTypes, users, addressTitles, provinces, contactTypes,
         positions, contactRoles, titles, departments, partyTypes, activities, canManage, canDelete = false, neshanMapKey, neshanSearchEnabled,
     } = props;
 
     const [editOpen, setEditOpen] = useState(false);
-    const [commercialBrandRevision, setCommercialBrandRevision] = useState(0);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
-    const [activeTab, setActiveTab] = useState<'profile' | 'history' | 'classifications' | 'interactions' | 'brands' | 'addresses' | 'contacts' | 'relations' | 'attachments' | 'projects' | 'events'>(() => new URLSearchParams(page.url.split('?')[1] ?? '').get('tab') === 'interactions' ? 'interactions' : 'profile');
+    const [activeTab, setActiveTab] = useState<'profile' | 'history' | 'classifications' | 'interactions' | 'brands' | 'purchase-policy' | 'addresses' | 'contacts' | 'relations' | 'attachments' | 'projects' | 'events'>(() => new URLSearchParams(page.url.split('?')[1] ?? '').get('tab') === 'interactions' ? 'interactions' : 'profile');
+    const isCustomer = currentParty.CommercialRole === 'CUSTOMER';
 
     const isActive = toBool(currentParty.IsActive);
 
@@ -106,12 +108,14 @@ export default function CrmPartyShow() {
         { key: 'projects' as const, label: 'پروژه‌ها', icon: <ProjectOutlined />, count: (partyProjects?.items || []).length },
         { key: 'contacts' as const, label: 'اطلاعاتِ تماس', icon: <PhoneOutlined />, count: (contacts || []).length },
         { key: 'addresses' as const, label: 'آدرس‌ها', icon: <EnvironmentOutlined />, count: (addresses || []).length },
-        { key: 'brands' as const, label: 'برندها', icon: <TagOutlined />, count: (brandCategories || []).filter((r) => toBool(r.IsActive)).length },
+        { key: 'brands' as const, label: 'برندها', icon: <TagOutlined />, count: new Set(commercialBrands.filter((r) => toBool(r.IsActive)).map((r) => Number(r.BrandID))).size },
+        ...(isCustomer ? [{ key: 'purchase-policy' as const, label: 'محدودیت‌های خرید' }] : []),
         { key: 'attachments' as const, label: 'ضمائم و سایر ویژگی‌ها', icon: <PaperClipOutlined />, count: (partyImages || []).length + (partyAttachments || []).length },
     ];
 
     const handleEditSuccess = (message: string) => {
         setEditOpen(false);
+        if (activeTab === 'purchase-policy') setActiveTab('brands');
         setNotification({ open: true, type: 'success', message });
         router.reload();
     };
@@ -310,18 +314,24 @@ export default function CrmPartyShow() {
 
             {activeTab === 'brands' && (
                 <Card style={STYLES.card}>
-                    <CommercialBrandsPanel key={currentParty.PartyID} party={currentParty} canManage={canManage}
-                        provinces={provinces || []} onChanged={() => setCommercialBrandRevision((revision) => revision + 1)} />
-                    <BrandCategoriesPanel
-                        partyId={currentParty.PartyID}
-                        commercialBrandRevision={commercialBrandRevision}
-                        items={brandCategories || []}
-                        canManage={canManage}
-                        canDelete={canDelete}
-                        onChanged={() => router.reload({ only: ['brandCategories'] })}
-                    />
+                    {isCustomer ? <>
+                        <CustomerProductConfiguration key={`market-${currentParty.PartyID}`} partyId={currentParty.PartyID} purchase={false} canManage={canManage}
+                            onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                        {!!brandCategories.length && <Card size="small" title="سوابق قبلی برند و دسته‌بندی" style={{ marginTop: 16 }}>
+                            <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories} canManage={false} onChanged={() => {}} />
+                        </Card>}
+                    </> : <>
+                        <CommercialBrandsPanel key={currentParty.PartyID} party={currentParty} canManage={canManage}
+                            links={commercialBrands} provinces={provinces || []} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                        <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories || []}
+                            canManage={canManage} canDelete={canDelete} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                    </>}
                 </Card>
             )}
+
+            {isCustomer && activeTab === 'purchase-policy' && <Card style={STYLES.card}>
+                <CustomerProductConfiguration key={`purchase-${currentParty.PartyID}`} partyId={currentParty.PartyID} purchase canManage={canManage} />
+            </Card>}
 
             {activeTab === 'attachments' && (
                 <Card style={{ ...STYLES.card, marginBottom: 16 }}>

@@ -686,14 +686,42 @@ class CrmStore
         return DB::select('EXEC dbo.sp_Crm_GetCommercialBrands @PartyID = ?', [$partyId]);
     }
 
+    public function getCustomerMarketAssociations(int $partyId): ?object
+    {
+        return DB::selectOne('EXEC dbo.sp_Crm_GetCustomerMarketAssociations @PartyID=?', [$partyId]);
+    }
+
+    public function saveCustomerMarketAssociations(int $partyId, array $input, int $actor): object
+    {
+        return $this->write('EXEC dbo.sp_Crm_SaveCustomerMarketAssociations @PartyID=?,@Actor=?,@Brands=?,@Categories=?,@ExpectedBrands=?,@ExpectedCategories=?', [
+            $partyId, $actor, ...array_map(fn ($key) => json_encode(array_map('intval', $input[$key]), JSON_THROW_ON_ERROR),
+                ['brands', 'categories', 'expectedBrands', 'expectedCategories']),
+        ]);
+    }
+
+    public function getCustomerPurchasePolicy(int $partyId): ?object
+    {
+        return DB::selectOne('EXEC dbo.sp_Crm_GetCustomerPurchasePolicy @PartyID=?', [$partyId]);
+    }
+
+    public function saveCustomerPurchasePolicy(int $partyId, array $input, int $actor): object
+    {
+        return $this->write('DECLARE @Version binary(8)=CONVERT(binary(8),CONVERT(varchar(18),?),1); '
+            .'EXEC dbo.sp_Crm_SaveCustomerPurchasePolicy @PartyID=?,@Actor=?,@RestrictBrands=?,@RestrictCategories=?,@Brands=?,@Categories=?,@ExpectedVersion=@Version', [
+                $input['version'] ?? null, $partyId, $actor, (int) $input['restrictBrands'], (int) $input['restrictCategories'],
+                json_encode(array_map('intval', $input['brands']), JSON_THROW_ON_ERROR), json_encode(array_map('intval', $input['categories']), JSON_THROW_ON_ERROR),
+            ]);
+    }
+
     public function saveCommercialBrand(int $partyId, array $input, int $actor): object
     {
         return $this->write(
             'DECLARE @Version binary(8) = CONVERT(binary(8), CONVERT(varchar(18), ?), 1); '
             . 'EXEC dbo.sp_Crm_SaveCommercialBrand @PartyID = ?, @BrandID = ?, @Relationship = ?, '
-            . '@Actor = ?, @ExpectedVersion = @Version, @DirectSales = ?, @Areas = ?',
+            . '@Actor = ?, @ExpectedVersion = @Version, @DirectSales = ?, @Areas = ?, @Active = ?',
             [$input['version'] ?? null, $partyId, $input['brandId'], $input['relationship'], $actor,
-                (int) ($input['directSales'] ?? false), json_encode($input['areas'] ?? [], JSON_THROW_ON_ERROR)]
+                (int) ($input['directSales'] ?? false), json_encode($input['areas'] ?? [], JSON_THROW_ON_ERROR),
+                isset($input['active']) ? (int) $input['active'] : null]
         );
     }
 

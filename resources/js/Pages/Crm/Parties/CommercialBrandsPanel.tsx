@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Alert, Button, Checkbox, Form, Modal, Select, Space, Typography } from 'antd';
+import { Confirmation } from '../../../Components/Confirmation';
 import Table from '../../../Components/GridTable';
 import { crmApi } from '../../../Components/Crm/crmApi';
 import { FilterHeader, MultiSelectFilterInput, TextFilterInput, useColumnFilters } from '../../../Components/Crm/tableFilters';
@@ -9,9 +10,9 @@ import { commercialRoles } from './commercialRoles';
 import { toBool } from '../../../Utils/bool';
 
 type Area = { provinceId: number; countyId: number | null };
-type BrandLink = {
+export type BrandLink = {
     PartyBrandID: number; BrandID: number; BrandName: string; IsActive: boolean;
-    CommercialRelationship: 'SUPPLIER' | 'SALES_AGENT' | null;
+    CommercialRelationship: 'SUPPLIER' | 'SALES_AGENT' | 'CUSTOMER' | null;
     DirectSalesEnabled: boolean; CommercialVersion: string; SalesAreas: string;
     SalesAreaSummary: string | null;
 };
@@ -20,13 +21,13 @@ type Province = { ProvinceID: number; DisplayName: string };
 const relationshipLabel = (link: BrandLink) => link.CommercialRelationship ? commercialRoles[link.CommercialRelationship] : 'تعیین تکلیف نشده';
 const statusLabel = (link: BrandLink) => toBool(link.IsActive) ? 'فعال' : 'غیرفعال';
 
-export default function CommercialBrandsPanel({ party, canManage, provinces, onChanged }: {
-    party: Party; canManage: boolean; provinces: Province[]; onChanged: () => void;
+export default function CommercialBrandsPanel({ party, canManage, provinces, links, onChanged }: {
+    party: Party; canManage: boolean; provinces: Province[]; links: BrandLink[]; onChanged: () => void;
 }) {
     const url = `/crm/parties/${party.PartyID}/commercial-brands`;
     const role = party.CommercialRole;
-    const relationship = role === 'SUPPLIER' || role === 'SALES_AGENT' ? role : null;
-    const [links, setLinks] = useState<BrandLink[]>([]);
+    const relationship = role === 'SUPPLIER' || role === 'SALES_AGENT' || role === 'CUSTOMER' ? role : null;
+    const isCustomer = relationship === 'CUSTOMER';
     const [brands, setBrands] = useState<Option[]>([]);
     const [counties, setCounties] = useState<Record<number, Option[]>>({});
     const [editing, setEditing] = useState<BrandLink | null>();
@@ -42,28 +43,19 @@ export default function CommercialBrandsPanel({ party, canManage, provinces, onC
         status: { get: statusLabel, mode: 'text' },
     });
 
-    useEffect(() => {
-        const request = new AbortController();
-        crmApi(url, 'GET', undefined, request.signal).then((response) => {
-            if (response.ok && response.success) setLinks(response.items);
-            else setError(response.message);
-        }).catch(() => { if (!request.signal.aborted) setError('خواندن ارتباط‌های تجاری ممکن نشد.'); });
-        return () => request.abort();
-    }, [url]);
-
     async function open(link: BrandLink | null) {
         setError('');
         setEditing(link);
-        setBrandId(link?.BrandID);
+        setBrandId(link ? Number(link.BrandID) : undefined);
         setDirectSales(toBool(link?.DirectSalesEnabled));
-        const savedAreas: Area[] = JSON.parse(link?.SalesAreas || '[]');
+        const savedAreas: Area[] = isCustomer ? [] : JSON.parse(link?.SalesAreas || '[]');
         setAreas(savedAreas);
         await Promise.all([...new Set(savedAreas.map((area) => area.provinceId))].map(loadCounties));
         if (!link) {
             try {
                 const response = await crmApi('/crm/brands?isActive=1');
                 if (!response.ok || !response.success) { setError(response.message); return; }
-                setBrands(response.items.map((brand: { BrandID: number; Name: string }) => ({ value: brand.BrandID, label: brand.Name })));
+                setBrands(response.items.map((brand: { BrandID: number; Name: string }) => ({ value: Number(brand.BrandID), label: brand.Name })));
             } catch { setError('خواندن فهرست برندها ممکن نشد.'); }
         }
     }
@@ -91,12 +83,23 @@ export default function CommercialBrandsPanel({ party, canManage, provinces, onC
         setBusy(true);
         setError('');
         try {
-            const response = await crmApi(url, 'POST', { brandId, relationship, areas, directSales, version: editing?.CommercialVersion });
+            const response = await crmApi(url, 'POST', { brandId, relationship, areas: isCustomer ? [] : areas, directSales: !isCustomer && directSales, version: editing?.CommercialVersion });
             if (!response.ok || !response.success) { setError(response.message); return; }
             setEditing(undefined);
-            const updated = await crmApi(url);
-            if (updated.ok && updated.success) setLinks(updated.items);
-            else setError(updated.message);
+            onChanged();
+        } catch { setError('ارتباط با سرور برقرار نشد. فهرست را تازه‌سازی کنید.'); }
+        finally { setBusy(false); }
+    }
+
+    async function setCustomerBrandActive(link: BrandLink, active: boolean) {
+        if (busy) return;
+        setBusy(true);
+        setError('');
+        try {
+            const response = await crmApi(url, 'POST', {
+                brandId: Number(link.BrandID), relationship: 'CUSTOMER', active, version: link.CommercialVersion,
+            });
+            if (!response.ok || !response.success) { setError(response.message); return; }
             onChanged();
         } catch { setError('ارتباط با سرور برقرار نشد. فهرست را تازه‌سازی کنید.'); }
         finally { setBusy(false); }
@@ -104,10 +107,10 @@ export default function CommercialBrandsPanel({ party, canManage, provinces, onC
 
     return (
         <Space direction="vertical" size="middle" style={{ width: '100%', marginBottom: 24 }}>
-            <Typography.Title level={5}>ارتباط‌های تجاری برند</Typography.Title>
+            <Typography.Title level={5}>{isCustomer ? 'برندهای مشتری' : 'ارتباط‌های تجاری برند'}</Typography.Title>
             {editing === undefined && error && <Alert type="error" showIcon message={error} />}
-            {canManage && <Button onClick={() => void open(null)} disabled={!relationship}>افزودن ارتباط تجاری</Button>}
-            {canManage && !relationship && <Typography.Text type="secondary">برای مدیریت ارتباط تجاری، نقش تأمین‌کننده یا نماینده فروش را در فرم طرف‌حساب انتخاب کنید.</Typography.Text>}
+            {canManage && <Button onClick={() => void open(null)} disabled={!relationship || busy}>{isCustomer ? 'افزودن برند' : 'افزودن ارتباط تجاری'}</Button>}
+            {canManage && !relationship && <Typography.Text type="secondary">برای مدیریت ارتباط تجاری، نقش تجاری طرف‌حساب را مشخص کنید.</Typography.Text>}
             <Button size="small" disabled={!filters.hasAny} onClick={filters.clear}>پاک‌کردن فیلترهای جدول</Button>
             <Table rowKey="PartyBrandID" size="small" pagination={false} scroll={{ x: 'max-content' }} dataSource={filters.filtered} columns={[
                 {
@@ -117,7 +120,7 @@ export default function CommercialBrandsPanel({ party, canManage, provinces, onC
                 {
                     title: <FilterHeader label="نوع رابطه"><MultiSelectFilterInput label="نوع رابطه" value={filters.selections.relationship}
                         onChange={(values) => filters.setSelection('relationship', values)}
-                        options={['تأمین‌کننده', 'نماینده فروش', 'تعیین تکلیف نشده'].map((label) => ({ value: label, label }))} /></FilterHeader>,
+                        options={['تأمین‌کننده', 'نماینده فروش', 'مشتری', 'تعیین تکلیف نشده'].map((label) => ({ value: label, label }))} /></FilterHeader>,
                     render: (_, link) => relationshipLabel(link),
                 },
                 {
@@ -126,28 +129,39 @@ export default function CommercialBrandsPanel({ party, canManage, provinces, onC
                         options={['فعال', 'غیرفعال'].map((label) => ({ value: label, label }))} /></FilterHeader>,
                     render: (_, link) => statusLabel(link),
                 },
-                { title: 'فروش مستقیم', render: (_, link) => link.CommercialRelationship === 'SUPPLIER' ? (toBool(link.DirectSalesEnabled) ? 'فعال' : 'غیرفعال') : '—' },
-                { title: 'محدوده فروش', dataIndex: 'SalesAreaSummary', render: (summary) => summary || '—' },
-                { title: 'عملیات', render: (_, link) => <Button type="link" disabled={!canManage || !relationship} onClick={() => void open(link)}> {link.CommercialRelationship ? 'ویرایش محدوده' : 'تعیین تکلیف'}</Button> },
+                ...(!isCustomer ? [
+                    { title: 'فروش مستقیم', render: (_: unknown, link: BrandLink) => link.CommercialRelationship === 'SUPPLIER' ? (toBool(link.DirectSalesEnabled) ? 'فعال' : 'غیرفعال') : '—' },
+                    { title: 'محدوده فروش', dataIndex: 'SalesAreaSummary', render: (summary: string | null) => summary || '—' },
+                ] : []),
+                { title: 'عملیات', render: (_, link) => {
+                    if (isCustomer && link.CommercialRelationship === 'CUSTOMER') {
+                        return toBool(link.IsActive) ? (
+                            <Confirmation title="حذف برند و غیرفعال کردن دسته‌بندی‌های مرتبط؟" onConfirm={() => setCustomerBrandActive(link, false)} okText="حذف" cancelText="انصراف" disabled={!canManage || busy}>
+                                <Button type="link" danger disabled={!canManage || busy}>حذف</Button>
+                            </Confirmation>
+                        ) : <Button type="link" disabled={!canManage || busy} onClick={() => void setCustomerBrandActive(link, true)}>فعال‌سازی مجدد</Button>;
+                    }
+                    return <Button type="link" disabled={!canManage || !relationship || busy} onClick={() => void open(link)}>{link.CommercialRelationship ? 'ویرایش محدوده' : 'تعیین تکلیف'}</Button>;
+                } },
             ]} />
-            <Modal title="ارتباط تجاری و محدوده فروش" open={editing !== undefined} confirmLoading={busy}
+            <Modal title={isCustomer ? 'ارتباط برند مشتری' : 'ارتباط تجاری و محدوده فروش'} open={editing !== undefined} confirmLoading={busy}
                 okText="ذخیره" cancelText="انصراف" onOk={() => void save()} onCancel={() => !busy && setEditing(undefined)}
                 okButtonProps={{ disabled: !brandId || !relationship }}>
                 {error && <Alert type="error" showIcon message={error} />}
                 <Form layout="vertical">
                     <Form.Item label="برند" required>
                         <Select showSearch optionFilterProp="label" disabled={!!editing || busy} value={brandId} onChange={setBrandId}
-                            options={editing ? [{ value: editing.BrandID, label: editing.BrandName }] : brands.filter((brand) => !links.some((link) => link.BrandID === brand.value))} />
+                            options={editing ? [{ value: Number(editing.BrandID), label: editing.BrandName }] : brands.filter((brand) => !links.some((link) => Number(link.BrandID) === Number(brand.value)))} />
                     </Form.Item>
                     <Form.Item label="نوع ارتباط">{relationship ? commercialRoles[relationship] : '—'}</Form.Item>
                     {relationship === 'SUPPLIER' && <Form.Item>
                         <Checkbox checked={directSales} disabled={busy} onChange={(event) => setDirectSales(event.target.checked)}>فروش مستقیم به مشتری</Checkbox>
                     </Form.Item>}
-                    <Form.Item label="استان‌های محدوده فروش">
+                    {!isCustomer && <Form.Item label="استان‌های محدوده فروش">
                         <Select mode="multiple" showSearch optionFilterProp="label" disabled={busy} value={selectedProvinces} onChange={selectProvinces}
                             options={provinces.map((province) => ({ value: province.ProvinceID, label: province.DisplayName }))} />
-                    </Form.Item>
-                    {selectedProvinces.map((id) => {
+                    </Form.Item>}
+                    {!isCustomer && selectedProvinces.map((id) => {
                         const selected = areas.filter((area) => area.provinceId === id).flatMap((area) => area.countyId === null ? [] : [area.countyId]);
                         return <Form.Item key={id} label={provinces.find((province) => province.ProvinceID === id)?.DisplayName ?? id}>
                             <Select mode="multiple" showSearch optionFilterProp="label" disabled={busy} loading={!counties[id]}

@@ -306,7 +306,9 @@ class ShopController
                 51331 => abort(422, 'کالا، بسته‌بندی، برند یا تأمین‌کننده یکی از اقلام معتبر نیست.'),
                 51332 => abort(409, 'برای یکی از برندهای سبد، بیش از یک تأمین‌کننده ثبت شده است.'),
                 51334 => abort(409, 'این شناسه قبلاً برای سفارش دیگری استفاده شده است.'),
-                51335 => abort(403, 'این برند یا تأمین‌کننده در محدوده ثبت سفارش شما نیست.'),
+                51335 => abort(403, str_contains($error->errorInfo[2] ?? '', 'Customer purchase restrictions')
+                    ? 'یک یا چند کالا طبق محدودیت‌های خرید این مشتری مجاز نیستند.'
+                    : 'این برند یا تأمین‌کننده در محدوده ثبت سفارش شما نیست.'),
                 51295 => abort(422, preg_replace('/^.*\[SQL Server\]/s', '', $error->errorInfo[2] ?? '') ?: 'حداقل خرید رعایت نشده است.'),
                 default => throw $error,
             };
@@ -497,7 +499,7 @@ class ShopController
 
     public function catalog(Request $request): array
     {
-        $this->actor($request);
+        $actor = $this->actor($request);
         $data = $request->validate([
             'search' => 'nullable|string|max:150', 'page' => 'sometimes|integer|between:1,1000000',
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|distinct',
@@ -505,11 +507,11 @@ class ShopController
             'direction' => 'sometimes|in:asc,desc',
             'section' => 'sometimes|in:featured,recent', 'size' => 'sometimes|integer|between:1,24',
         ]);
-        [$count, $items, $units, $brands, $categories] = DB::selectResultSets('EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?', [
+        [$count, $items, $units, $brands, $categories] = DB::selectResultSets('EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?,?', [
             $data['search'] ?? null, json_encode($data['brands'] ?? [], JSON_THROW_ON_ERROR),
             json_encode($data['categories'] ?? [], JSON_THROW_ON_ERROR), $data['page'] ?? 1, $data['size'] ?? 24,
             (int) (($data['direction'] ?? 'asc') === 'desc'),
-            isset($data['section']) ? strtoupper($data['section']) : null,
+            isset($data['section']) ? strtoupper($data['section']) : null, $actor,
         ]);
         $units = collect($units)->groupBy('ProductID');
         foreach ($items as $item) {
@@ -527,10 +529,13 @@ class ShopController
 
     public function creationDates(Request $request): array
     {
-        $this->actor($request);
+        $actor = $this->actor($request);
         $input = $request->validate(['products' => 'required|list|max:24', 'products.*' => 'required|integer|min:1|distinct']);
         $dates = [];
         foreach ($input['products'] as $id) {
+            if (! DB::selectOne('EXEC dbo.sp_Crm_CheckCustomerPurchaseProduct ?,?', [$actor, (int) $id])) {
+                continue;
+            }
             $product = DB::selectOne('EXEC dbo.sp_GetCommerceProduct ?', [$id]);
             if ($product && (int) $product->IsActive === 1) {
                 $dates[$id] = $product->CreatedAt;
@@ -543,6 +548,7 @@ class ShopController
     public function product(Request $request, int $product)
     {
         $actor = $this->actor($request);
+        $this->requireCustomerProductAccess($actor, $product);
         [$items, $units] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
         $row = $items[0] ?? null;
         abort_unless($row && (int) $row->IsActive === 1, 404);
@@ -589,7 +595,8 @@ class ShopController
 
     public function image(Request $request, int $product, int $file)
     {
-        $this->actor($request);
+        $actor = $this->actor($request);
+        $this->requireCustomerProductAccess($actor, $product);
         $row = DB::selectOne('EXEC dbo.sp_GetCommerceProductFiles ?,?', [$product, $file]);
         abort_unless($row && (int) $row->IsImage === 1, 404);
         $item = DB::selectOne('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
@@ -598,6 +605,11 @@ class ShopController
         return AttachmentDownload::open('local', $row->StorageKey, null, [
             'Content-Type' => $row->MimeType, 'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'private, no-cache',
         ]);
+    }
+
+    protected function requireCustomerProductAccess(int $actor, int $product): void
+    {
+        abort_unless(DB::selectOne('EXEC dbo.sp_Crm_CheckCustomerPurchaseProduct ?,?', [$actor, $product]), 404);
     }
 
     public function brandLogo(Request $request, int $brand, CrmPartyService $parties)

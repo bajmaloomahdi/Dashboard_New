@@ -20,8 +20,8 @@ class CommerceShopTest extends TestCase
     public function test_catalog_passes_all_filters_and_attaches_only_the_matching_units(): void
     {
         $this->signIn();
-        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?', [
-            'بارکد', '["2","3"]', '["6"]', '2', 24, 1, null,
+        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?,?', [
+            'بارکد', '["2","3"]', '["6"]', '2', 24, 1, null, 42,
         ])->andReturn([
             [(object) ['Total' => 25]],
             [(object) ['ProductID' => 10, 'ImageID' => 5]],
@@ -38,6 +38,8 @@ class CommerceShopTest extends TestCase
     public function test_shop_image_rejects_attachments_and_inactive_products(): void
     {
         $this->signIn();
+        DB::shouldReceive('selectOne')->twice()->with('EXEC dbo.sp_Crm_CheckCustomerPurchaseProduct ?,?', [42, 10])
+            ->andReturn((object) ['ProductID' => 10]);
         Storage::fake('local');
         Storage::disk('local')->put('commerce/preview.jpg', 'test bytes');
         DB::shouldReceive('selectOne')->with('EXEC dbo.sp_GetCommerceProductFiles ?,?', [10, 5])

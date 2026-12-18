@@ -58,6 +58,8 @@ interface PartyRow extends Party {
     /** همهٔ گروه‌ها (نوع‌ها)/زیرگروه‌ها (فعالیت‌ها)یِ طبقه‌بندی‌هایِ فعال به ترتیبِ ثبت — آرایهٔ JSON (پچِ ۱۱۵) */
     PartyTypeNames?: string | null;
     ActivityNames?: string | null;
+    MarketBrandNames?: string | null;
+    MarketCategoryNames?: string | null;
     ActiveBrandCount: number;
     ActiveAddressCount: number;
     ActiveContactCount: number;
@@ -79,6 +81,8 @@ interface PartyRow extends Party {
 
 const typeList = (p: PartyRow) => parseNameList(p.PartyTypeNames, p.PartyTypeName);
 const activityList = (p: PartyRow) => parseNameList(p.ActivityNames, p.ActivityName);
+const marketBrandList = (p: PartyRow) => parseNameList(p.MarketBrandNames, null);
+const marketCategoryList = (p: PartyRow) => parseNameList(p.MarketCategoryNames, null);
 
 function createdAtLabel(value: PartyRow['Date_InsertFirst']): string {
     const time = value?.match(/[ T](\d{2}:\d{2}:\d{2})/)?.[1];
@@ -153,6 +157,8 @@ export default function CrmPartiesIndex() {
     // فیلترهایِ ستونیِ شبیهِ اکسل (با تایپ، همان لحظه؛ سمتِ مرورگر رویِ همین فهرستِ بارگذاری‌شده)
     const [categories, setCategories] = useState<CategorySelections>(emptySelections);
     const colF = useColumnFilters<PartyRow>(items, {
+        marketBrands: { get: marketBrandList, mode: 'any' },
+        marketCategories: { get: marketCategoryList, mode: 'any' },
         name: { get: (p) => p.DisplayName, mode: 'text' },
         identifier: { get: (p) => p.IdentifierNumber, mode: 'text' },
         person: { get: (p) => p.PrimaryContactPersonName, mode: 'text' },
@@ -393,6 +399,18 @@ export default function CrmPartiesIndex() {
             key: 'activity',
             sorter: (a, b) => compareGridValues(activityList(a)[0], activityList(b)[0]),
             render: (_, p) => <FirstWithTooltipCell items={activityList(p)} />,
+        },
+        {
+            title: <FilterHeader label="برندها"><MultiSelectFilterInput label="برندها" value={colF.selections.marketBrands}
+                onChange={(values) => setColSelection('marketBrands', values)} options={distinctListOptions(items, marketBrandList)} /></FilterHeader>,
+            key: 'marketBrands', sorter: (a, b) => compareGridValues(marketBrandList(a)[0], marketBrandList(b)[0]),
+            render: (_, p) => <FirstWithTooltipCell items={marketBrandList(p)} />,
+        },
+        {
+            title: <FilterHeader label="دسته‌بندی محصولات"><MultiSelectFilterInput label="دسته‌بندی محصولات" value={colF.selections.marketCategories}
+                onChange={(values) => setColSelection('marketCategories', values)} options={distinctListOptions(items, marketCategoryList)} /></FilterHeader>,
+            key: 'marketCategories', sorter: (a, b) => compareGridValues(marketCategoryList(a)[0], marketCategoryList(b)[0]),
+            render: (_, p) => <FirstWithTooltipCell items={marketCategoryList(p)} />,
         },
         {
             title: <FilterHeader label="فرد مرتبط"><MultiSelectFilterInput label="فرد مرتبط" value={colF.selections.person}

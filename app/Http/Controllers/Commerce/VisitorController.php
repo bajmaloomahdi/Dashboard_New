@@ -396,6 +396,8 @@ final class VisitorController extends ShopController
                 [$actor, json_encode([['productId' => $product, 'unitId' => (int) $input['unit'], 'quantity' => 1]], JSON_THROW_ON_ERROR),
                     (int) $input['party'], $channel, (int) $input['brand'], $product],
             ));
+        } else {
+            $this->requireCustomerProductAccess($actor, $product);
         }
 
         $offers = $this->productOffers($product);
@@ -413,6 +415,9 @@ final class VisitorController extends ShopController
     public function productImages(Request $request, int $product)
     {
         $this->requireImageAccess($request, $product);
+        if (! $this->isMarketerCheckout($request)) {
+            $this->requireCustomerProductAccess($this->actor($request), $product);
+        }
         $item = DB::selectOne('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
         abort_unless($item && (int) $item->IsActive === 1, 404);
         $images = collect(DB::select('EXEC dbo.sp_GetCommerceProductFiles ?', [$product]))

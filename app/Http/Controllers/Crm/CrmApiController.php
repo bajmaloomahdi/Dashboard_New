@@ -68,6 +68,9 @@ abstract class CrmApiController extends Controller
         } catch (CrmException $e) {
             return response()->json(['success' => false, 'message' => self::groupTerms($e->getMessage())], 422);
         } catch (\Illuminate\Database\QueryException $e) {
+            if ((int) ($e->errorInfo[1] ?? 0) === 51031) {
+                abort(403, 'شما دسترسی لازم برای این عملیات را ندارید.');
+            }
             if ((int) ($e->errorInfo[1] ?? 0) === 51300) {
                 abort(403, 'برای تغییر دسترسی سفارش‌گیری از مجوز و فرم مربوطه استفاده کنید.');
             }

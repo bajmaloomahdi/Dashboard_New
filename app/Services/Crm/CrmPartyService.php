@@ -677,14 +677,14 @@ class CrmPartyService
         return $this->store->getPartyBrandCategories($partyId, null);
     }
 
-    public function listCommercialBrands(int $partyId): array
+    public function listCommercialBrands(int $partyId, int $actor): array
     {
-        return $this->store->getCommercialBrands($partyId);
+        return $this->store->getCommercialBrands($partyId, $actor);
     }
 
-    public function customerMarketAssociations(int $partyId): ?object
+    public function customerMarketAssociations(int $partyId, int $actor): ?object
     {
-        return $this->store->getCustomerMarketAssociations($partyId);
+        return $this->store->getCustomerMarketAssociations($partyId, $actor);
     }
 
     public function saveCustomerMarketAssociations(int $partyId, array $input, int $actor): object
@@ -705,6 +705,11 @@ class CrmPartyService
     public function saveCommercialBrand(int $partyId, array $input, int $actor): object
     {
         return $this->store->saveCommercialBrand($partyId, $input, $actor);
+    }
+
+    public function deleteCommercialBrand(int $partyId, int $partyBrandId, string $version, int $actor): object
+    {
+        return $this->store->deleteCommercialBrand($partyId, $partyBrandId, $version, $actor);
     }
 
     /**

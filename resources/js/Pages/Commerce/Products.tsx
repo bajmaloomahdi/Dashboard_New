@@ -4,6 +4,7 @@ import { Alert, Button, Card, Checkbox, Form, Image, Input, InputNumber, Modal, 
 import Table from '../../Components/GridTable';
 import type { TableProps } from 'antd';
 import axios from 'axios';
+import { registerIdleHttpClient } from '../../Utils/idleSession';
 import { useEffect, useState } from 'react';
 import MainLayout from '../../Layouts/MainLayout';
 import PageHeader from '../../Components/PageHeader';
@@ -14,6 +15,7 @@ import { gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
 
 const endpoint = '/commerce/products';
 const api = axios.create({ headers: { Accept: 'application/json' } });
+registerIdleHttpClient(api);
 const number = new Intl.NumberFormat('fa-IR');
 
 type Option = { value: number; label: string };

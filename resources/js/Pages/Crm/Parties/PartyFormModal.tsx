@@ -296,13 +296,18 @@ export default function PartyFormModal({
                 </Form.Item>
 
                 <Form.Item label="نقش تجاری">
-                    <Select<CommercialRole>
-                        allowClear
-                        placeholder="بدون نقش تجاری"
-                        value={values.commercialRole ?? undefined}
-                        options={Object.entries(commercialRoles).map(([value, label]) => ({ value, label }))}
-                        onChange={(value) => setValues((current) => ({ ...current, commercialRole: value ?? null }))}
+                    <Select<CommercialRole | 'NONE'>
+                        disabled={processing}
+                        value={values.commercialRole ?? 'NONE'}
+                        options={[
+                            { value: 'NONE', label: 'بدون نقش تجاری' },
+                            ...Object.entries(commercialRoles).map(([value, label]) => ({ value: value as CommercialRole, label })),
+                        ]}
+                        onChange={(value) => setValues((current) => ({ ...current, commercialRole: value === 'NONE' ? null : value }))}
                     />
+                    {isEdit && values.commercialRole !== (editingParty?.CommercialRole ?? null) && (
+                        <Text type="secondary" style={{ display: 'block', marginTop: 6 }}>تغییر نقش پس از بررسی ارتباط‌های تجاری و دسترسی‌های سفارش‌گیری ذخیره می‌شود.</Text>
+                    )}
                 </Form.Item>
 
                 <Row gutter={16}>

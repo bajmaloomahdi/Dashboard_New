@@ -1,4 +1,4 @@
-import { Button, Form, Input, Typography, Checkbox, Modal } from 'antd';
+import { Alert, Button, Form, Input, Typography, Checkbox, Modal } from 'antd';
 import { UserOutlined, LockOutlined, LoginOutlined, CloseCircleFilled } from '@ant-design/icons';
 import { useForm, usePage, router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
@@ -10,6 +10,7 @@ const { Title, Text } = Typography;
 
 interface PageProps {
     errors: Record<string, string>;
+    sessionExpired?: boolean;
     company?: {
         Code?: string;
         Name?: string;
@@ -35,7 +36,7 @@ const isValidInput = (text: string): boolean => {
 };
 
 export default function Login() {
-    const { errors, company } = usePage<PageProps>().props;
+    const { errors, company, sessionExpired } = usePage<PageProps>().props;
     const { data, setData, post, processing, reset, clearErrors } = useForm({
         UserName: '',
         Password: '',
@@ -233,6 +234,7 @@ export default function Login() {
                             />
                         </div>
 
+                        {sessionExpired && <Alert type="info" showIcon message="به دلیل عدم فعالیت، لطفاً مجدداً وارد شوید" style={{ marginBottom: 16 }} />}
                         <Form
                             name="login"
                             onFinish={handleSubmit}

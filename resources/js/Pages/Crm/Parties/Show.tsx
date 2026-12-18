@@ -14,6 +14,7 @@ import { gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay } from '../.
 import PartyFormModal, { Party, PartyRoleRow, PartyPositionRow } from './PartyFormModal';
 import BrandCategoriesPanel, { BrandCategoryRow } from './BrandCategoriesPanel';
 import CommercialBrandsPanel, { type BrandLink } from './CommercialBrandsPanel';
+import { commercialRoles } from './commercialRoles';
 import CustomerProductConfiguration from './CustomerProductConfiguration';
 import AddressesPanel from './AddressesPanel';
 import ContactsPanel from './ContactsPanel';
@@ -146,6 +147,7 @@ export default function CrmPartyShow() {
                 backLabel="بازگشت به مخاطبین / طرف‌حساب‌ها"
                 tags={[
                     { label: isActive ? 'فعال' : 'غیرفعال' },
+                    { label: `نقش تجاری: ${currentParty.CommercialRole ? commercialRoles[currentParty.CommercialRole] : 'تعیین نشده'}` },
                     ...(Number(currentParty.ClassificationCount) > 0 ? [{ label: `${currentParty.ClassificationCount} دسته‌بندی` }] : []),
                 ]}
                 actions={
@@ -315,20 +317,26 @@ export default function CrmPartyShow() {
             )}
 
             {activeTab === 'brands' && (
-                <Card style={STYLES.card}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     {isCustomer ? <>
-                        <CustomerProductConfiguration key={`market-${currentParty.PartyID}`} partyId={currentParty.PartyID} purchase={false} canManage={canManage}
-                            onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
-                        {!!brandCategories.length && <Card size="small" title="سوابق قبلی برند و دسته‌بندی" style={{ marginTop: 16 }}>
+                        <Card style={STYLES.card} size="small">
+                            <CustomerProductConfiguration key={`market-${currentParty.PartyID}`} partyId={currentParty.PartyID} purchase={false} canManage={canManage}
+                                onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                        </Card>
+                        {!!brandCategories.length && <Card size="small" style={STYLES.card} title="سوابق قبلی برند و دسته‌بندی">
                             <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories} canManage={false} onChanged={() => {}} />
                         </Card>}
                     </> : <>
-                        <CommercialBrandsPanel key={currentParty.PartyID} party={currentParty} canManage={canManage}
-                            links={commercialBrands} provinces={provinces || []} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
-                        <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories || []}
-                            canManage={canManage} canDelete={canDelete} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                        <Card size="small" style={STYLES.card}>
+                            <CommercialBrandsPanel key={currentParty.PartyID} party={currentParty} canManage={canManage} canDelete={canDelete}
+                                links={commercialBrands} provinces={provinces || []} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                        </Card>
+                        <Card size="small" style={STYLES.card}>
+                            <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories || []}
+                                canManage={canManage} canDelete={canDelete} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                        </Card>
                     </>}
-                </Card>
+                </div>
             )}
 
             {isCustomer && activeTab === 'purchase-policy' && <Card style={STYLES.card}>

@@ -45,6 +45,78 @@ class CrmCommercialOperatorAccessTest extends TestCase
         ]);
     }
 
+    public function test_brand_deactivation_is_limited_to_the_relationship_and_preserves_existing_orders(): void
+    {
+        $admin = User::findOrFail(2);
+        $this->actingAs($admin);
+        $customer = $this->party('CUSTOMER');
+        $supplier = $this->party('SUPPLIER');
+        $agents = [$this->party('SALES_AGENT'), $this->party('SALES_AGENT')];
+        $tag = 'Brand lifecycle '.bin2hex(random_bytes(6));
+        $brand = (int) $this->postJson('/crm/brands', ['name' => $tag])->assertOk()->json('brandId');
+        $otherBrand = (int) $this->postJson('/crm/brands', ['name' => $tag.' other'])->assertOk()->json('brandId');
+        $place = DB::selectOne('SELECT TOP(1) p.ProvinceID,co.CountyID,c.CityID FROM dbo.CrmProvinces p JOIN dbo.CrmCounties co ON co.ProvinceID=p.ProvinceID AND co.IsActive=1 JOIN dbo.CrmCities c ON c.CountyID=co.CountyID AND c.IsActive=1 WHERE p.IsActive=1 ORDER BY p.ProvinceID,co.CountyID,c.CityID');
+        $this->postJson('/crm/addresses', ['partyId' => $customer, 'addressTitleId' => (int) DB::scalar('SELECT MIN(AddressTitleID) FROM dbo.CrmAddressTitles WHERE IsActive=1'),
+            'provinceId' => (int) $place->ProvinceID, 'countyId' => (int) $place->CountyID, 'cityId' => (int) $place->CityID, 'addressText' => $tag])->assertOk();
+        $links = [];
+        foreach ([$supplier, ...$agents] as $seller) {
+            $links[$seller] = $this->postJson("/crm/parties/{$seller}/commercial-brands", ['brandId' => $brand,
+                'relationship' => $seller === $supplier ? 'SUPPLIER' : 'SALES_AGENT', 'directSales' => $seller === $supplier,
+                'areas' => [['provinceId' => (int) $place->ProvinceID, 'countyId' => null]]])->assertOk()->json();
+        }
+        $this->postJson("/crm/parties/{$agents[0]}/commercial-brands", ['brandId' => $otherBrand, 'relationship' => 'SALES_AGENT',
+            'areas' => [['provinceId' => (int) $place->ProvinceID, 'countyId' => null]]])->assertOk();
+        $product = (int) DB::selectOne('EXEC dbo.sp_SaveCommerceProduct NULL,?,?,?,NULL,NULL,NULL,?,NULL,1,2', [$supplier, bin2hex(random_bytes(6)), $tag, (int) $links[$supplier]['partyBrandId']])->ProductID;
+        $this->approveVisitorFixturePrice($product);
+        $unit = (int) DB::scalar('SELECT PackagingTypeID FROM dbo.CommerceProductPackagingLevels WHERE ProductID=? AND Position=0', [$product]);
+        $operators = [];
+        foreach ($agents as $seller) {
+            $relation = $this->relation($seller, $this->person());
+            $account = $this->postJson("/crm/relations/{$relation}/commercial-account", ['active' => true, 'allBrands' => true,
+                'roleIds' => [(int) DB::scalar("SELECT ContactRoleID FROM dbo.CrmContactRoles WHERE Code='MARKETER'")], 'partyBrandIds' => [],
+                'customerRule' => ['mode' => 'SELECTED', 'brands' => [], 'customers' => [$customer]],
+                'username' => 'brand-lifecycle-'.bin2hex(random_bytes(6)), 'password' => bin2hex(random_bytes(16)),
+            ])->assertOk()->json('account');
+            $operators[$seller] = (int) $account['UserID'];
+        }
+        $buyer = $this->createUserWithoutRoles();
+        DB::statement("EXEC dbo.sp_SetUserCrmLink @UserID=?,@UserType='PARTY',@CrmPartyID=?,@ModifyUser=2", [$buyer, $customer]);
+        $marketUrl = "/crm/parties/{$customer}/customer-market";
+        $policyUrl = "/crm/parties/{$customer}/purchase-policy";
+        $this->postJson($marketUrl, ['brands' => [$brand], 'categories' => [], 'expectedBrands' => [], 'expectedCategories' => []])->assertOk();
+        $this->postJson($policyUrl, ['restrictBrands' => true, 'restrictCategories' => false, 'brands' => [$brand], 'categories' => []])->assertOk();
+        $policy = $this->getJson($policyUrl)->assertOk()->json();
+        $this->postJson($marketUrl, ['brands' => [], 'categories' => [], 'expectedBrands' => [$brand], 'expectedCategories' => []])->assertOk();
+        $this->getJson($policyUrl)->assertOk()->assertExactJson($policy);
+        $catalog = '/visitor/catalog?'.http_build_query(['search' => $tag, 'party' => $customer]);
+        $this->actingAs(User::findOrFail($buyer))->getJson('/visitor/catalog?'.http_build_query(['search' => $tag]))->assertOk()->assertJsonPath('total', 1);
+        $input = ['party' => $customer, 'brand' => $brand, 'payment' => 'CASH', 'items' => [['productId' => $product, 'unitId' => $unit, 'quantity' => 1]]];
+        $this->actingAs(User::findOrFail($operators[$agents[0]]))->getJson($catalog)->assertOk()->assertJsonPath('total', 1);
+        $quote = $this->postJson('/visitor/calculate', $input)->assertOk()->json();
+        $order = (int) $this->postJson('/visitor/confirm', $input + ['requestId' => $quote['requestId'], 'quote' => $quote['quote']])->assertOk()->json('orders.0.OrderID');
+        $this->actingAs($admin);
+        $agentUrl = "/crm/parties/{$agents[0]}/commercial-brands";
+        $this->postJson($agentUrl.'/'.$links[$agents[0]]['partyBrandId'].'/delete', ['version' => $links[$agents[0]]['version']])->assertConflict()->assertJsonPath('message', 'این ارتباط به سوابق سفارش وابسته است. برای حفظ سوابق، ارتباط را غیرفعال کنید.');
+        $disabled = $this->postJson($agentUrl, ['brandId' => $brand, 'relationship' => 'SALES_AGENT', 'active' => false, 'version' => $links[$agents[0]]['version']])->assertOk()->json('version');
+        $this->assertSame([$otherBrand], array_map('intval', array_column(DB::select('SELECT BrandID FROM dbo.fn_CrmCommercialSalesBrands(?)', [$operators[$agents[0]]]), 'BrandID')));
+        $this->actingAs(User::findOrFail($operators[$agents[0]]))->getJson($catalog)->assertOk()->assertJsonPath('total', 0);
+        $this->postJson('/visitor/calculate', $input)->assertForbidden();
+        $this->actingAs(User::findOrFail($operators[$agents[1]]))->getJson($catalog)->assertOk()->assertJsonPath('total', 1);
+        $quote = $this->postJson('/visitor/calculate', $input)->assertOk()->json();
+        $this->postJson('/visitor/confirm', $input + ['requestId' => $quote['requestId'], 'quote' => $quote['quote']])->assertOk();
+        $this->actingAs($admin)->postJson($agentUrl, ['brandId' => $brand, 'relationship' => 'SALES_AGENT', 'active' => true, 'version' => $disabled])->assertOk();
+        $this->actingAs(User::findOrFail($operators[$agents[0]]))->getJson($catalog)->assertOk()->assertJsonPath('total', 1);
+        $this->actingAs($admin);
+        $supplierUrl = "/crm/parties/{$supplier}/commercial-brands";
+        $this->postJson($supplierUrl.'/'.$links[$supplier]['partyBrandId'].'/delete', ['version' => $links[$supplier]['version']])->assertConflict()->assertJsonPath('message', 'این ارتباط به کالاهای ثبت‌شده وابسته است. برای حفظ سوابق، ارتباط را غیرفعال کنید.');
+        $off = $this->postJson($supplierUrl, ['brandId' => $brand, 'relationship' => 'SUPPLIER', 'active' => false, 'version' => $links[$supplier]['version']])->assertOk()->json('version');
+        $this->actingAs(User::findOrFail($buyer))->getJson('/visitor/catalog?'.http_build_query(['search' => $tag]))->assertOk()->assertJsonPath('total', 0);
+        $this->getJson('/visitor/products/'.$product.'/offers')->assertNotFound();
+        $this->assertSame(1, (int) DB::scalar('SELECT COUNT(*) FROM dbo.CommerceOrders WHERE OrderID=?', [$order]));
+        $this->actingAs($admin)->postJson($supplierUrl, ['brandId' => $brand, 'relationship' => 'SUPPLIER', 'active' => true, 'version' => $off])->assertOk();
+        $this->actingAs(User::findOrFail($buyer))->getJson('/visitor/catalog?'.http_build_query(['search' => $tag]))->assertOk()->assertJsonPath('total', 1);
+    }
+
     public function test_independent_account_permissions_and_multi_role_order_entry(): void
     {
         $admin = User::findOrFail(2);

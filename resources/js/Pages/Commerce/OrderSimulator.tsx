@@ -3,6 +3,7 @@ import { CalculatorOutlined, PlusOutlined, ShoppingCartOutlined } from '@ant-des
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Select, Space, Tabs, Tag } from 'antd';
 import Table from '../../Components/GridTable';
 import axios from 'axios';
+import { registerIdleHttpClient } from '../../Utils/idleSession';
 import { useEffect, useRef, useState } from 'react';
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -13,7 +14,9 @@ import QuantitySelect from '../../Components/QuantitySelect';
 import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali';
 
 const api = axios.create({ baseURL: '/commerce/order-simulator', headers: { Accept: 'application/json' } });
+registerIdleHttpClient(api);
 const checkoutApi = axios.create({ baseURL: '/commerce/checkout', headers: { Accept: 'application/json' } });
+registerIdleHttpClient(checkoutApi);
 const required = [{ required: true, message: 'انتخاب این مقدار الزامی است.' }];
 const number = new Intl.NumberFormat('fa-IR');
 const decimal = new Intl.NumberFormat('fa-IR', { maximumFractionDigits: 4 });

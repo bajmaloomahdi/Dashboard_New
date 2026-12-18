@@ -87,7 +87,7 @@ class CrmPartyController extends CrmApiController
             'partyRoles' => $this->parties->listPartyRoles($partyId),
             'partyPositions' => $this->parties->listPartyPositions($partyId),
             'brandCategories' => $this->parties->listPartyBrandCategories($partyId),
-            'commercialBrands' => fn () => $this->parties->listCommercialBrands($partyId),
+            'commercialBrands' => fn () => $this->parties->listCommercialBrands($partyId, $this->actorId()),
             'addresses' => $this->parties->listAddresses($partyId),
             'contacts' => $this->parties->listContacts($partyId),
             'relations' => $this->parties->listRelations($partyId),
@@ -191,11 +191,18 @@ class CrmPartyController extends CrmApiController
             'cooperationEndedAt' => 'nullable|date', // الزامی‌بودن با قطعِ همکاری در سرویس (پیامِ فارسی)
         ]);
 
-        return $this->runCrm(function () use ($validated) {
-            $res = $this->parties->saveParty($validated, $this->actorId());
+        try {
+            return $this->runCrm(function () use ($validated) {
+                $res = $this->parties->saveParty($validated, $this->actorId());
 
-            return ['message' => $res->Message ?? 'طرف‌حساب ذخیره شد.', 'partyId' => (int) $res->PartyID];
-        });
+                return ['message' => $res->Message ?? 'طرف‌حساب ذخیره شد.', 'partyId' => (int) $res->PartyID];
+            });
+        } catch (\Illuminate\Database\QueryException $e) {
+            if ((int) ($e->errorInfo[1] ?? 0) === 51026) {
+                return response()->json(['success' => false, 'message' => 'اطلاعات تجاری در حال تغییر است. دوباره تلاش کنید.'], 409);
+            }
+            throw $e;
+        }
     }
 
     /** POST crm/parties/{partyId}/user — تعیین/برداشتنِ کاربرِ این طرف‌حساب (پچِ ۱۲۱) */
@@ -258,16 +265,18 @@ class CrmPartyController extends CrmApiController
     {
         $this->authorizeCrm(self::PERM_VIEW);
 
-        return $this->runCrm(fn () => ['items' => $this->parties->listCommercialBrands($partyId)]);
+        return $this->runCrm(fn () => ['items' => $this->parties->listCommercialBrands($partyId, $this->actorId())]);
     }
 
     public function customerMarketAssociations(int $partyId)
     {
         $this->authorizeCrm(self::PERM_VIEW);
-        $row = $this->parties->customerMarketAssociations($partyId);
-        abort_if(! $row, 404);
+        return $this->runCrm(function () use ($partyId) {
+            $row = $this->parties->customerMarketAssociations($partyId, $this->actorId());
+            abort_if(! $row, 404);
 
-        return $this->runCrm(fn () => $this->customerSelections($row));
+            return $this->customerSelections($row);
+        });
     }
 
     public function saveCustomerMarketAssociations(Request $request, int $partyId)
@@ -354,28 +363,55 @@ class CrmPartyController extends CrmApiController
         if ($input['relationship'] === 'CUSTOMER' && ! empty($input['areas'])) {
             return response()->json(['success' => false, 'message' => 'محدوده فروش برای مشتری مجاز نیست.'], 422);
         }
-        if (array_key_exists('active', $input) && $input['relationship'] !== 'CUSTOMER') {
-            return response()->json(['success' => false, 'message' => 'تغییر وضعیت از این مسیر فقط برای ارتباط مشتری مجاز است.'], 422);
-        }
-
         try {
             return $this->runCrm(function () use ($partyId, $input) {
                 $row = $this->parties->saveCommercialBrand($partyId, $input, $this->actorId());
                 return ['partyBrandId' => (int) $row->PartyBrandID, 'version' => $row->CommercialVersion];
             });
         } catch (\Illuminate\Database\QueryException $e) {
-            [$status, $message] = match ((int) ($e->errorInfo[1] ?? 0)) {
-                    2601, 2627, 51027 => [409, 'برای این برند قبلاً تأمین‌کننده ثبت شده یا ارتباط تکراری است.'],
-                    51026 => [409, 'ارتباط هم‌زمان تغییر کرده است. فهرست را تازه‌سازی کنید.'],
-                    51023 => [422, 'محدوده تکراری است یا تمام شهرستان‌ها همراه با شهرستان مشخص انتخاب شده است.'],
-                    51024 => [422, 'نوع ارتباط با نقش تجاری فعلی طرف‌حساب سازگار نیست.'],
-                    51025 => [422, 'برند فعال یافت نشد.'],
-                    51028 => [409, 'این ارتباط به کالا یا سفارش تأمین‌کننده وابسته است.'],
-                    51029 => [422, 'استان یا شهرستان انتخاب‌شده معتبر نیست.'],
-                    default => throw $e,
-            };
-            return response()->json(['success' => false, 'message' => $message], $status);
+            return $this->commercialBrandError($e);
         }
+    }
+
+    public function commercialBrandsDelete(Request $request, int $partyId, int $partyBrandId)
+    {
+        $this->authorizeCrm(CrmDeleteController::PERM_DELETE);
+        $input = $request->validate(['version' => ['required', 'regex:/^0x[0-9a-fA-F]{16}$/D']]);
+
+        try {
+            return $this->runCrm(fn () => ['message' => $this->parties->deleteCommercialBrand($partyId, $partyBrandId, $input['version'], $this->actorId())->Message]);
+        } catch (\Illuminate\Database\QueryException $e) {
+            return $this->commercialBrandError($e);
+        }
+    }
+
+    private function commercialBrandError(\Illuminate\Database\QueryException $e)
+    {
+        $code = (int) ($e->errorInfo[1] ?? 0);
+        $dependencies = [
+            51032 => 'کالاهای ثبت‌شده',
+            51033 => 'سوابق تحلیلی برند و دسته‌بندی',
+            51034 => 'دسترسی برند افراد مرتبط',
+            51035 => 'سوابق سفارش',
+            51036 => 'دسترسی تمام برندهای افراد مرتبط',
+            51037 => 'قواعد مشتریان مجاز',
+            51038 => 'تخصیص بازاریاب مشتری',
+            547 => 'اطلاعات وابسته',
+        ];
+        [$status, $message] = isset($dependencies[$code])
+            ? [409, "این ارتباط به {$dependencies[$code]} وابسته است. برای حفظ سوابق، ارتباط را غیرفعال کنید."]
+            : match ($code) {
+                51031 => [403, 'شما دسترسی لازم برای این عملیات را ندارید.'],
+                2601, 2627, 51027 => [409, 'برای این برند قبلاً تأمین‌کننده ثبت شده یا ارتباط تکراری است.'],
+                51026 => [409, 'ارتباط هم‌زمان تغییر کرده است یا یافت نشد. فهرست را تازه‌سازی کنید.'],
+                51023 => [422, 'محدوده تکراری است یا تمام شهرستان‌ها همراه با شهرستان مشخص انتخاب شده است.'],
+                51024 => [422, 'نوع یا وضعیت ارتباط با نقش تجاری فعلی طرف‌حساب سازگار نیست.'],
+                51025 => [422, 'برند فعال یافت نشد.'],
+                51028 => [409, 'این ارتباط به کالا یا سفارش تأمین‌کننده وابسته است.'],
+                51029 => [422, 'استان یا شهرستان انتخاب‌شده معتبر نیست.'],
+                default => throw $e,
+            };
+        return response()->json(['success' => false, 'message' => $message], $status);
     }
 
     /** POST crm/party-brand-categories — ایجاد یا ویرایشِ کاملِ ردیف (دسته/برند/درصد/تاریخ‌ها). */

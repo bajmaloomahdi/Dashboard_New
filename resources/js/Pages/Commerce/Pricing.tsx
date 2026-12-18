@@ -4,6 +4,7 @@ import { Alert, Button, Card, Col, Descriptions, Input, Modal, Row, Select, Spac
 import Table from '../../Components/GridTable';
 import type { TableProps } from 'antd';
 import axios from 'axios';
+import { registerIdleHttpClient } from '../../Utils/idleSession';
 import { useEffect, useState } from 'react';
 import DatePicker, { DateObject } from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -17,6 +18,7 @@ import RialInput, { formatInteger, integerText } from './RialInput';
 
 const url = '/commerce/pricing';
 const api = axios.create({ headers: { Accept: 'application/json' } });
+registerIdleHttpClient(api);
 const statuses = { DRAFT: 'پیش‌نویس', PENDING_APPROVAL: 'در انتظار تأیید', APPROVED: 'تأییدشده', CANCELLED: 'ابطال‌شده' };
 const actions = { SUBMIT: 'ارسال برای تأیید', APPROVE: 'تأیید', RETURN: 'بازگشت به پیش‌نویس', CANCEL: 'ابطال' } as const;
 const ruleTypes = { CUSTOMER: 'نوع مشتری', QUANTITY: 'تعداد خرید', COMBINED: 'نوع مشتری و تعداد' };

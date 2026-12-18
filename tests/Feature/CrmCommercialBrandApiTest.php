@@ -108,6 +108,107 @@ class CrmCommercialBrandApiTest extends TestCase
         $this->postJson($url, $input + ['active' => true, 'version' => $version])->assertConflict();
     }
 
+    public function test_customer_market_permissions_are_enforced_by_both_api_and_sql(): void
+    {
+        $this->actingAs(User::findOrFail(2));
+        $tag = 'Market permission '.bin2hex(random_bytes(6));
+        $party = (int) $this->postJson('/crm/parties', [
+            'partyNature' => 'INDIVIDUAL', 'officialName' => $tag, 'commercialRole' => 'CUSTOMER',
+        ])->assertOk()->json('partyId');
+        $brand = (int) $this->postJson('/crm/brands', ['name' => $tag])->assertOk()->json('brandId');
+        $category = (int) $this->postJson('/crm/product-categories', ['displayName' => $tag])->assertOk()->json('productCategoryId');
+        $viewer = $this->createUserWithoutRoles();
+        $manager = $this->createUserWithoutRoles();
+        $denied = $this->permissionlessUser();
+        $this->grantPermissionsTo($viewer, ['CRM_VIEW']);
+        $this->grantPermissionsTo($manager, ['CRM_VIEW', 'CRM_MANAGE_PARTIES']);
+        $url = "/crm/parties/{$party}/customer-market";
+        $payload = ['brands' => [$brand], 'categories' => [$category], 'expectedBrands' => [], 'expectedCategories' => []];
+        $this->actingAs(User::findOrFail($denied))->getJson($url)->assertForbidden();
+        $this->postJson($url, $payload)->assertForbidden();
+        $this->actingAs(User::findOrFail($viewer))->getJson($url)->assertOk()->assertJsonPath('brands', [])->assertJsonPath('categories', []);
+        $this->postJson($url, $payload)->assertForbidden();
+        $statements = [
+            ['EXEC dbo.sp_Crm_GetCustomerMarketAssociations ?,?', [$party, $denied]],
+            ['EXEC dbo.sp_Crm_SaveCustomerMarketAssociations ?,?,?,?,?,?', [$party, $viewer, json_encode([$brand]), json_encode([$category]), '[]', '[]']],
+            ['EXEC dbo.sp_Crm_SaveCustomerMarketAssociations ?,?,?,?,?,?', [$party, $denied, json_encode([$brand]), json_encode([$category]), '[]', '[]']],
+        ];
+        foreach ($statements as [$statement, $bindings]) {
+            try {
+                DB::select($statement, $bindings);
+                $this->fail('Customer market SQL accepted an unauthorized actor.');
+            } catch (\Illuminate\Database\QueryException $error) {
+                $this->assertSame(51031, (int) $error->errorInfo[1]);
+            }
+        }
+        $this->actingAs(User::findOrFail($manager))->getJson($url)->assertOk()->assertJsonPath('brands', [])->assertJsonPath('categories', []);
+        $this->postJson($url, $payload)->assertOk();
+        $this->actingAs(User::findOrFail($viewer))->getJson($url)->assertOk()->assertJsonPath('brands', [$brand])->assertJsonPath('categories', [$category]);
+        $this->actingAs(User::findOrFail($manager))->getJson("/crm/parties/{$party}/purchase-policy")->assertOk()
+            ->assertJsonPath('restrictBrands', false)->assertJsonPath('restrictCategories', false);
+    }
+
+    public function test_commercial_brand_lifecycle_preserves_settings_and_enforces_existing_permissions(): void
+    {
+        $admin = User::findOrFail(2);
+        $this->actingAs($admin);
+        $suffix = bin2hex(random_bytes(6));
+        $supplier = (int) $this->postJson('/crm/parties', [
+            'partyNature' => 'INDIVIDUAL', 'officialName' => 'Brand lifecycle '.$suffix, 'commercialRole' => 'SUPPLIER',
+        ])->assertOk()->json('partyId');
+        $brand = (int) $this->postJson('/crm/brands', ['name' => 'Brand lifecycle '.$suffix])->assertOk()->json('brandId');
+        $area = DB::selectOne('SELECT TOP (1) ProvinceID,CountyID FROM dbo.CrmCounties WHERE IsActive=1 ORDER BY CountyID');
+        $url = "/crm/parties/{$supplier}/commercial-brands";
+        $input = ['brandId' => $brand, 'relationship' => 'SUPPLIER', 'directSales' => true,
+            'areas' => [['provinceId' => (int) $area->ProvinceID, 'countyId' => (int) $area->CountyID]]];
+        $created = $this->postJson($url, $input)->assertOk()->json();
+        $id = (int) $created['partyBrandId'];
+        $version = $created['version'];
+        $deleteUrl = "$url/$id/delete";
+        $status = ['brandId' => $brand, 'relationship' => 'SUPPLIER'];
+        $viewer = $this->createUserWithoutRoles();
+        $manager = $this->createUserWithoutRoles();
+        $deleter = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($viewer, ['CRM_VIEW']);
+        $this->grantPermissionsTo($manager, ['CRM_VIEW', 'CRM_MANAGE_PARTIES']);
+        $this->grantPermissionsTo($deleter, ['CRM_VIEW', 'CRM_DELETE']);
+        $this->actingAs(User::findOrFail($viewer))->getJson($url)->assertOk()->assertJsonCount(1, 'items');
+        $this->postJson($url, $status + ['active' => false, 'version' => $version])->assertForbidden();
+        $this->postJson($deleteUrl, ['version' => $version])->assertForbidden();
+        $this->actingAs(User::findOrFail($deleter))->postJson($url, $status + ['active' => false, 'version' => $version])->assertForbidden();
+        $this->actingAs(User::findOrFail($manager))->postJson($deleteUrl, ['version' => $version])->assertForbidden();
+        foreach ([
+            ['EXEC dbo.sp_Crm_GetCommercialBrands ?,?', [$supplier, $this->permissionlessUser()]],
+            ['DECLARE @v binary(8)=CONVERT(binary(8),?,1); EXEC dbo.sp_Crm_SaveCommercialBrand ?,?,?,?,@v,0,N\'[]\',0', [$version, $supplier, $brand, 'SUPPLIER', $viewer]],
+            ['DECLARE @v binary(8)=CONVERT(binary(8),?,1); EXEC dbo.sp_Crm_DeleteCommercialBrand ?,?,?,@v', [$version, $supplier, $id, $manager]],
+        ] as [$statement, $bindings]) {
+            try {
+                DB::select($statement, $bindings);
+                $this->fail('A SQL operation bypassed CRM permissions.');
+            } catch (\Illuminate\Database\QueryException $error) {
+                $this->assertSame(51031, (int) $error->errorInfo[1]);
+            }
+        }
+        $edited = $this->postJson($url, array_replace($input, ['areas' => [['provinceId' => (int) $area->ProvinceID, 'countyId' => null]], 'version' => $version]))->assertOk()->json('version');
+        $disabled = $this->postJson($url, $status + ['active' => false, 'version' => $edited])->assertOk()->json('version');
+        $link = $this->getJson($url)->assertOk()->json('items.0');
+        $this->assertFalse((bool) $link['IsActive']);
+        $this->assertTrue((bool) $link['DirectSalesEnabled']);
+        $this->assertEquals([['provinceId' => (int) $area->ProvinceID, 'countyId' => null]], json_decode($link['SalesAreas'], true));
+        $this->postJson($url, $status + ['active' => true, 'version' => $edited])->assertConflict();
+        $this->assertSame(0, (int) DB::selectOne('EXEC dbo.sp_Crm_TogglePartyBrandActive ?,?', [$id, $manager])->Success);
+        $this->assertSame(0, (int) DB::selectOne('EXEC dbo.sp_Crm_SavePartyBrand ?,?,?', [$supplier, $brand, $manager])->Success);
+        $this->assertSame(0, (int) DB::selectOne('EXEC dbo.sp_Crm_SyncPartyBrands ?,?,?', [$supplier, (string) $brand, $manager])->Success);
+        $this->assertSame('0', (string) DB::scalar('SELECT IsActive FROM dbo.CrmPartyBrands WHERE PartyBrandID=?', [$id]));
+        $enabled = $this->postJson($url, $status + ['active' => true, 'version' => $disabled])->assertOk()->json('version');
+        $this->getJson($url)->assertOk()->assertJsonPath('items.0.IsActive', '1');
+        $this->actingAs(User::findOrFail($deleter))->postJson($deleteUrl, ['version' => $disabled])->assertConflict();
+        $this->postJson($deleteUrl, ['version' => $enabled])->assertOk();
+        $this->getJson($url)->assertOk()->assertJsonCount(0, 'items');
+        $this->assertSame('0', (string) DB::scalar('SELECT COUNT(*) FROM dbo.CrmPartyBrandSalesAreas WHERE PartyBrandID=?', [$id]));
+        $this->assertSame('1', (string) DB::scalar('SELECT COUNT(*) FROM dbo.CrmBrands WHERE BrandID=?', [$brand]));
+    }
+
     public function test_supplier_and_two_agents_can_share_a_brand_and_area_in_one_test_transaction(): void
     {
         $this->actingAs(User::findOrFail(2));

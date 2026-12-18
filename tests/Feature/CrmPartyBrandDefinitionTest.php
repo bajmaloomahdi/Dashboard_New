@@ -380,16 +380,24 @@ class CrmPartyBrandDefinitionTest extends TestCase
     /*  ارتباطِ داخلی، شمارش‌ها، حذفِ مسیرهایِ قدیمی                        */
     /* ==================================================================== */
 
-    public function test_inactive_internal_link_is_reactivated_by_a_new_active_row(): void
+    public function test_analytical_rows_do_not_reactivate_an_inactive_commercial_link(): void
     {
         $party = $this->party();
         $brand = $this->brand();
-        $this->as(self::USER_FULL)->postJson("/crm/parties/{$party}/commercial-brands", [
+        $url = "/crm/parties/{$party}/commercial-brands";
+        $version = $this->as(self::USER_FULL)->postJson($url, [
             'brandId' => $brand, 'relationship' => 'SALES_AGENT',
-        ])->assertOk();
-        DB::update('UPDATE dbo.CrmPartyBrands SET IsActive=0 WHERE PartyID=? AND BrandID=?', [$party, $brand]);
+        ])->assertOk()->json('version');
+        $disabled = $this->postJson($url, ['brandId' => $brand, 'relationship' => 'SALES_AGENT', 'active' => false, 'version' => $version])->assertOk()->json('version');
 
-        $this->ok($this->create($party, $brand));
+        $row = $this->ok($this->create($party, $brand));
+        $linkId = (int) DB::scalar('SELECT PartyBrandID FROM dbo.CrmPartyBrands WHERE PartyID=? AND BrandID=?', [$party, $brand]);
+        $this->postJson($url.'/'.$linkId.'/delete', ['version' => $disabled])->assertConflict()->assertJsonPath('message', 'این ارتباط به سوابق تحلیلی برند و دسته‌بندی وابسته است. برای حفظ سوابق، ارتباط را غیرفعال کنید.');
+        $this->assertSame(0, (int) DB::scalar('SELECT IsActive FROM dbo.CrmPartyBrands WHERE PartyID=? AND BrandID=?', [$party, $brand]));
+        $this->toggle($row)->assertOk();
+        $this->toggle($row)->assertOk();
+        $this->assertSame(0, (int) DB::scalar('SELECT IsActive FROM dbo.CrmPartyBrands WHERE PartyID=? AND BrandID=?', [$party, $brand]));
+        $this->postJson($url, ['brandId' => $brand, 'relationship' => 'SALES_AGENT', 'active' => true, 'version' => $disabled])->assertOk();
         $this->assertSame(1, (int) DB::selectOne('SELECT IsActive i FROM CrmPartyBrands WHERE PartyID = ? AND BrandID = ?', [$party, $brand])->i);
         $this->assertSame(1, (int) DB::selectOne('SELECT COUNT(*) c FROM CrmPartyBrands WHERE PartyID = ? AND BrandID = ?', [$party, $brand])->c);
     }
@@ -439,7 +447,7 @@ class CrmPartyBrandDefinitionTest extends TestCase
             (int) $row->PartyBrandID, (int) $row->BrandID, (int) $row->IsActive,
         ])->sortBy(fn ($row) => $row[0])->values()->all();
         foreach ($links as $partyId => $expected) {
-            $visible = DB::select('EXEC dbo.sp_Crm_GetCommercialBrands @PartyID=?', [(int) $partyId]);
+            $visible = DB::select('EXEC dbo.sp_Crm_GetCommercialBrands @PartyID=?, @Actor=?', [(int) $partyId, self::USER_FULL]);
             $this->assertSame($normalize($expected), $normalize($visible));
         }
 

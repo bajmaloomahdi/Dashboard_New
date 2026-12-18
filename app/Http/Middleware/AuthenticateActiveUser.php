@@ -30,7 +30,7 @@ final class AuthenticateActiveUser extends Authenticate
         }
 
         if ($user->MustChangePassword && ! $request->routeIs(
-            'profile.change-password', 'profile.change-password.update', 'logout', 'visitor.logout',
+            'profile.change-password', 'profile.change-password.update', 'logout', 'visitor.logout', 'session.activity', 'visitor.session.activity',
         )) {
             if ($request->expectsJson()) {
                 return response()->json([

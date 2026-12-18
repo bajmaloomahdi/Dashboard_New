@@ -68,6 +68,68 @@ class CrmPartyTest extends TestCase
         ])->assertStatus(403);
     }
 
+    public function test_commercial_role_can_be_changed_between_all_roles_when_there_are_no_dependencies(): void
+    {
+        $name = 'Role transition '.bin2hex(random_bytes(6));
+        $party = (int) $this->createParty(['partyNature' => 'INDIVIDUAL', 'officialName' => $name, 'identifierNumber' => null, 'commercialRole' => null])['partyId'];
+        $previous = null;
+        foreach (['CUSTOMER', 'SUPPLIER', 'SALES_AGENT', null] as $role) {
+            $input = ['partyId' => $party, 'partyNature' => 'INDIVIDUAL', 'officialName' => $name,
+                'commercialRole' => $role, 'expectedCommercialRole' => $previous];
+            $this->as(self::USER_FULL)->postJson('/crm/parties', $input)->assertOk();
+            $this->get("/crm/parties/{$party}")->assertOk()->assertInertia(fn ($page) => $page->where('party.CommercialRole', $role)->where('party.OfficialName', $name));
+            $previous = $role;
+        }
+        $this->as(self::USER_FULL)->postJson('/crm/parties', ['partyId' => $party, 'partyNature' => 'INDIVIDUAL', 'officialName' => $name,
+            'commercialRole' => 'CUSTOMER', 'expectedCommercialRole' => 'SUPPLIER'])->assertUnprocessable();
+        $this->assertNull(DB::scalar('SELECT CommercialRole FROM dbo.CrmParties WHERE PartyID=?', [$party]));
+        $viewer = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($viewer, ['CRM_VIEW']);
+        $this->as($viewer)->postJson('/crm/parties', ['partyId' => $party, 'partyNature' => 'INDIVIDUAL', 'officialName' => $name,
+            'commercialRole' => 'CUSTOMER', 'expectedCommercialRole' => null])->assertForbidden();
+        try {
+            DB::select('EXEC dbo.sp_Crm_SaveParty @PartyID=?,@PartyNature=?,@OfficialName=?,@UserID=?,@SetCommercialRole=1,@CommercialRole=?',
+                [$party, 'INDIVIDUAL', $name, $viewer, 'CUSTOMER']);
+            $this->fail('A role change bypassed CRM_MANAGE_PARTIES in SQL.');
+        } catch (\Illuminate\Database\QueryException $error) {
+            $this->assertSame(51031, (int) $error->errorInfo[1]);
+        }
+    }
+
+    public function test_commercial_role_change_checks_active_accounts_and_brand_links_with_normal_edit_preserved(): void
+    {
+        $name = 'Role dependency '.bin2hex(random_bytes(6));
+        $party = (int) $this->createParty(['partyNature' => 'INDIVIDUAL', 'officialName' => $name, 'identifierNumber' => null, 'commercialRole' => 'CUSTOMER'])['partyId'];
+        $edit = ['partyId' => $party, 'partyNature' => 'INDIVIDUAL', 'officialName' => $name, 'expectedCommercialRole' => 'CUSTOMER'];
+        $brand = (int) $this->postJson('/crm/brands', ['name' => $name])->assertOk()->json('brandId');
+        $brandUrl = "/crm/parties/{$party}/commercial-brands";
+        $link = $this->postJson($brandUrl, ['brandId' => $brand, 'relationship' => 'CUSTOMER'])->assertOk()->json();
+        $this->postJson('/crm/parties', $edit + ['commercialRole' => 'SUPPLIER'])->assertUnprocessable()
+            ->assertJsonPath('message', 'ارتباط تجاری برند، حتی در وضعیت غیرفعال، با نقش جدید سازگار نیست. ابتدا ارتباط برند را به‌صورت مجاز تعیین تکلیف کنید.');
+        $this->postJson('/crm/parties', array_replace($edit, ['officialName' => $name.' edited']) + ['commercialRole' => 'CUSTOMER'])->assertOk();
+        $disabled = $this->postJson($brandUrl, ['brandId' => $brand, 'relationship' => 'CUSTOMER', 'active' => false, 'version' => $link['version']])->assertOk()->json('version');
+        $this->postJson('/crm/parties', $edit + ['commercialRole' => 'SUPPLIER'])->assertUnprocessable()
+            ->assertJsonPath('message', 'ارتباط تجاری برند، حتی در وضعیت غیرفعال، با نقش جدید سازگار نیست. ابتدا ارتباط برند را به‌صورت مجاز تعیین تکلیف کنید.');
+        $this->postJson($brandUrl.'/'.$link['partyBrandId'].'/delete', ['version' => $disabled])->assertOk();
+        $title = (int) DB::scalar('SELECT MIN(TitleID) FROM dbo.CrmTitles WHERE IsActive=1');
+        $person = (int) $this->postJson('/crm/persons', ['titleId' => $title, 'firstName' => 'Role', 'lastName' => 'dependency'])->assertOk()->json('personId');
+        $relation = (int) $this->postJson('/crm/relations', ['partyId' => $party, 'personId' => $person, 'roleIds' => []])->assertOk()->json('relationId');
+        $accountUrl = "/crm/relations/{$relation}/commercial-account";
+        $account = $this->postJson($accountUrl, ['active' => true, 'allBrands' => true, 'roleIds' => [], 'partyBrandIds' => [],
+            'username' => 'role-dependency-'.bin2hex(random_bytes(6)), 'password' => bin2hex(random_bytes(16))])->assertOk()->json();
+        $userId = (int) $account['account']['UserID'];
+        $rolesBefore = DB::select('SELECT RoleID FROM dbo.CrmPartyPersonRelationRoles WHERE RelationID=? ORDER BY RoleID', [$relation]);
+        $this->postJson('/crm/parties', $edit + ['commercialRole' => 'SALES_AGENT'])->assertUnprocessable()
+            ->assertJsonPath('message', 'دسترسی سفارش‌گیری فعال یا نقش عملیاتی یکی از افراد مرتبط با نقش جدید ناسازگار است. ابتدا دسترسی ناسازگار را غیرفعال یا اصلاح کنید.');
+        $this->postJson('/crm/parties', $edit + ['commercialRole' => 'CUSTOMER', 'description' => 'Ordinary edit'])->assertOk();
+        $this->postJson($accountUrl, ['userId' => $userId, 'active' => false, 'allBrands' => true, 'roleIds' => [], 'partyBrandIds' => [],
+            'editSettings' => false, 'version' => $account['settings']['AccessVersion']])->assertOk();
+        $this->postJson('/crm/parties', $edit + ['commercialRole' => 'SALES_AGENT'])->assertOk();
+        $this->assertSame($person, (int) DB::scalar('SELECT CrmPersonID FROM dbo.Users WHERE UserID=?', [$userId]));
+        $this->assertSame(0, (int) DB::scalar('SELECT IsActive FROM dbo.CrmCommercialOperatorAccess WHERE RelationID=?', [$relation]));
+        $this->assertEquals($rolesBefore, DB::select('SELECT RoleID FROM dbo.CrmPartyPersonRelationRoles WHERE RelationID=? ORDER BY RoleID', [$relation]));
+    }
+
     public function test_page_requires_authentication(): void
     {
         $this->getJson('/crm/parties-list')->assertStatus(401);

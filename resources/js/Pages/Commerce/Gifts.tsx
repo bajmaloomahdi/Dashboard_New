@@ -5,6 +5,7 @@ import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Sel
 import Table from '../../Components/GridTable';
 import type { TableProps } from 'antd';
 import axios from 'axios';
+import { registerIdleHttpClient } from '../../Utils/idleSession';
 import { useEffect, useState } from 'react';
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -16,6 +17,7 @@ import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali
 import { toBool } from '../../Utils/bool';
 
 const api = axios.create({ baseURL: '/commerce/gifts', headers: { Accept: 'application/json' } });
+registerIdleHttpClient(api);
 const paymentOptions = [{ value: 'CASH', label: 'نقدی' }, { value: 'NON_CASH', label: 'غیرنقدی' }];
 const statuses = { DRAFT: 'پیش‌نویس', APPROVED: 'تأییدشده', CANCELLED: 'ابطال‌شده' };
 const methods = { TIERED: 'پلکانی', MULTIPLE: 'ضریبی' };

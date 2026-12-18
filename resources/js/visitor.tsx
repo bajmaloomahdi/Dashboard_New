@@ -17,6 +17,7 @@ import { appName, shortName, BannerCarousel, BrandRail, CatalogFilters, Sheet, e
 import { AccountPassword } from './Visitor/AccountPassword';
 import { useVisitorNotifications } from './Visitor/NotificationPrompt';
 import { ProductGallery } from './Visitor/ProductGallery';
+import { observeIdleSession, registerIdleHttpClient, type IdleSessionState } from './Utils/idleSession';
 
 const OrderHistoryPanel = lazy(() => import('./Visitor/OrderHistoryPanel').catch(() => ({
     default: () => <section className="v-panel">
@@ -49,7 +50,7 @@ type ReceiptOrder = Pick<Order, 'OrderID' | 'BrandName' | 'OperationalSellerName
 };
 type Notification = { MessageID: number; Subject: string; IsRead: boolean };
 type Boot = {
-    login?: boolean; username?: string; loginError?: string;
+    login?: boolean; username?: string; loginError?: string; sessionExpired?: boolean; idleSession?: IdleSessionState;
     account: number; name: string; mode: 'customer' | 'operator' | 'blocked'; customer: Customer | null; pushSession: string;
     brands: Brand[]; banners: { id: string; url: string; destination: string | null }[];
     salesPartyId?: number; salesPartyName?: string; purchaseBrands?: Brand[]; purchaseParty?: Customer;
@@ -63,6 +64,8 @@ type Pending = { input: string; quote: string; requestId: string };
 const boot = (window as Window & { visitorBoot?: Boot }).visitorBoot!;
 const csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')!.content;
 const api = axios.create({ headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrf } });
+registerIdleHttpClient(api);
+observeIdleSession(boot.idleSession, true);
 const visitorInstall = captureInstallPrompt(window);
 const digits = new Intl.NumberFormat('fa-IR');
 const rial = (value: string | number) => {
@@ -135,6 +138,7 @@ function Login() {
         <form className="v-panel" action="/visitor/login" method="post">
             <input type="hidden" name="_token" value={csrf} />
             <h1>ورود به {shortName}</h1>
+            {boot.sessionExpired && <p role="status" className="v-error">به دلیل عدم فعالیت، لطفاً مجدداً وارد شوید</p>}
             {boot.loginError && <p role="alert" className="v-error">{boot.loginError}</p>}
             <label>نام کاربری<input name="UserName" defaultValue={boot.username} autoComplete="username" required /></label>
             <label>رمز عبور<input name="Password" type="password" autoComplete="current-password" required /></label>

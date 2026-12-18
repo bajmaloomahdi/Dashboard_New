@@ -146,6 +146,24 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $assertCatalog($products);
         $this->actingAs($admin);
         $this->getJson($marketUrl)->assertOk()->assertJsonPath('brands', $brands)->assertJsonPath('categories', [$categories[1]]);
+
+        // Historical orders alone must not prevent a role change after active incompatible access is resolved.
+        $historyName = $tag.' history-only';
+        $historyCustomer = (int) $this->postJson('/crm/parties', ['partyNature' => 'INDIVIDUAL', 'officialName' => $historyName, 'commercialRole' => 'CUSTOMER'])->assertOk()->json('partyId');
+        $historyUser = $this->createUserWithoutRoles();
+        DB::statement("EXEC dbo.sp_SetUserCrmLink @UserID=?,@UserType='PARTY',@CrmPartyID=?,@ModifyUser=2", [$historyUser, $historyCustomer]);
+        $this->actingAs(User::findOrFail($historyUser));
+        $historyInput = ['payment' => 'CASH', 'items' => [['productId' => $products[0], 'unitId' => $unit, 'quantity' => 1]]];
+        $historyQuote = $this->postJson('/visitor/calculate', $historyInput)->assertOk()->json();
+        $historyOrder = (int) $this->postJson('/visitor/confirm', $historyInput + ['requestId' => $historyQuote['requestId'], 'quote' => $historyQuote['quote']])->assertOk()->json('orders.0.OrderID');
+        $before = DB::selectOne('SELECT * FROM dbo.CommerceOrders WHERE OrderID=?', [$historyOrder]);
+        $this->actingAs($admin);
+        $change = ['partyId' => $historyCustomer, 'partyNature' => 'INDIVIDUAL', 'officialName' => $historyName, 'commercialRole' => 'SUPPLIER', 'expectedCommercialRole' => 'CUSTOMER'];
+        $this->postJson('/crm/parties', $change)->assertUnprocessable()->assertJsonPath('message', 'حساب مستقیم فعال این طرف‌حساب با نقش تجاری جدید سازگار نیست. ابتدا وضعیت دسترسی آن را تعیین تکلیف کنید.');
+        DB::selectOne('EXEC dbo.sp_ToggleUserActive @UserID=?,@ModifyUser=2', [$historyUser]);
+        $this->postJson('/crm/parties', $change)->assertOk();
+        $this->assertEquals($before, DB::selectOne('SELECT * FROM dbo.CommerceOrders WHERE OrderID=?', [$historyOrder]));
+        $this->assertSame($historyCustomer, (int) DB::scalar('SELECT CrmPartyID FROM dbo.Users WHERE UserID=?', [$historyUser]));
     }
 
     public function test_one_submission_creates_one_order_per_seller_and_scopes_orders_and_facets(): void

@@ -681,14 +681,14 @@ class CrmStore
         return DB::select('EXEC dbo.sp_Crm_GetPartyBrandCategories @PartyID = ?, @BrandID = ?', [$partyId, $brandId]);
     }
 
-    public function getCommercialBrands(int $partyId): array
+    public function getCommercialBrands(int $partyId, int $actor): array
     {
-        return DB::select('EXEC dbo.sp_Crm_GetCommercialBrands @PartyID = ?', [$partyId]);
+        return DB::select('EXEC dbo.sp_Crm_GetCommercialBrands @PartyID = ?, @Actor = ?', [$partyId, $actor]);
     }
 
-    public function getCustomerMarketAssociations(int $partyId): ?object
+    public function getCustomerMarketAssociations(int $partyId, int $actor): ?object
     {
-        return DB::selectOne('EXEC dbo.sp_Crm_GetCustomerMarketAssociations @PartyID=?', [$partyId]);
+        return DB::selectOne('EXEC dbo.sp_Crm_GetCustomerMarketAssociations @PartyID=?, @Actor=?', [$partyId, $actor]);
     }
 
     public function saveCustomerMarketAssociations(int $partyId, array $input, int $actor): object
@@ -722,6 +722,15 @@ class CrmStore
             [$input['version'] ?? null, $partyId, $input['brandId'], $input['relationship'], $actor,
                 (int) ($input['directSales'] ?? false), json_encode($input['areas'] ?? [], JSON_THROW_ON_ERROR),
                 isset($input['active']) ? (int) $input['active'] : null]
+        );
+    }
+
+    public function deleteCommercialBrand(int $partyId, int $partyBrandId, string $version, int $actor): object
+    {
+        return $this->write(
+            'DECLARE @Version binary(8) = CONVERT(binary(8), CONVERT(varchar(18), ?), 1); '
+            .'EXEC dbo.sp_Crm_DeleteCommercialBrand @PartyID=?, @PartyBrandID=?, @Actor=?, @ExpectedVersion=@Version',
+            [$version, $partyId, $partyBrandId, $actor]
         );
     }
 

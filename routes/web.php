@@ -83,6 +83,8 @@ Route::get('/visitor/manifest.webmanifest', fn () => response()->file(
     public_path('visitor-assets/manifest.webmanifest'),
     ['Content-Type' => 'application/manifest+json; charset=UTF-8'],
 ))->name('visitor.manifest');
+Route::match(['get', 'post'], '/session/activity', [\App\Http\Controllers\IdleSessionController::class, 'status'])->middleware('auth')->name('session.activity');
+Route::match(['get', 'post'], '/visitor/session/activity', [\App\Http\Controllers\IdleSessionController::class, 'status'])->middleware('auth')->name('visitor.session.activity');
 Route::prefix('visitor')->name('visitor.')->middleware('auth')->controller(VisitorController::class)->group(function () {
     Route::get('/app', 'screen')->name('app');
     Route::get('/catalog', 'products')->name('catalog');
@@ -764,6 +766,8 @@ Route::middleware('auth')->group(function () {
             ->whereNumber('partyId')->name('parties.commercial-brands.index');
         Route::post('parties/{partyId}/commercial-brands', [CrmPartyController::class, 'commercialBrandsStore'])
             ->whereNumber('partyId')->name('parties.commercial-brands.store');
+        Route::post('parties/{partyId}/commercial-brands/{partyBrandId}/delete', [CrmPartyController::class, 'commercialBrandsDelete'])
+            ->whereNumber('partyId')->whereNumber('partyBrandId')->name('parties.commercial-brands.delete');
         Route::get('parties/{partyId}/customer-market', [CrmPartyController::class, 'customerMarketAssociations'])->whereNumber('partyId');
         Route::post('parties/{partyId}/customer-market', [CrmPartyController::class, 'saveCustomerMarketAssociations'])->whereNumber('partyId');
         Route::get('parties/{partyId}/purchase-policy', [CrmPartyController::class, 'customerPurchasePolicy'])->whereNumber('partyId');

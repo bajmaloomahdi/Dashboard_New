@@ -33,6 +33,8 @@ return [
     */
 
     'lifetime' => (int) env('SESSION_LIFETIME', 120),
+    // Independent of the transport session's lifetime: automatic requests never renew this deadline.
+    'idle_timeout' => 15,
 
     'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', false),
 

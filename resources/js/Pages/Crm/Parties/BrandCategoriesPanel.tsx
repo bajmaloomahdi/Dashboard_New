@@ -1,8 +1,8 @@
 import { Confirmation } from '../../../Components/Confirmation';
 import PreferenceTable from '../../../Components/PreferenceTable';
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Select, TreeSelect, InputNumber, Space, Tag, Typography, Alert, Empty, Tooltip, Switch } from 'antd';
-import { PlusOutlined, SaveOutlined, CloseOutlined, EditOutlined, CheckCircleOutlined, StopOutlined, TagsOutlined } from '@ant-design/icons';
+import { Button, Select, TreeSelect, InputNumber, Space, Tag, Typography, Alert, Empty, Tooltip, Switch, Modal, Form } from 'antd';
+import { PlusOutlined, EditOutlined, CheckCircleOutlined, StopOutlined, TagsOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { router } from '@inertiajs/react';
 import dayjs from 'dayjs';
@@ -68,6 +68,7 @@ const coversToday = (r: BrandCategoryRow, today: string) =>
  * یکتاییِ فعال (Party+Brand+Category) و سقفِ ۱۰۰٪ (فقط ردیف‌هایِ دارایِ دسته) مرجعشان SP است؛ پیامِ آن نمایش داده می‌شود.
  */
 export default function BrandCategoriesPanel({ partyId, items, canManage, canDelete = false, onChanged, commercialBrands }: BrandCategoriesPanelProps) {
+    const [creating, setCreating] = useState(false);
     const [draft, setDraft] = useState<Draft>(emptyDraft());
     const [editingId, setEditingId] = useState<number | null>(null);
     const [editDraft, setEditDraft] = useState<Draft>(emptyDraft());
@@ -131,6 +132,7 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
         setSaving(false);
         if (!res.ok || !res.success) return setError(res.message);
         setDraft(emptyDraft());
+        setCreating(false);
         notify('success', res.message);
         onChanged();
     };
@@ -198,150 +200,81 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
 
     const categoryTree = (currentId: number | null) => toTreeSelectData(categories, undefined, currentId);
 
-    const isEditing = (r: BrandCategoryRow) => editingId === Number(r.PartyBrandCategoryID);
+    const editingRow = items.find((r) => Number(r.PartyBrandCategoryID) === editingId);
+    const formOpen = creating || editingId !== null;
+    const formDraft = editingId === null ? draft : editDraft;
+    const updateDraft = (values: Partial<Draft>) => {
+        if (editingId === null) setDraft((current) => ({ ...current, ...values }));
+        else setEditDraft((current) => ({ ...current, ...values }));
+    };
+    const closeForm = () => {
+        if (saving) return;
+        setCreating(false);
+        setEditingId(null);
+        setError(null);
+        setRowError(null);
+    };
 
     const columns: ColumnsType<BrandCategoryRow> = [
         {
             title: 'دسته‌بندی محصول',
             key: 'category',
-            render: (_, r) =>
-                isEditing(r) ? (
-                    <TreeSelect
-                        style={{ width: '100%', minWidth: 180 }}
-                        allowClear
-                        showSearch
-                        treeDefaultExpandAll
-                        placeholder="بدونِ دسته‌بندی"
-                        value={editDraft.productCategoryId ?? undefined}
-                        onChange={(v) => setEditDraft((d) => ({ ...d, productCategoryId: v ?? null }))}
-                        treeData={categoryTree(r.ProductCategoryID === null ? null : Number(r.ProductCategoryID))}
-                        treeNodeFilterProp="title"
-                    />
-                ) : r.CategoryPath ? (
-                    <Space size={4}>
-                        <Text>{r.CategoryPath}</Text>
-                        {r.CategoryIsActive !== null && !toBool(r.CategoryIsActive) ? <Tag style={{ borderRadius: 6 }}>غیرفعال</Tag> : null}
-                    </Space>
-                ) : (
-                    <Text type="secondary">بدونِ دسته‌بندی</Text>
-                ),
+            render: (_, r) => r.CategoryPath ? (
+                <Space size={4}>
+                    <Text>{r.CategoryPath}</Text>
+                    {r.CategoryIsActive !== null && !toBool(r.CategoryIsActive) && <Tag>غیرفعال</Tag>}
+                </Space>
+            ) : <Text type="secondary">بدونِ دسته‌بندی</Text>,
         },
         {
             title: 'برند',
             key: 'brand',
             width: 180,
-            render: (_, r) =>
-                isEditing(r) ? (
-                    <Select
-                        style={{ width: '100%' }}
-                        showSearch
-                        optionFilterProp="label"
-                        value={editDraft.brandId ?? undefined}
-                        onChange={(v) => setEditDraft((d) => ({ ...d, brandId: v }))}
-                        options={brandOptionsFor(Number(r.BrandID), r.BrandName)}
-                    />
-                ) : (
-                    <Space size={4}>
-                        <Link onClick={() => router.visit(`/crm/brands/${r.BrandID}`)}>{r.BrandName}</Link>
-                        {!toBool(r.BrandIsActive) ? <Tag style={{ borderRadius: 6 }}>غیرفعال</Tag> : null}
-                    </Space>
-                ),
+            render: (_, r) => (
+                <Space size={4}>
+                    <Link onClick={() => router.visit(`/crm/brands/${r.BrandID}`)}>{r.BrandName}</Link>
+                    {!toBool(r.BrandIsActive) && <Tag>غیرفعال</Tag>}
+                </Space>
+            ),
         },
         {
-            title: 'درصد سهم',
-            key: 'percent',
-            width: 120,
-            align: 'right',
-            render: (_, r) =>
-                isEditing(r) ? (
-                    <InputNumber
-                        style={{ width: 100 }}
-                        min={0}
-                        max={100}
-                        step={0.5}
-                        precision={2}
-                        value={editDraft.sharePercent}
-                        onChange={(v) => setEditDraft((d) => ({ ...d, sharePercent: v === null || v === undefined ? 0 : Number(v) }))}
-                    />
-                ) : (
-                    <Text strong>{Number(r.SharePercent)}٪</Text>
-                ),
+            title: 'درصد سهم', key: 'percent', width: 100, align: 'right',
+            render: (_, r) => <Text strong>{Number(r.SharePercent)}٪</Text>,
         },
         {
-            title: 'تاریخ ورود',
-            key: 'entry',
-            width: 150,
-            render: (_, r) =>
-                isEditing(r) ? (
-                    <PersianDateInput size="middle" value={editDraft.entryDate} onChange={(v) => setEditDraft((d) => ({ ...d, entryDate: v }))} />
-                ) : r.EntryDate ? (
-                    gregorianToJalaliDisplay(day(r.EntryDate)!)
-                ) : (
-                    <Text type="secondary">از ابتدا</Text>
-                ),
+            title: 'تاریخ ورود', key: 'entry', width: 125,
+            render: (_, r) => r.EntryDate ? gregorianToJalaliDisplay(day(r.EntryDate)!) : <Text type="secondary">از ابتدا</Text>,
         },
         {
-            title: 'تاریخ خروج',
-            key: 'exit',
-            width: 150,
-            render: (_, r) =>
-                isEditing(r) ? (
-                    <PersianDateInput size="middle" value={editDraft.exitDate} onChange={(v) => setEditDraft((d) => ({ ...d, exitDate: v }))} />
-                ) : r.ExitDate ? (
-                    gregorianToJalaliDisplay(day(r.ExitDate)!)
-                ) : (
-                    <Text type="secondary">ادامه‌دار</Text>
-                ),
+            title: 'تاریخ خروج', key: 'exit', width: 125,
+            render: (_, r) => r.ExitDate ? gregorianToJalaliDisplay(day(r.ExitDate)!) : <Text type="secondary">ادامه‌دار</Text>,
         },
         {
-            title: 'وضعیت',
-            key: 'status',
-            width: 110,
-            align: 'center',
+            title: 'وضعیت', key: 'status', width: 100, align: 'center',
             render: (_, r) => {
-                if (isEditing(r)) {
-                    return <Switch checked={editDraft.isActive} checkedChildren="فعال" unCheckedChildren="غیرفعال" onChange={(v) => setEditDraft((d) => ({ ...d, isActive: v }))} />;
-                }
                 const active = toBool(r.IsActive);
-                return (
-                    <Tag icon={active ? <CheckCircleOutlined /> : <StopOutlined />} color={active ? 'success' : 'default'} style={{ borderRadius: 6 }}>
-                        {active ? 'فعال' : 'غیرفعال'}
-                    </Tag>
-                );
+                return <Tag icon={active ? <CheckCircleOutlined /> : <StopOutlined />} color={active ? 'success' : 'default'}>
+                    {active ? 'فعال' : 'غیرفعال'}
+                </Tag>;
             },
         },
         {
-            title: 'عملیات',
-            key: 'actions',
-            width: 140,
-            align: 'center',
+            title: 'عملیات', key: 'actions', width: 120, align: 'center',
             render: (_, r) => {
                 if (!canManage) return canDelete ? <CrmDeleteButton entity="party-brand-category" id={r.PartyBrandCategoryID} label="ردیفِ برند" onDone={(ok, msg) => { notify(ok ? 'success' : 'error', msg); if (ok) onChanged(); }} /> : null;
-                if (isEditing(r)) {
-                    return (
-                        <Space size={0}>
-                            <Tooltip title="ذخیره">
-                                <Button type="text" size="small" loading={saving} icon={<SaveOutlined />} style={{ color: THEME.success }} onClick={() => saveEdit(r)} />
-                            </Tooltip>
-                            <Tooltip title="انصراف">
-                                <Button type="text" size="small" disabled={saving} icon={<CloseOutlined />} onClick={() => { setEditingId(null); setRowError(null); }} />
-                            </Tooltip>
-                        </Space>
-                    );
-                }
                 const active = toBool(r.IsActive);
                 const inactiveCustomerBrand = commercialBrands.some((brand) => Number(brand.PartyBrandID) === Number(r.PartyBrandID)
                     && brand.CommercialRelationship === 'CUSTOMER' && !toBool(brand.IsActive));
                 return (
                     <Space size={0}>
                         <Tooltip title="ویرایش">
-                            <Button type="text" size="small" disabled={editingId !== null || inactiveCustomerBrand} icon={<EditOutlined />} style={{ color: THEME.info }} onClick={() => startEdit(r)} />
+                            <Button type="text" size="small" disabled={formOpen || inactiveCustomerBrand} icon={<EditOutlined />} style={{ color: THEME.info }} onClick={() => startEdit(r)} />
                         </Tooltip>
-                        <Confirmation title={active ? 'غیرفعال‌کردنِ ردیف' : 'فعال‌کردنِ ردیف'} onConfirm={() => handleToggle(r)} okText="بله" cancelText="خیر" disabled={editingId !== null || inactiveCustomerBrand}>
+                        <Confirmation title={active ? 'غیرفعال‌کردنِ ردیف' : 'فعال‌کردنِ ردیف'} onConfirm={() => handleToggle(r)} okText="بله" cancelText="خیر" disabled={formOpen || inactiveCustomerBrand}>
                             <Button
                                 type="text"
                                 size="small"
-                                disabled={editingId !== null || inactiveCustomerBrand}
+                                disabled={formOpen || inactiveCustomerBrand}
                                 danger={active}
                                 loading={togglingId === Number(r.PartyBrandCategoryID)}
                                 icon={active ? <StopOutlined /> : <CheckCircleOutlined />}
@@ -356,72 +289,18 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
 
     return (
         <div>
-            <Space size={6} style={{ marginBottom: 12 }}>
-                <TagsOutlined style={{ color: THEME.primary }} />
-                <Text strong>تعریفِ برند برایِ طرف‌حساب</Text>
-            </Space>
-
-            {canManage ? (
-                <Space direction="vertical" style={{ width: '100%', marginBottom: 16 }} size={8}>
-                    {error ? <Alert type="error" showIcon message={error} closable onClose={() => setError(null)} style={{ borderRadius: 8 }} /> : null}
-                    <Space wrap align="end">
-                        <div>
-                            <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>دسته‌بندی محصول (اختیاری)</Text>
-                            <TreeSelect
-                                style={{ width: 240 }}
-                                allowClear
-                                showSearch
-                                treeDefaultExpandAll
-                                placeholder="بدونِ دسته‌بندی"
-                                value={draft.productCategoryId ?? undefined}
-                                onChange={(v) => setDraft((d) => ({ ...d, productCategoryId: v ?? null }))}
-                                treeData={categoryTree(null)}
-                                treeNodeFilterProp="title"
-                            />
-                        </div>
-                        <div>
-                            <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>برند *</Text>
-                            <Select
-                                style={{ width: 200 }}
-                                showSearch
-                                optionFilterProp="label"
-                                placeholder="انتخابِ برند"
-                                value={draft.brandId ?? undefined}
-                                onChange={(v) => setDraft((d) => ({ ...d, brandId: v }))}
-                                options={activeBrands}
-                                notFoundContent="برندِ فعالی نیست — از صفحهٔ «برندها» تعریف کنید"
-                            />
-                        </div>
-                        <div>
-                            <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>درصد سهم</Text>
-                            <InputNumber
-                                style={{ width: 110 }}
-                                min={0}
-                                max={100}
-                                step={0.5}
-                                precision={2}
-                                addonAfter="٪"
-                                value={draft.sharePercent}
-                                onChange={(v) => setDraft((d) => ({ ...d, sharePercent: v === null || v === undefined ? 0 : Number(v) }))}
-                            />
-                        </div>
-                        <div>
-                            <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>تاریخ ورود (اختیاری)</Text>
-                            <PersianDateInput size="middle" value={draft.entryDate} onChange={(v) => setDraft((d) => ({ ...d, entryDate: v }))} />
-                        </div>
-                        <div>
-                            <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>تاریخ خروج (اختیاری)</Text>
-                            <PersianDateInput size="middle" value={draft.exitDate} onChange={(v) => setDraft((d) => ({ ...d, exitDate: v }))} />
-                        </div>
-                        <Button type="primary" icon={<PlusOutlined />} loading={saving && editingId === null} onClick={handleCreate}>
-                            ثبت
-                        </Button>
-                    </Space>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                        تاریخِ ورودِ خالی یعنی از ابتدا و تاریخِ خروجِ خالی یعنی ادامه‌دار؛ تاریخِ خروج جزوِ بازه است. مجموعِ درصدِ ردیف‌هایِ فعالِ هم‌زمان در هر دسته‌بندی نباید از ۱۰۰٪ بیشتر شود (ردیفِ بدونِ دسته‌بندی در این سقف نیست).
-                    </Text>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                <Space size={6}>
+                    <TagsOutlined style={{ color: THEME.primary }} />
+                    <Text strong>اطلاعات تحلیلی برندها</Text>
                 </Space>
-            ) : null}
+                {canManage && <Button type="primary" icon={<PlusOutlined />} disabled={formOpen} onClick={() => {
+                    setDraft(emptyDraft());
+                    setError(null);
+                    setCreating(true);
+                }}>افزودن اطلاعات تحلیلی</Button>}
+            </div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 10 }}>دسته‌بندی، سهم بازار و سوابق همکاری برند</Text>
 
             {summary.length ? (
                 <Space wrap size={[8, 8]} style={{ marginBottom: 12 }}>
@@ -433,8 +312,6 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
                 </Space>
             ) : null}
 
-            {rowError ? <Alert type="error" showIcon message={rowError} closable onClose={() => setRowError(null)} style={{ marginBottom: 12, borderRadius: 8 }} /> : null}
-
             <PreferenceTable gridKey="crm.parties.brand-categories"
                 rowKey="PartyBrandCategoryID"
                 size="small"
@@ -444,6 +321,42 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
                 scroll={{ x: 900 }}
                 locale={{ emptyText: <Empty description="هنوز برندی برایِ این طرف‌حساب تعریف نشده است" /> }}
             />
+
+            <Modal title={editingId === null ? 'افزودن اطلاعات تحلیلی برند' : 'ویرایش اطلاعات تحلیلی برند'}
+                open={formOpen} onCancel={closeForm} confirmLoading={saving} okText="ذخیره" cancelText="انصراف"
+                onOk={() => { if (editingRow) void saveEdit(editingRow); else if (creating) void handleCreate(); }}
+                okButtonProps={{ disabled: !formDraft.brandId || (!creating && !editingRow) }}>
+                {(editingId === null ? error : rowError) && <Alert type="error" showIcon message={editingId === null ? error : rowError} style={{ marginBottom: 12 }} />}
+                <Form layout="vertical" disabled={saving}>
+                    <Form.Item label="برند" required>
+                        <Select showSearch optionFilterProp="label" placeholder="انتخاب برند" value={formDraft.brandId ?? undefined}
+                            options={editingRow ? brandOptionsFor(Number(editingRow.BrandID), editingRow.BrandName) : activeBrands}
+                            onChange={(brandId) => updateDraft({ brandId })} />
+                    </Form.Item>
+                    <Form.Item label="دسته‌بندی محصول (اختیاری)">
+                        <TreeSelect allowClear showSearch treeDefaultExpandAll treeNodeFilterProp="title" placeholder="بدون دسته‌بندی"
+                            value={formDraft.productCategoryId ?? undefined}
+                            treeData={categoryTree(editingRow?.ProductCategoryID == null ? null : Number(editingRow.ProductCategoryID))}
+                            onChange={(value) => updateDraft({ productCategoryId: value ?? null })} />
+                    </Form.Item>
+                    <Form.Item label="درصد سهم">
+                        <InputNumber style={{ width: '100%' }} min={0} max={100} step={0.5} precision={2} addonAfter="٪"
+                            value={formDraft.sharePercent} onChange={(value) => updateDraft({ sharePercent: value ?? 0 })} />
+                    </Form.Item>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+                        <Form.Item label="تاریخ ورود (اختیاری)">
+                            <PersianDateInput value={formDraft.entryDate} onChange={(entryDate) => updateDraft({ entryDate })} />
+                        </Form.Item>
+                        <Form.Item label="تاریخ خروج (اختیاری)">
+                            <PersianDateInput value={formDraft.exitDate} onChange={(exitDate) => updateDraft({ exitDate })} />
+                        </Form.Item>
+                    </div>
+                    {editingRow && <Form.Item label="وضعیت ردیف تحلیلی">
+                        <Switch checked={formDraft.isActive} checkedChildren="فعال" unCheckedChildren="غیرفعال" onChange={(isActive) => updateDraft({ isActive })} />
+                    </Form.Item>}
+                    <Text type="secondary">تاریخ خالی یعنی از ابتدا یا ادامه‌دار. مجموع درصد ردیف‌های فعال هم‌زمان در هر دسته‌بندی حداکثر ۱۰۰٪ است.</Text>
+                </Form>
+            </Modal>
 
             <NotificationModal open={notification.open} type={notification.type} message={notification.message} onClose={() => setNotification((p) => ({ ...p, open: false }))} />
         </div>

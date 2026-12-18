@@ -15,7 +15,7 @@ final class VisitorController extends ShopController
     {
         return $request->user()
             ? redirect()->route('visitor.app')
-            : $this->shell(['login' => true]);
+            : $this->shell(['login' => true, 'sessionExpired' => $request->query('reason') === 'idle']);
     }
 
     public function screen(Request $request)
@@ -24,6 +24,7 @@ final class VisitorController extends ShopController
         $banners = $context['mode'] === 'customer' ? $this->banners() : [];
 
         return $this->shell($context + [
+            'idleSession' => $request->attributes->get(\App\Services\IdleSession::ATTRIBUTE),
             'pushSession' => hash('sha256', $request->session()->getId()),
             'banners' => array_values(array_map(fn ($banner) => [
                 'id' => $banner['id'],

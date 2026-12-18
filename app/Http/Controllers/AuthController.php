@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Services\IdleSession;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -14,7 +15,7 @@ class AuthController extends Controller
     /**
      * نمایش صفحه لاگین
      */
-    public function showLogin()
+    public function showLogin(Request $request)
     {
         if (Auth::check()) {
             return redirect()->route('dashboard');
@@ -25,6 +26,7 @@ class AuthController extends Controller
 
         return Inertia::render('Auth/Login', [
             'company' => $company ? (array) $company : null,
+            'sessionExpired' => $request->query('reason') === 'idle',
         ]);
     }
 
@@ -97,6 +99,7 @@ class AuthController extends Controller
         Auth::login($user);
         $request->session()->regenerate();
         $request->session()->put(User::SESSION_VERSION_KEY, $user->SessionVersion);
+        app(IdleSession::class)->begin($request);
 
         $visitor = $request->routeIs('visitor.login.submit');
         if ($user->MustChangePassword) {
@@ -119,6 +122,11 @@ class AuthController extends Controller
      */
     public function logout(Request $request)
     {
+        try {
+            app(IdleSession::class)->revoke($request);
+        } catch (\Throwable $error) {
+            report($error);
+        }
         if ($device = $request->session()->pull(PushSubscriptionController::VISITOR_DEVICE)) {
             try {
                 app(\App\Services\Push\PushStore::class)->deactivateSubscription((int) Auth::id(), (int) $device, null, 'LOGOUT');

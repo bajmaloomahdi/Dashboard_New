@@ -4,6 +4,7 @@ import { PercentageOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, TreeSelect } from 'antd';
 import Table from '../../Components/GridTable';
 import axios from 'axios';
+import { registerIdleHttpClient } from '../../Utils/idleSession';
 import { useEffect, useState } from 'react';
 import DatePicker from 'react-multi-date-picker';
 import persian from 'react-date-object/calendars/persian';
@@ -15,6 +16,7 @@ import { FilterHeader, MultiSelectFilterInput, TextFilterInput } from '../../Com
 import { toBool } from '../../Utils/bool';
 
 const api = axios.create({ baseURL: '/commerce/discounts', headers: { Accept: 'application/json' } });
+registerIdleHttpClient(api);
 const statuses = { DRAFT: 'پیش‌نویس', APPROVED: 'تأییدشده', CANCELLED: 'ابطال‌شده' };
 const methods = { FIXED: 'ثابت', PER_UNIT: 'به‌ازای واحد', TIERED: 'پلکانی', MULTIPLE: 'ضریبی' };
 const kinds = { RIAL: 'ریالی', PERCENT: 'درصدی' };

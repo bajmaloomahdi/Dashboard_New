@@ -21,6 +21,9 @@ class HandleInertiaRequests extends Middleware
         if ($user?->MustChangePassword && $request->routeIs('profile.change-password')) {
             return array_merge(parent::share($request), [
                 'auth' => ['user' => null],
+                'idleSession' => ($request->attributes->get(\App\Services\IdleSession::ATTRIBUTE) ?? []) + [
+                    'visitor' => (bool) $request->session()->get('auth.password_change_visitor'),
+                ],
                 'menus' => [],
                 'unreadNotificationsCount' => 0,
                 'unreadCount' => 0,
@@ -50,6 +53,7 @@ class HandleInertiaRequests extends Middleware
             'auth' => [
                 'user' => $user,
             ],
+            'idleSession' => $request->attributes->get(\App\Services\IdleSession::ATTRIBUTE),
 
             // منوهای کاربر بر اساس دسترسی
             'menus' => fn () => $user ? $this->getUserMenus($userId, $user) : [],

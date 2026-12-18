@@ -2,6 +2,7 @@ import { PictureOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head, Link } from '@inertiajs/react';
 import { Alert, Button, Card, Empty, Image, Input, InputNumber, Popconfirm, Space, Tabs } from 'antd';
 import axios from 'axios';
+import { registerIdleHttpClient } from '../../Utils/idleSession';
 import { useRef, useState, type FormEvent } from 'react';
 import PageHeader from '../../Components/PageHeader';
 import MainLayout from '../../Layouts/MainLayout';
@@ -10,6 +11,7 @@ type Placement = 'home' | 'catalog';
 type Banner = { id: string; url: string; destination?: string | null; order: number | null; placement?: Placement };
 const endpoint = '/commerce/shop-banners';
 const api = axios.create({ headers: { Accept: 'application/json' } });
+registerIdleHttpClient(api);
 const digits = new Intl.NumberFormat('fa-IR');
 
 export default function ShopBanners({ banners }: { banners: Banner[] }) {

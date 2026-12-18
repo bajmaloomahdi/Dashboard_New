@@ -14,7 +14,7 @@ class CrmOrderCustomerAccessTest extends TestCase
         $user->UserID = 42;
         $this->actingAs($user);
         DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
-            ->andReturn([(object) ['PermissionCode' => 'CRM_MANAGE_PARTIES']]);
+            ->andReturn([(object) ['PermissionCode' => 'VISITOR_ACCOUNT_EDIT_ACCESS']]);
         DB::shouldReceive('statement')->once()->with('EXEC dbo.sp_Crm_SaveOrderCustomerRule ?,?,?,?,?,?,?,?,?,?,?', [
             42, 4, 15, 8, 9, 'SELECTED', '[]', '[]', 1, 'SAVE', '[16,25,39]',
         ])->andReturnTrue();
@@ -57,7 +57,7 @@ class CrmOrderCustomerAccessTest extends TestCase
         $user->UserID = 42;
         $this->actingAs($user);
         DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
-            ->andReturn([(object) ['PermissionCode' => 'CRM_MANAGE_PARTIES']]);
+            ->andReturn([(object) ['PermissionCode' => 'VISITOR_ACCOUNT_EDIT_ACCESS']]);
         DB::shouldReceive('transaction')->once()->andReturnUsing(fn ($callback) => $callback());
         foreach ([null, 9, 12] as $brand) {
             DB::shouldReceive('statement')->once()->ordered()->with('EXEC dbo.sp_Crm_SaveOrderCustomerRule ?,?,?,?,?,?,?,?,?,?,?', [
@@ -75,7 +75,8 @@ class CrmOrderCustomerAccessTest extends TestCase
         $user = new User;
         $user->UserID = 42;
         $this->actingAs($user);
-        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])->andReturn([]);
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [42])
+            ->andReturn([(object) ['PermissionCode' => 'CRM_MANAGE_PARTIES']]);
 
         $this->postJson('/crm/parties/15/people/4/order-customers/rules', [])
             ->assertForbidden();

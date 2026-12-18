@@ -3,7 +3,7 @@ import Table from '../../../Components/GridTable';
 import { useEffect, useState } from 'react';
 import { crmApi, type CrmApiResult } from '../../../Components/Crm/crmApi';
 import { toBool } from '../../../Utils/bool';
-import CommercialOperatorAccess from './CommercialOperatorAccess';
+import CommercialOperatorAccess, { type CommercialAccountPermissions } from './CommercialOperatorAccess';
 
 const modes = {
     OWN: 'روش قبلی · غیرفعال',
@@ -23,10 +23,11 @@ const empty: Master = { rules: [], brands: [], types: [], activities: [] };
 const newRule = () => ({ brands: [] as number[], mode: 'SELECTED' as Mode,
     types: [] as number[], activities: [] as number[], active: true });
 
-export default function OrderCustomerAccess({ partyId, personId, relationId, name, onClose }: {
-    partyId: number; personId: number; relationId: number; name: string; onClose: () => void;
+export default function OrderCustomerAccess({ partyId, personId, relationId, name, permissions, onClose }: {
+    partyId: number; personId: number; relationId: number; name: string; permissions: CommercialAccountPermissions; onClose: () => void;
 }) {
     const path = '/crm/parties/' + partyId + '/people/' + personId + '/order-customers';
+    const readPath = path + (permissions.view ? '' : '?operation=1');
     const [data, setData] = useState(empty);
     const [draft, setDraft] = useState(newRule);
     const [customers, setCustomers] = useState<Customer[]>([]);
@@ -35,7 +36,8 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
     const [ready, setReady] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const [scope, setScope] = useState({ sales: false, existing: false, legacy: false });
+    const [scope, setScope] = useState({ sales: false, existing: false, canConfigureRules: false, loaded: false });
+    const canReadRules = permissions.view || permissions.edit || (permissions.create && permissions.toggle && scope.loaded && !scope.existing);
     const [modal, holder] = Modal.useModal();
 
     function apply(result: CrmApiResult) {
@@ -45,21 +47,22 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
     }
 
     useEffect(() => {
+        if (!canReadRules) return;
         const abort = new AbortController();
-        crmApi(path, 'GET', undefined, abort.signal).then((result) => {
+        crmApi(readPath, 'GET', undefined, abort.signal).then((result) => {
             if (!abort.signal.aborted) apply(result);
         }).catch((failure) => {
             if (!abort.signal.aborted) setError(failure.message);
         });
         return () => abort.abort();
-    }, [path]);
+    }, [readPath, canReadRules]);
 
     useEffect(() => {
         setCandidates([]);
-        if (!scope.sales || draft.mode !== 'SELECTED') return;
+        if (!scope.sales || !scope.canConfigureRules || draft.mode !== 'SELECTED') return;
         const abort = new AbortController();
         const timer = setTimeout(() => {
-            const params = new URLSearchParams({ search });
+            const params = new URLSearchParams({ search, ...(permissions.view ? {} : { operation: '1' }) });
             crmApi(path + '/candidates?' + params, 'GET', undefined, abort.signal).then((result) => {
                 if (abort.signal.aborted) return;
                 if (!result.ok) throw new Error(result.message);
@@ -67,7 +70,7 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
             }).catch((failure) => { if (!abort.signal.aborted) setError(failure.message); });
         }, 200);
         return () => { clearTimeout(timer); abort.abort(); };
-    }, [draft.mode, path, search, scope.sales]);
+    }, [draft.mode, path, search, scope.sales, scope.canConfigureRules, permissions.view]);
 
     async function change(endpoint: string, payload: { action: 'SAVE' | 'TOGGLE' | 'DELETE' | 'SETITEM' | 'REMOVE' | 'ASSIGN'; [key: string]: unknown }, reset = false) {
         setBusy(true);
@@ -75,7 +78,7 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
         try {
             const result = await crmApi(path + endpoint, 'POST', payload);
             if (!result.ok) throw new Error(result.message);
-            const refreshed = await crmApi(path);
+            const refreshed = await crmApi(readPath);
             apply(refreshed);
             if (reset) {
                 setDraft({ ...newRule(), brands: draft.brands, mode: draft.mode });
@@ -104,7 +107,7 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
     const customerOptions = [...customers, ...candidates.filter((row) => !customers.some((selected) => Number(selected.PartyID) === Number(row.PartyID)))];
     const ruleReady = (draft.mode === 'SELECTED' && customers.length > 0) ||
         (draft.mode === 'CLASSIFIED' && (draft.types.length > 0 || draft.activities.length > 0)) || draft.mode === 'ALL';
-    const customerRule = ruleReady ? {
+    const customerRule = ruleReady && scope.canConfigureRules ? {
         ...draft, customers: draft.mode === 'SELECTED' ? customers.map(row => Number(row.PartyID)) : [],
     } : undefined;
 
@@ -112,18 +115,19 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
         setDraft(newRule());
         setCustomers([]);
         setSearch('');
-        void crmApi(path).then(apply).catch(failure => setError(failure.message));
+        if (permissions.view || permissions.edit) void crmApi(readPath).then(apply).catch(failure => setError(failure.message));
     }
 
     return <Modal open title="مدیریت حساب سفارش‌گیری" width={820} footer={null} onCancel={() => { if (!busy) onClose(); }} mask={{ closable: false }}>
         {holder}
         <Card size="small" style={{ marginBottom: 12 }}>شخص مرتبط · <strong>{name}</strong></Card>
-        <CommercialOperatorAccess relationId={relationId} customerRule={customerRule}
+        <CommercialOperatorAccess relationId={relationId} permissions={permissions} customerRule={customerRule}
             hasCustomerRules={data.rules.some(rule => toBool(rule.IsActive) && !toBool(rule.RequiresSeller) && rule.AccessMode !== 'OWN')}
             onScopeChange={setScope} onSaved={refreshAfterSaving} />
         {error && <Alert type="error" showIcon message={error} />}
-        {scope.sales && <Card size="small" title="مشتریان مجاز" style={{ marginBottom: 12 }}>
+        {scope.sales && canReadRules && <Card size="small" title="مشتریان مجاز" style={{ marginBottom: 12 }}>
             <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                {scope.canConfigureRules && <>
                 <label>برند (اختیاری)
                     <Select<number[]> aria-label="برند قانون" value={draft.brands} disabled={busy || !ready} allowClear mode="multiple" maxCount={100}
                         placeholder="همه برندهای این تأمین‌کننده" showSearch={{ optionFilterProp: 'label' }} style={{ width: '100%' }}
@@ -158,10 +162,11 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
                         showSearch={{ optionFilterProp: 'label' }} value={draft.activities} options={activityOptions} disabled={busy}
                         onChange={(activities) => setDraft({ ...draft, activities })} /></label>
                 </>}
-                {(scope.existing || scope.legacy) && <Space>
+                {scope.existing && permissions.edit && <Space>
                     <Button type="primary" loading={busy} disabled={!ready || (draft.mode === 'SELECTED' && !customers.length) || (draft.mode === 'CLASSIFIED' && !draft.types.length && !draft.activities.length)}
                         onClick={() => void change('/rules', { ...draft, action: 'SAVE', customers: draft.mode === 'SELECTED' ? customers.map((row) => Number(row.PartyID)) : [] }, true)}>ذخیره قانون مشتریان</Button>
                 </Space>}
+                </>}
                 <Table rowKey="key" size="small" scroll={{ x: 700 }} dataSource={rows} loading={!ready && !error} pagination={false} columns={[
                     { title: 'برند', render: (_, row) => row.rule.BrandName },
                     { title: 'روش دسترسی', render: (_, row) => modes[row.rule.AccessMode] },
@@ -171,6 +176,7 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
                     { title: 'وضعیت', render: (_, { rule, criterion }) => toBool(rule.RequiresSeller)
                         ? <Tag color="gold">فروشنده تعیین نشده</Tag> : status(criterion?.IsActive ?? rule.IsActive) },
                     { title: 'عملیات', render: (_, { rule, criterion }) => {
+                        if (!permissions.edit) return null;
                         const target = { rule: rule.RuleID, criterionKind: criterion?.kind, criterionId: criterion?.id };
                         const active = toBool(criterion?.IsActive ?? rule.IsActive);
                         if (toBool(rule.RequiresSeller)) {

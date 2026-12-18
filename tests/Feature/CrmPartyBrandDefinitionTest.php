@@ -433,12 +433,18 @@ class CrmPartyBrandDefinitionTest extends TestCase
 
     public function test_every_existing_internal_link_is_visible_in_the_grid(): void
     {
-        // بعد از migration هر ارتباطِ داخلی حداقل یک ردیف (فعال یا تاریخی) در گرید دارد
-        $invisible = DB::select('SELECT pb.PartyBrandID FROM CrmPartyBrands pb WHERE NOT EXISTS (SELECT 1 FROM CrmPartyBrandCategories x WHERE x.PartyBrandID = pb.PartyBrandID)');
-        $this->assertSame([], $invisible);
+        // Commercial links are visible independently of category rows, including customer analytics.
+        $links = collect(DB::select('SELECT PartyID,PartyBrandID,BrandID,IsActive FROM dbo.CrmPartyBrands'))->groupBy('PartyID');
+        $normalize = fn ($rows) => collect($rows)->map(fn ($row) => [
+            (int) $row->PartyBrandID, (int) $row->BrandID, (int) $row->IsActive,
+        ])->sortBy(fn ($row) => $row[0])->values()->all();
+        foreach ($links as $partyId => $expected) {
+            $visible = DB::select('EXEC dbo.sp_Crm_GetCommercialBrands @PartyID=?', [(int) $partyId]);
+            $this->assertSame($normalize($expected), $normalize($visible));
+        }
 
-        $activeWithoutRow = DB::select('SELECT pb.PartyBrandID FROM CrmPartyBrands pb WHERE pb.IsActive = 1 AND NOT EXISTS (SELECT 1 FROM CrmPartyBrandCategories x WHERE x.PartyBrandID = pb.PartyBrandID AND x.IsActive = 1)');
-        $this->assertSame([], $activeWithoutRow);
+        // Legacy uncategorized commercial relationships still retain their previous category rows.
+        $this->assertSame([], DB::select('SELECT pb.PartyBrandID FROM dbo.CrmPartyBrands pb WHERE pb.CommercialRelationship IS NULL AND NOT EXISTS (SELECT 1 FROM dbo.CrmPartyBrandCategories x WHERE x.PartyBrandID=pb.PartyBrandID)'));
     }
 
     public function test_endpoints_require_permissions(): void

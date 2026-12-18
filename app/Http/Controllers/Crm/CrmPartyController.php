@@ -114,6 +114,13 @@ class CrmPartyController extends CrmApiController
             'activities' => $this->masterData->listActivities(null, null, true),
             'canManage' => $this->userCan(self::PERM_MANAGE),
             'canDelete' => $this->userCan(CrmDeleteController::PERM_DELETE),
+            'commercialAccountPermissions' => [
+                'view' => $this->userCan(CrmOrderCustomerAccessController::VIEW),
+                'create' => $this->userCan(CrmOrderCustomerAccessController::CREATE),
+                'edit' => $this->userCan(CrmOrderCustomerAccessController::EDIT),
+                'toggle' => $this->userCan(CrmOrderCustomerAccessController::TOGGLE),
+                'reset' => $this->userCan(CrmOrderCustomerAccessController::RESET),
+            ],
             // Map Keyِ نقشهٔ وبِ نشان — فقط از .env، فقط برایِ این صفحه (فرمِ آدرسِ طرف‌حساب)
             'neshanMapKey' => config('services.neshan.map_key'),
             // فقط وجودِ کلیدِ Service (نه خودِ کلید) — تا UI بداند جست‌وجویِ محل (Geocoding) در دسترس است

@@ -45,6 +45,124 @@ class CrmCommercialOperatorAccessTest extends TestCase
         ]);
     }
 
+    public function test_independent_account_permissions_and_multi_role_order_entry(): void
+    {
+        $admin = User::findOrFail(2);
+        $this->actingAs($admin);
+        $actors = [];
+        foreach (['view' => ['VISITOR_ACCOUNT_VIEW'], 'create' => ['VISITOR_ACCOUNT_CREATE'],
+            'edit' => ['VISITOR_ACCOUNT_EDIT_ACCESS'], 'toggle' => ['VISITOR_ACCOUNT_TOGGLE_ACCESS'],
+            'reset' => ['VISITOR_ACCOUNT_RESET_PASSWORD'], 'createActive' => ['VISITOR_ACCOUNT_CREATE', 'VISITOR_ACCOUNT_TOGGLE_ACCESS'],
+            'crm' => ['CRM_MANAGE_PARTIES']] as $name => $codes) {
+            $actors[$name] = $this->createUserWithoutRoles();
+            $this->grantPermissionsTo($actors[$name], [...$codes, 'CRM_VIEW']);
+        }
+        $customer = $this->party('CUSTOMER');
+        $customerPerson = $this->person();
+        $customerRelation = $this->relation($customer, $customerPerson);
+        $customerUrl = "/crm/relations/{$customerRelation}/commercial-account";
+        $supplier = $this->party('SUPPLIER');
+        $agent = $this->party('SALES_AGENT');
+        $place = DB::selectOne('SELECT TOP(1) p.ProvinceID,co.CountyID,c.CityID FROM dbo.CrmProvinces p JOIN dbo.CrmCounties co ON co.ProvinceID=p.ProvinceID AND co.IsActive=1 JOIN dbo.CrmCities c ON c.CountyID=co.CountyID AND c.IsActive=1 WHERE p.IsActive=1 ORDER BY p.ProvinceID,co.CountyID,c.CityID');
+        $this->postJson('/crm/addresses', ['partyId' => $customer, 'addressTitleId' => (int) DB::scalar('SELECT MIN(AddressTitleID) FROM dbo.CrmAddressTitles WHERE IsActive=1'),
+            'provinceId' => (int) $place->ProvinceID, 'countyId' => (int) $place->CountyID, 'cityId' => (int) $place->CityID, 'addressText' => 'Independent visitor permission fixture'])->assertOk();
+        $brand = (int) $this->postJson('/crm/brands', ['name' => 'Visitor permission '.bin2hex(random_bytes(6))])->assertOk()->json('brandId');
+        $supplierLink = (int) $this->postJson("/crm/parties/{$supplier}/commercial-brands", ['brandId' => $brand, 'relationship' => 'SUPPLIER', 'directSales' => true,
+            'areas' => [['provinceId' => (int) $place->ProvinceID, 'countyId' => null]]])->assertOk()->json('partyBrandId');
+        $this->postJson("/crm/parties/{$agent}/commercial-brands", ['brandId' => $brand, 'relationship' => 'SALES_AGENT',
+            'areas' => [['provinceId' => (int) $place->ProvinceID, 'countyId' => null]]])->assertOk();
+        $product = (int) DB::selectOne('EXEC dbo.sp_SaveCommerceProduct NULL,?,?,?,NULL,NULL,NULL,?,NULL,1,2', [$supplier, bin2hex(random_bytes(6)), 'Visitor permission item', $supplierLink])->ProductID;
+        $this->approveVisitorFixturePrice($product);
+        $unit = (int) DB::scalar('SELECT PackagingTypeID FROM dbo.CommerceProductPackagingLevels WHERE ProductID=? AND Position=0', [$product]);
+        $roleIds = array_map('intval', array_column(DB::select("SELECT Code,ContactRoleID FROM dbo.CrmContactRoles WHERE Code IN ('MARKETER','SALES_OPERATOR','PURCHASE_OPERATOR')"), 'ContactRoleID', 'Code'));
+        $relations = [];
+        foreach ([$supplier, $agent] as $seller) $relations[$seller] = $this->relation($seller, $this->person());
+
+        $as = fn ($name) => $this->actingAs(User::findOrFail($actors[$name]));
+        $credentials = ['username' => 'visitor-permission-'.bin2hex(random_bytes(6)), 'password' => bin2hex(random_bytes(16))];
+        $base = ['active' => true, 'allBrands' => true, 'roleIds' => [], 'partyBrandIds' => []];
+        foreach (['view', 'create', 'edit', 'toggle', 'reset', 'createActive', 'crm'] as $name) {
+            $as($name)->get("/crm/parties/{$customer}")->assertOk()->assertInertia(fn ($page) => $page
+                ->where('commercialAccountPermissions.view', $name === 'view')
+                ->where('commercialAccountPermissions.create', in_array($name, ['create', 'createActive'], true))
+                ->where('commercialAccountPermissions.edit', $name === 'edit')
+                ->where('commercialAccountPermissions.toggle', in_array($name, ['toggle', 'createActive'], true))
+                ->where('commercialAccountPermissions.reset', $name === 'reset'));
+        }
+        $as('crm')->getJson($customerUrl)->assertForbidden();
+        $this->getJson($customerUrl.'/operation-context')->assertForbidden();
+        $this->postJson($customerUrl, $base + $credentials)->assertForbidden();
+        $as('view')->getJson($customerUrl)->assertOk()->assertJsonPath('account.UserID', null);
+        $this->postJson($customerUrl, $base + $credentials)->assertForbidden();
+        $as('create')->getJson($customerUrl)->assertForbidden();
+        $this->getJson($customerUrl.'/operation-context')->assertOk()->assertJsonPath('account.UserName', null);
+        $created = $this->postJson($customerUrl, $base + $credentials)->assertOk()->assertJsonPath('settings.IsActive', '0')->assertJsonPath('account.UserName', null)->json();
+        $buyer = (int) $created['account']['UserID'];
+        $this->assertSame([], DB::select('SELECT 1 FROM dbo.fn_VisitorCustomerScope(?)', [$buyer]));
+        $this->grantPermissionsTo($buyer, ['CRM_VIEW']);
+
+        $as('toggle')->getJson($customerUrl)->assertForbidden();
+        $state = ['userId' => $buyer, 'editSettings' => false, 'version' => $created['settings']['AccessVersion']];
+        $enabled = $this->postJson($customerUrl, $base + $state)->assertOk()->assertJsonPath('settings.IsActive', '1')->json();
+        $this->assertSame($customer, (int) DB::scalar('SELECT PartyID FROM dbo.fn_VisitorCustomerScope(?)', [$buyer]));
+        $disabled = $this->postJson($customerUrl, array_replace($base, ['active' => false]) + array_replace($state, ['version' => $enabled['settings']['AccessVersion']]))->assertOk()->assertJsonPath('settings.IsActive', '0')->json();
+        $this->assertSame([], DB::select('SELECT 1 FROM dbo.fn_VisitorCustomerScope(?)', [$buyer]));
+        $this->assertTrue((bool) User::findOrFail($buyer)->IsActive);
+        $this->assertNotEmpty(DB::select('SELECT 1 FROM dbo.fn_UserHasPermission(?,?)', [$buyer, 'CRM_VIEW']));
+        $this->postJson($customerUrl, $base + array_replace($state, ['version' => $disabled['settings']['AccessVersion']]))->assertOk();
+
+        $as('view')->getJson($customerUrl)->assertOk()->assertJsonPath('account.UserName', $credentials['username']);
+        $this->postJson($customerUrl.'/reset-password', ['userId' => $buyer])->assertForbidden();
+        $as('reset')->getJson($customerUrl)->assertForbidden();
+        $this->getJson($customerUrl.'/operation-context')->assertOk()->assertJsonPath('account.UserName', null);
+        $this->postJson($customerUrl, $base + ['userId' => $buyer])->assertForbidden();
+        $this->postJson($customerUrl.'/reset-password', ['userId' => $buyer])->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+        $this->assertTrue((bool) User::findOrFail($buyer)->MustChangePassword);
+
+        $createdSellers = [];
+        foreach ([$supplier, $agent] as $seller) {
+            $url = '/crm/relations/'.$relations[$seller].'/commercial-account';
+            $roles = [$roleIds['MARKETER'], $roleIds['SALES_OPERATOR']];
+            if ($seller === $agent) $roles[] = $roleIds['PURCHASE_OPERATOR'];
+            $login = ['username' => 'visitor-permission-'.bin2hex(random_bytes(6)), 'password' => bin2hex(random_bytes(16))];
+            $payload = array_replace($base, ['roleIds' => $roles]) + $login + ['customerRule' => ['mode' => 'SELECTED', 'brands' => [], 'customers' => [$customer]]];
+            $as('createActive')->postJson($url, $payload)->assertOk()->assertJsonPath('settings.IsActive', '1');
+            $config = $this->getJson($url.'/operation-context')->assertOk()->json();
+            $id = (int) $config['account']['UserID'];
+            $this->assertEqualsCanonicalizing($roles, array_map('intval', array_column(array_filter($config['roles'], fn ($r) => (bool) $r['Selected']), 'ContactRoleID')));
+            auth()->logout();
+            $this->post('/visitor/login', ['UserName' => $login['username'], 'Password' => $login['password']])->assertRedirect('/visitor/app');
+            $this->get('/visitor/app')->assertOk()->assertViewHas('boot', fn ($boot) => $boot['mode'] === 'operator');
+            $order = ['payment' => 'CASH', 'party' => $customer, 'brand' => $brand, 'items' => [['productId' => $product, 'unitId' => $unit, 'quantity' => 1]]];
+            $quote = $this->postJson('/visitor/calculate', $order)->assertOk()->json();
+            $this->postJson('/visitor/confirm', $order + ['requestId' => $quote['requestId'], 'quote' => $quote['quote']])->assertOk()->assertJsonCount(1, 'orders');
+            $createdSellers[$seller] = [$id, $config, $roles];
+        }
+        [$operator, $config, $roles] = $createdSellers[$supplier];
+        $url = '/crm/relations/'.$relations[$supplier].'/commercial-account';
+        $edit = ['userId' => $operator, 'active' => true, 'allBrands' => true, 'partyBrandIds' => [], 'roleIds' => [$roleIds['MARKETER']], 'version' => $config['settings']['AccessVersion'], 'editSettings' => true];
+        $as('toggle')->postJson($url, $edit)->assertForbidden();
+        $as('edit')->postJson($url, $edit)->assertOk();
+        $updated = $this->getJson($url.'/operation-context')->assertOk()->json();
+        $this->postJson($url, array_replace($edit, ['active' => false, 'version' => $updated['settings']['AccessVersion']]))->assertForbidden();
+        $person = (int) $updated['account']['PersonID'];
+        $as('crm')->postJson('/crm/relations', ['relationId' => $relations[$supplier], 'partyId' => $supplier, 'personId' => $person, 'roleIds' => $roles])->assertForbidden();
+        $this->postJson('/crm/relations/'.$relations[$supplier].'/toggle')->assertForbidden();
+        $this->postJson('/crm/relations/'.$relations[$supplier].'/commercial-access', ['active' => false, 'allBrands' => true, 'roleIds' => [], 'partyBrandIds' => [], 'version' => $updated['settings']['AccessVersion']])->assertForbidden();
+        $this->postJson("/crm/parties/{$supplier}/people/{$person}/order-customers/rules", ['action' => 'SAVE', 'mode' => 'ALL', 'active' => true])->assertForbidden();
+
+        foreach ([
+            ['EXEC dbo.sp_Crm_GetCommercialUserAccount ?,?', [$actors['crm'], $relations[$supplier]], 51701],
+            ['EXEC dbo.sp_Crm_SaveCommercialOperatorAccess ?,?,0,1,N\'[]\',N\'[]\',?', [$actors['crm'], $relations[$supplier], $updated['settings']['AccessVersion']], 51300],
+            ['EXEC dbo.sp_Crm_ResetCommercialUserPassword ?,?,?,?', [$actors['view'], $relations[$supplier], $operator, 'invalid'], 51701],
+            ['EXEC dbo.sp_Crm_SaveCommercialUserAccount ?,?,?,NULL,NULL,0,1,N\'[]\',N\'[]\',?', [$actors['view'], $relations[$supplier], $operator, $updated['settings']['AccessVersion']], 51701],
+        ] as [$statement, $bindings, $code]) {
+            try { DB::select($statement, $bindings); $this->fail('Unauthorized SQL operation succeeded.'); }
+            catch (\Illuminate\Database\QueryException $error) { $this->assertSame($code, (int) $error->errorInfo[1]); }
+        }
+        $this->assertSame(1, (int) DB::scalar('SELECT IsActive FROM dbo.CrmCommercialOperatorAccess WHERE RelationID=?', [$relations[$supplier]]));
+    }
+
     public function test_normal_relations_survive_activation_and_transfer_with_multiple_roles(): void
     {
         $this->actingAs(User::findOrFail(2));

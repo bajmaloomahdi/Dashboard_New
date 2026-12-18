@@ -18,6 +18,7 @@ import CustomerProductConfiguration from './CustomerProductConfiguration';
 import AddressesPanel from './AddressesPanel';
 import ContactsPanel from './ContactsPanel';
 import RelationsPanel from './RelationsPanel';
+import { noCommercialAccountPermissions, type CommercialAccountPermissions } from './CommercialOperatorAccess';
 import ClassificationsPanel from './ClassificationsPanel';
 import InteractionsPanel from './InteractionsPanel';
 import PartyImagesPanel from './PartyImagesPanel';
@@ -77,13 +78,14 @@ export default function CrmPartyShow() {
         activities: { ActivityID: number; DisplayName: string; PartyTypeID: number }[];
         canManage: boolean;
         canDelete?: boolean;
+        commercialAccountPermissions?: CommercialAccountPermissions;
         neshanMapKey: string | null;
         neshanSearchEnabled: boolean;
     };
 
     const {
         party: currentParty, partyRoles, partyPositions, brandCategories, commercialBrands, addresses, contacts, relations, classifications, interactions, interactionTypes, partyImages, partyAttachments, supplementaryInfo, partyProjects, ownershipTypes, users, addressTitles, provinces, contactTypes,
-        positions, contactRoles, titles, departments, partyTypes, activities, canManage, canDelete = false, neshanMapKey, neshanSearchEnabled,
+        positions, contactRoles, titles, departments, partyTypes, activities, canManage, canDelete = false, commercialAccountPermissions = noCommercialAccountPermissions, neshanMapKey, neshanSearchEnabled,
     } = props;
 
     const [editOpen, setEditOpen] = useState(false);
@@ -256,7 +258,7 @@ export default function CrmPartyShow() {
 
             {activeTab === 'relations' && (
                 <Card style={STYLES.card}>
-                    <RelationsPanel partyId={currentParty.PartyID} items={relations || []} positions={positions || []} contactRoles={contactRoles || []} titles={titles || []} canManage={canManage} canDelete={canDelete} />
+                    <RelationsPanel partyId={currentParty.PartyID} items={relations || []} positions={positions || []} contactRoles={contactRoles || []} titles={titles || []} canManage={canManage} canDelete={canDelete} commercialAccountPermissions={commercialAccountPermissions} />
                 </Card>
             )}
 

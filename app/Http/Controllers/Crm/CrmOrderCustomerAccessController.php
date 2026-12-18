@@ -12,16 +12,30 @@ use Illuminate\Support\Facades\Validator;
 
 class CrmOrderCustomerAccessController extends CrmApiController
 {
+    public const VIEW = 'VISITOR_ACCOUNT_VIEW';
+    public const CREATE = 'VISITOR_ACCOUNT_CREATE';
+    public const EDIT = 'VISITOR_ACCOUNT_EDIT_ACCESS';
+    public const TOGGLE = 'VISITOR_ACCOUNT_TOGGLE_ACCESS';
+    public const RESET = 'VISITOR_ACCOUNT_RESET_PASSWORD';
+
     public function commercialAccount(int $relationId)
     {
-        $this->authorizeCrm('CRM_MANAGE_PARTIES');
+        $this->authorizeCrm(self::VIEW);
 
         return $this->operation(fn () => $this->readCommercialAccount($relationId));
     }
 
+    public function commercialAccountContext(int $relationId)
+    {
+        abort_unless($this->userCan(self::VIEW) || $this->userCan(self::CREATE) || $this->userCan(self::EDIT)
+            || $this->userCan(self::TOGGLE) || $this->userCan(self::RESET), 403);
+
+        return $this->operation(fn () => $this->readCommercialAccount($relationId, true));
+    }
+
     public function saveCommercialAccount(Request $request, int $relationId)
     {
-        $this->authorizeCrm('CRM_MANAGE_PARTIES');
+        abort_unless($this->userCan(self::CREATE) || $this->userCan(self::EDIT) || $this->userCan(self::TOGGLE), 403);
         $input = $request->validate([
             'userId' => 'nullable|integer|min:1',
             'username' => 'required_without:userId|nullable|string|max:100',
@@ -33,38 +47,47 @@ class CrmOrderCustomerAccessController extends CrmApiController
             'partyBrandIds' => 'present|list|max:500',
             'partyBrandIds.*' => 'integer|min:1|max:2147483647|distinct',
             'version' => ['nullable', 'regex:/^0x[0-9a-f]{16}$/iD'],
+            'editSettings' => 'sometimes|boolean',
             'customerRule' => 'sometimes|array',
         ]);
+        $creating = empty($input['userId']);
+        if ($creating) {
+            $this->authorizeCrm(self::CREATE);
+            if (! $this->userCan(self::TOGGLE)) {
+                $input['active'] = false;
+                $input['editSettings'] = false;
+                unset($input['customerRule']);
+            }
+        } else {
+            abort_unless($this->userCan(self::EDIT) || $this->userCan(self::TOGGLE), 403);
+            if (isset($input['customerRule'])) $this->authorizeCrm(self::EDIT);
+        }
         $rule = isset($input['customerRule'])
             ? Validator::make([...$input['customerRule'], 'action' => 'SAVE', 'active' => true], $this->customerRuleValidation())->validate()
             : null;
-        $hash = empty($input['userId']) ? Hash::make($input['password']) : null;
+        if ($rule) {
+            foreach (['brands', 'types', 'activities', 'customers'] as $key) {
+                if (isset($rule[$key])) $rule[$key] = array_map('intval', $rule[$key]);
+            }
+        }
+        $hash = $creating ? Hash::make($input['password']) : null;
 
         return $this->operation(fn () => DB::transaction(function () use ($input, $rule, $hash, $relationId) {
-            $current = $this->readCommercialAccount($relationId);
-            if ($input['active'] && $current['settings']->CommercialRole !== 'CUSTOMER') {
-                $allowedBrands = array_map('intval', array_column($current['brands'], 'PartyBrandID'));
-                abort_if(array_diff($input['partyBrandIds'], $allowedBrands), 422, 'برندهای منتخب باید از برندهای معتبر همین طرف‌حساب باشند.');
-            }
-            if ($rule) {
-                abort_unless(in_array($current['settings']->CommercialRole, ['SUPPLIER', 'SALES_AGENT'], true), 422);
-            }
-            DB::selectResultSets('EXEC dbo.sp_Crm_SaveCommercialUserAccount ?,?,?,?,?,?,?,?,?,?', [
+            DB::selectResultSets('EXEC dbo.sp_Crm_SaveCommercialUserAccount ?,?,?,?,?,?,?,?,?,?,?,?', [
                 $this->actorId(), $relationId, $input['userId'] ?? null, $input['username'] ?? null, $hash,
                 (int) $input['active'], (int) $input['allBrands'], json_encode(array_map('intval', $input['roleIds']), JSON_THROW_ON_ERROR),
                 json_encode(array_map('intval', $input['partyBrandIds']), JSON_THROW_ON_ERROR), $input['version'] ?? null,
+                isset($input['editSettings']) ? (int) $input['editSettings'] : null,
+                $rule ? json_encode($rule, JSON_THROW_ON_ERROR) : null,
             ]);
-            if ($rule) {
-                $this->writeCustomerRule($rule, (int) $current['account']->PartyID, (int) $current['account']->PersonID);
-            }
 
-            return $this->readCommercialAccount($relationId);
+            return $this->readCommercialAccount($relationId, ! $this->userCan(self::VIEW));
         }));
     }
 
     public function resetCommercialAccountPassword(Request $request, int $relationId)
     {
-        $this->authorizeCrm('CRM_MANAGE_PARTIES');
+        $this->authorizeCrm(self::RESET);
         $user = $request->validate(['userId' => 'required|integer|min:1'])['userId'];
         $temporaryPassword = bin2hex(random_bytes(16));
 
@@ -77,10 +100,10 @@ class CrmOrderCustomerAccessController extends CrmApiController
         })->header('Cache-Control', 'private, no-store');
     }
 
-    private function readCommercialAccount(int $relationId): array
+    private function readCommercialAccount(int $relationId, bool $operationContext = false): array
     {
         [$accounts, $settings, $roles, $brands] = DB::selectResultSets(
-            'EXEC dbo.sp_Crm_GetCommercialUserAccount ?,?', [$this->actorId(), $relationId]
+            'EXEC dbo.sp_Crm_GetCommercialUserAccount ?,?,?', [$this->actorId(), $relationId, (int) $operationContext]
         );
         abort_if($accounts === [] || $settings === [], 404);
 
@@ -89,7 +112,7 @@ class CrmOrderCustomerAccessController extends CrmApiController
 
     public function operatorAccess(int $relationId)
     {
-        $this->authorizeCrm('CRM_MANAGE_PARTIES');
+        $this->authorizeCrm(self::VIEW);
 
         return $this->operation(function () use ($relationId) {
             [$settings, $roles, $brands] = DB::selectResultSets(
@@ -104,7 +127,7 @@ class CrmOrderCustomerAccessController extends CrmApiController
 
     public function saveOperatorAccess(Request $request, int $relationId)
     {
-        $this->authorizeCrm('CRM_MANAGE_PARTIES');
+        abort_unless($this->userCan(self::EDIT) || $this->userCan(self::TOGGLE), 403);
         $input = $request->validate([
             'active' => 'required|boolean',
             'allBrands' => 'required|boolean',
@@ -113,15 +136,16 @@ class CrmOrderCustomerAccessController extends CrmApiController
             'partyBrandIds' => 'present|list|max:500',
             'partyBrandIds.*' => 'required|integer|min:1|max:2147483647|distinct',
             'version' => ['nullable', 'regex:/^0x[0-9a-f]{16}$/iD'],
+            'editSettings' => 'sometimes|boolean',
         ]);
 
         return $this->operation(function () use ($relationId, $input) {
             $saved = DB::selectOne(
-                'EXEC dbo.sp_Crm_SaveCommercialOperatorAccess @Actor=?, @RelationID=?, @Active=?, @AllBrands=?, @RoleIDs=?, @PartyBrandIDs=?, @ExpectedVersion=?',
+                'EXEC dbo.sp_Crm_SaveCommercialOperatorAccess @Actor=?, @RelationID=?, @Active=?, @AllBrands=?, @RoleIDs=?, @PartyBrandIDs=?, @ExpectedVersion=?, @EditSettings=?',
                 [Auth::id(), $relationId, (int) $input['active'], (int) $input['allBrands'],
                     json_encode(array_map('intval', $input['roleIds']), JSON_THROW_ON_ERROR),
                     json_encode(array_map('intval', $input['partyBrandIds']), JSON_THROW_ON_ERROR),
-                    $input['version'] ?? null]
+                    $input['version'] ?? null, isset($input['editSettings']) ? (int) $input['editSettings'] : null]
             );
 
             return ['version' => $saved->AccessVersion];
@@ -138,11 +162,12 @@ class CrmOrderCustomerAccessController extends CrmApiController
         ])];
     }
 
-    public function show(int $party, int $person)
+    public function show(int $party, int $person, Request $request)
     {
-        $this->authorizeCrm('CRM_MANAGE_PARTIES');
-        return $this->operation(function () use ($party, $person) {
-            [$rules, $brands, $types, $activities] = DB::selectResultSets('EXEC dbo.sp_Crm_GetOrderCustomerRules ?,?,?', [Auth::id(), $person, $party]);
+        $context = $request->boolean('operation');
+        abort_unless($this->userCan(self::VIEW) || ($context && ($this->userCan(self::EDIT) || ($this->userCan(self::CREATE) && $this->userCan(self::TOGGLE)))), 403);
+        return $this->operation(function () use ($party, $person, $context) {
+            [$rules, $brands, $types, $activities] = DB::selectResultSets('EXEC dbo.sp_Crm_GetOrderCustomerRules ?,?,?,?', [Auth::id(), $person, $party, (int) $context]);
             foreach ($rules as $rule) {
                 $rule->Types = json_decode($rule->Types ?? '[]', true, flags: JSON_THROW_ON_ERROR);
                 $rule->Activities = json_decode($rule->Activities ?? '[]', true, flags: JSON_THROW_ON_ERROR);
@@ -154,16 +179,17 @@ class CrmOrderCustomerAccessController extends CrmApiController
 
     public function candidates(Request $request, int $party, int $person)
     {
-        $this->authorizeCrm('CRM_MANAGE_PARTIES');
+        $context = $request->boolean('operation');
+        abort_unless($this->userCan(self::VIEW) || ($context && ($this->userCan(self::EDIT) || ($this->userCan(self::CREATE) && $this->userCan(self::TOGGLE)))), 403);
         $data = $request->validate(['brand' => 'nullable|integer|min:1', 'search' => 'nullable|string|max:150']);
-        return $this->operation(fn () => ['items' => DB::select('EXEC dbo.sp_Crm_ListOrderRuleCandidates ?,?,?,?,?', [
-            Auth::id(), $party, $person, $data['brand'] ?? null, $data['search'] ?? null,
+        return $this->operation(fn () => ['items' => DB::select('EXEC dbo.sp_Crm_ListOrderRuleCandidates ?,?,?,?,?,?', [
+            Auth::id(), $party, $person, $data['brand'] ?? null, $data['search'] ?? null, (int) $context,
         ])]);
     }
 
     public function rule(Request $request, int $party, int $person)
     {
-        $this->authorizeCrm('CRM_MANAGE_PARTIES');
+        $this->authorizeCrm(self::EDIT);
         $data = $request->validate($this->customerRuleValidation());
 
         return $this->operation(fn () => $this->writeCustomerRule($data, $party, $person));

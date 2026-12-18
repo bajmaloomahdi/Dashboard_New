@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Button, Select, Checkbox, Space, Tag, Typography, Alert, Empty, Input, Divider, Tooltip } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
 import OrderCustomerAccess from './OrderCustomerAccess';
+import { noCommercialAccountPermissions, type CommercialAccountPermissions } from './CommercialOperatorAccess';
 import { PlusOutlined, SaveOutlined, CloseOutlined, EditOutlined, CheckCircleOutlined, StopOutlined, StarFilled, UserAddOutlined, PhoneOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { crmApi } from '../../../Components/Crm/crmApi';
@@ -42,6 +43,7 @@ interface RelationsPanelProps {
     canManage: boolean;
     /** دسترسیِ CRM_DELETE */
     canDelete?: boolean;
+    commercialAccountPermissions?: CommercialAccountPermissions;
 }
 
 const emptyDraft = {
@@ -65,7 +67,7 @@ const emptyNewPerson = {
  * (می‌تواند به چند طرف‌حساب دیگر هم مرتبط باشد)، سمت و نقش هر دو چندمقداری،
  * مخاطبِ اصلی و وضعیتِ رابطه ویژگیِ خودِ رابطه‌اند نه شخص.
  */
-export default function RelationsPanel({ partyId, items: initialItems, positions, contactRoles, titles, canManage, canDelete = false }: RelationsPanelProps) {
+export default function RelationsPanel({ partyId, items: initialItems, positions, contactRoles, titles, canManage, canDelete = false, commercialAccountPermissions = noCommercialAccountPermissions }: RelationsPanelProps) {
     const [orderCustomer, setOrderCustomer] = useState<Relation>();
     const [items, setItems] = useState<Relation[]>(initialItems || []);
     const [formOpen, setFormOpen] = useState(false);
@@ -286,18 +288,17 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
             width: 160,
             align: 'center',
             render: (_, r) => {
-                if (!canManage) return canDelete ? <CrmDeleteButton entity="relation" id={r.RelationID} label="فرد مرتبط" onDone={(ok, msg) => { setNotification({ open: true, type: ok ? 'success' : 'error', message: msg }); if (ok) reload(); }} /> : null;
                 const active = toBool(r.IsActive);
                 return (
                     <Space>
-                        <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
-                        {active && <Tooltip title="مدیریت حساب سفارش‌گیری">
+                        {canManage && <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />}
+                        {Object.values(commercialAccountPermissions).some(Boolean) && <Tooltip title="مدیریت حساب سفارش‌گیری">
                             <Button type="text" size="small" icon={<TeamOutlined />} aria-label="مدیریت حساب سفارش‌گیری"
                                 onClick={() => setOrderCustomer(r)} />
                         </Tooltip>}
-                        <Confirmation title={active ? 'غیرفعال‌کردنِ رابطه' : 'فعال‌کردنِ رابطه'} onConfirm={() => handleToggle(r)} okText="بله" cancelText="خیر">
+                        {canManage && <Confirmation title={active ? 'غیرفعال‌کردنِ رابطه' : 'فعال‌کردنِ رابطه'} onConfirm={() => handleToggle(r)} okText="بله" cancelText="خیر">
                             <Button type="text" size="small" danger={active} loading={togglingId === r.RelationID} icon={active ? <StopOutlined /> : <CheckCircleOutlined />} />
-                        </Confirmation>
+                        </Confirmation>}
                         {canDelete ? <CrmDeleteButton entity="relation" id={r.RelationID} label="فرد مرتبط" onDone={(ok, msg) => { setNotification({ open: true, type: ok ? 'success' : 'error', message: msg }); if (ok) reload(); }} /> : null}
                     </Space>
                 );
@@ -308,7 +309,7 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
     return (
         <div>
             {orderCustomer && <OrderCustomerAccess partyId={partyId} personId={Number(orderCustomer.PersonID)} relationId={Number(orderCustomer.RelationID)} name={orderCustomer.PersonName}
-                onClose={() => setOrderCustomer(undefined)} />}
+                permissions={commercialAccountPermissions} onClose={() => { setOrderCustomer(undefined); void reload(); }} />}
             {canManage ? (
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
                     <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>فردِ مرتبطِ جدید</Button>

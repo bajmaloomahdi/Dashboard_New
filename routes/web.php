@@ -841,9 +841,9 @@ Route::middleware('auth')->group(function () {
         Route::post('relations/{relationId}/commercial-access', [\App\Http\Controllers\Crm\CrmOrderCustomerAccessController::class, 'saveOperatorAccess'])
             ->whereNumber('relationId')->name('relations.commercial-access.save');
         Route::prefix('relations/{relationId}/commercial-account')->whereNumber('relationId')
-            ->middleware(RequireMenuAccess::class.':users')
             ->controller(\App\Http\Controllers\Crm\CrmOrderCustomerAccessController::class)->group(function () {
                 Route::get('/', 'commercialAccount')->name('relations.commercial-account.show');
+                Route::get('/operation-context', 'commercialAccountContext')->name('relations.commercial-account.context');
                 Route::post('/', 'saveCommercialAccount')->name('relations.commercial-account.save');
                 Route::post('/reset-password', 'resetCommercialAccountPassword')->name('relations.commercial-account.reset');
             });

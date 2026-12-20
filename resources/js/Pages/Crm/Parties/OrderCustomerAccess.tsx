@@ -130,7 +130,7 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
                 {scope.canConfigureRules && <>
                 <label>برند (اختیاری)
                     <Select<number[]> aria-label="برند قانون" value={draft.brands} disabled={busy || !ready} allowClear mode="multiple" maxCount={100}
-                        placeholder="همه برندهای این تأمین‌کننده" showSearch={{ optionFilterProp: 'label' }} style={{ width: '100%' }}
+                        placeholder="همه برندهای تجاری این طرف‌حساب" showSearch={{ optionFilterProp: 'label' }} style={{ width: '100%' }}
                         options={data.brands.map((item) => ({ value: Number(item.BrandID), label: item.Name }))}
                         onChange={brands => setDraft({ ...draft, brands })} />
                 </label>

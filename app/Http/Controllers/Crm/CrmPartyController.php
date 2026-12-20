@@ -403,9 +403,10 @@ class CrmPartyController extends CrmApiController
             'mode' => 'required|in:PREVIEW,APPLY',
             'expectedRole' => 'required_if:mode,APPLY|nullable|in:SUPPLIER,SALES_AGENT,CUSTOMER',
             'selection' => 'required|list|min:1|max:500',
-            'selection.*' => 'required|array:partyBrandId,version',
+            'selection.*' => 'required|array:partyBrandId,version,relationship',
             'selection.*.partyBrandId' => 'required|integer|min:1|max:2147483647|distinct',
             'selection.*.version' => ['required', 'regex:/^0x[0-9a-fA-F]{16}$/D'],
+            'selection.*.relationship' => 'sometimes|required|in:SUPPLIER,SALES_AGENT,CUSTOMER',
         ]);
         try {
             return $this->runCrm(fn () => ['items' => $this->parties->resolveLegacyCommercialBrands($partyId, $input, $this->actorId())]);
@@ -429,6 +430,9 @@ class CrmPartyController extends CrmApiController
     private function commercialBrandError(\Illuminate\Database\QueryException $e)
     {
         $code = (int) ($e->errorInfo[1] ?? 0);
+        if ($code === 51027 && preg_match('/تأمین‌کننده فعلی این برند: «([^»]+)»/u', (string) ($e->errorInfo[2] ?? ''), $supplier)) {
+            return response()->json(['success' => false, 'message' => 'تأمین‌کننده فعلی این برند: «'.$supplier[1].'». ثبت تأمین‌کننده دوم ممکن نیست؛ رابطه نمایندگی فروش را انتخاب کنید.'], 409);
+        }
         $dependencies = [
             51032 => 'کالاهای ثبت‌شده',
             51033 => 'سوابق تحلیلی برند و دسته‌بندی',

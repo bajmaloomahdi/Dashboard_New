@@ -19,6 +19,102 @@ final class CommerceVisitorCheckoutTest extends TestCase
     use CreatesPermissionlessUser;
     use DatabaseTransactions;
 
+    public function test_mixed_commercial_relationships_preserve_supplier_identity_and_category_scope(): void
+    {
+        $admin = User::findOrFail(2);
+        $this->actingAs($admin);
+        $tag = 'P251 '.bin2hex(random_bytes(5));
+        $party = fn ($role, $name) => (int) $this->postJson('/crm/parties', [
+            'partyNature' => 'INDIVIDUAL', 'officialName' => $tag.' '.$name, 'commercialRole' => $role,
+        ])->assertOk()->json('partyId');
+        $seller = $party('SUPPLIER', 'mixed seller');
+        $suppliers = [$seller, $party('SUPPLIER', 'other supplier'), $party('SALES_AGENT', 'reverse mixed supplier')];
+        $customer = $party('CUSTOMER', 'customer');
+        $outside = $party('CUSTOMER', 'outside');
+        $place = DB::selectOne('SELECT TOP(1) p.ProvinceID,co.CountyID,c.CityID FROM dbo.CrmProvinces p JOIN dbo.CrmCounties co ON co.ProvinceID=p.ProvinceID AND co.IsActive=1 JOIN dbo.CrmCities c ON c.CountyID=co.CountyID AND c.IsActive=1 WHERE p.IsActive=1 ORDER BY p.ProvinceID,co.CountyID,c.CityID');
+        $areas = [['provinceId' => (int) $place->ProvinceID, 'countyId' => null]];
+        $this->postJson('/crm/addresses', ['partyId' => $customer, 'addressTitleId' => (int) DB::scalar('SELECT MIN(AddressTitleID) FROM dbo.CrmAddressTitles WHERE IsActive=1'),
+            'provinceId' => (int) $place->ProvinceID, 'countyId' => (int) $place->CountyID, 'cityId' => (int) $place->CityID, 'addressText' => $tag])->assertOk();
+        $categories = array_map(fn ($name) => (int) $this->postJson('/crm/product-categories', ['displayName' => $tag.' '.$name])->assertOk()->json('productCategoryId'), ['own category', 'represented category']);
+        $brands = $products = $links = [];
+        foreach ($suppliers as $index => $supplier) {
+            $brands[] = $brand = (int) $this->postJson('/crm/brands', ['name' => $tag.' brand '.$index])->assertOk()->json('brandId');
+            $ownerLink = $this->postJson("/crm/parties/{$supplier}/commercial-brands", ['brandId' => $brand, 'relationship' => 'SUPPLIER', 'directSales' => true, 'areas' => $areas])->assertOk()->json();
+            if ($index > 0) {
+                $conflict = $this->postJson("/crm/parties/{$seller}/commercial-brands", ['brandId' => $brand, 'relationship' => 'SUPPLIER', 'areas' => $areas])->assertConflict();
+                $this->assertStringContainsString($tag.' '.($index === 1 ? 'other supplier' : 'reverse mixed supplier'), $conflict->json('message'));
+                $links[] = $this->postJson("/crm/parties/{$seller}/commercial-brands", ['brandId' => $brand, 'relationship' => 'SALES_AGENT', 'areas' => $areas])->assertOk()->json();
+            } else {
+                $links[] = $ownerLink;
+            }
+            $category = $categories[$index === 0 ? 0 : 1];
+            $this->postJson('/crm/party-brand-categories', ['partyId' => $supplier, 'brandId' => $brand, 'productCategoryId' => $category])->assertOk();
+            $products[] = (int) DB::selectOne('EXEC dbo.sp_SaveCommerceProduct NULL,?,?,?,NULL,NULL,NULL,?,?,1,2', [$supplier, $tag.'-'.$index, $tag.' item '.$index, $ownerLink['partyBrandId'], $category])->ProductID;
+        }
+        $this->assertSame('SUPPLIER', DB::scalar('SELECT CommercialRole FROM dbo.CrmParties WHERE PartyID=?', [$seller]));
+        $this->assertSame('SALES_AGENT', DB::scalar('SELECT CommercialRole FROM dbo.CrmParties WHERE PartyID=?', [$suppliers[2]]));
+        $this->postJson("/crm/parties/{$seller}/commercial-brands", ['brandId' => $brands[0], 'relationship' => 'SALES_AGENT', 'version' => $links[0]['version']])->assertConflict();
+        $this->postJson("/crm/parties/{$customer}/commercial-brands", ['brandId' => $brands[1], 'relationship' => 'SALES_AGENT'])->assertUnprocessable();
+        $this->postJson("/crm/parties/{$seller}/agent-category-policy", ['categories' => [$categories[1]], 'version' => null])->assertOk();
+        $unit = (int) collect(DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$products[0]])[1])->firstWhere('Position', 0)->PackagingTypeID;
+        $price = $this->postJson('/commerce/pricing', ['effectiveFrom' => now('Asia/Tehran')->toDateString(), 'description' => $tag,
+            'items' => array_map(fn ($id) => ['productId' => $id, 'priceType' => 'SALE_BASE', 'amount' => '100'], $products)])->assertOk()->json('document');
+        foreach (['SUBMIT','APPROVE'] as $action) {
+            $price = $this->postJson('/commerce/pricing/'.$price['DocumentID'].'/status', ['action' => $action, 'revision' => $price['Revision']])->assertOk()->json('document');
+        }
+        foreach ($products as $index => $product) $this->approveOffers($tag.' offer '.$index, $product, $unit, $brands[$index]);
+        $person = (int) $this->postJson('/crm/persons', ['titleId' => (int) DB::scalar('SELECT MIN(TitleID) FROM dbo.CrmTitles WHERE IsActive=1'), 'firstName' => 'Marketer', 'lastName' => $tag])->assertOk()->json('personId');
+        $relation = (int) $this->postJson('/crm/relations', ['partyId' => $seller, 'personId' => $person, 'roleIds' => []])->assertOk()->json('relationId');
+        $roles = array_map('intval', array_column(DB::select("SELECT ContactRoleID FROM dbo.CrmContactRoles WHERE Code IN ('MARKETER','PURCHASE_OPERATOR')"), 'ContactRoleID'));
+        $username = 'p251-'.bin2hex(random_bytes(6));
+        $password = bin2hex(random_bytes(16));
+        $account = $this->postJson("/crm/relations/{$relation}/commercial-account", ['active' => true, 'allBrands' => true, 'roleIds' => $roles, 'partyBrandIds' => [],
+            'username' => $username, 'password' => $password, 'customerRule' => ['mode' => 'SELECTED', 'brands' => [], 'customers' => [$customer]]])->assertOk()->json();
+        $actor = (int) $account['account']['UserID'];
+        $this->assertCount(3, $account['brands']);
+        $this->assertEqualsCanonicalizing($products, array_map('intval', array_column(DB::select('SELECT ProductID FROM dbo.fn_CrmCommercialSalesProducts(?)', [$actor]), 'ProductID')));
+        $this->assertEqualsCanonicalizing(array_slice($brands, 1), array_map('intval', array_column(DB::select('SELECT BrandID FROM dbo.fn_VisitorPurchaseBrands(?)', [$actor]), 'BrandID')));
+        $accessUrl = "/crm/relations/{$relation}/commercial-access";
+        $accessSettings = ['active' => true, 'allBrands' => true, 'roleIds' => $roles, 'partyBrandIds' => []];
+        $version = $account['settings']['AccessVersion'];
+        $onlyOwn = $this->postJson($accessUrl, $accessSettings + ['categoryIds' => [$categories[0]], 'version' => $version])->assertOk()->json('version');
+        $this->assertSame([$products[0]], array_map('intval', array_column(DB::select('SELECT ProductID FROM dbo.fn_CrmCommercialSalesProducts(?)', [$actor]), 'ProductID')));
+        $this->postJson($accessUrl, $accessSettings + ['categoryIds' => $categories, 'version' => $onlyOwn])->assertOk();
+        $this->assertCount(3, DB::select('SELECT ProductID FROM dbo.fn_CrmCommercialSalesProducts(?)', [$actor]));
+        auth()->logout();
+        $this->post('/visitor/login', ['UserName' => $username, 'Password' => $password])->assertRedirect('/visitor/app');
+        $this->getJson('/visitor/catalog?'.http_build_query(['party' => $customer, 'search' => $tag]))->assertOk()->assertJsonPath('total', 3);
+        $this->getJson('/visitor/catalog?'.http_build_query(['party' => $outside, 'search' => $tag]))->assertForbidden();
+        $items = array_map(fn ($product) => ['productId' => $product, 'unitId' => $unit, 'quantity' => 3], $products);
+        $input = ['party' => $customer, 'payment' => 'CASH', 'items' => $items];
+        $quote = $this->postJson('/visitor/calculate', $input)->assertOk()->assertJsonCount(3, 'orders')->json();
+        $this->assertSame(900, array_sum(array_column(array_column($quote['orders'], 'summary'), 'GrossRial')));
+        $this->assertSame(30, array_sum(array_column(array_column($quote['orders'], 'summary'), 'LineDiscountRial')));
+        $this->assertSame(3, array_sum(array_map(fn ($group) => count($group['awards']), $quote['orders'])));
+        $request = $input + ['quote' => $quote['quote'], 'requestId' => $quote['requestId']];
+        $receipt = $this->postJson('/visitor/confirm', $request)->assertOk()->assertJsonCount(1, 'orders')->json('orders.0');
+        $this->postJson('/visitor/confirm', $request)->assertOk()->assertJsonPath('orders.0.OrderID', $receipt['OrderID']);
+        $order = DB::selectOne('SELECT OperationalSellerPartyID,PricingSnapshot FROM dbo.CommerceOrders WHERE OrderID=?', [$receipt['OrderID']]);
+        $this->assertSame($seller, (int) $order->OperationalSellerPartyID);
+        $segments = json_decode($order->PricingSnapshot, true, flags: JSON_THROW_ON_ERROR)['segments'];
+        $this->assertEqualsCanonicalizing($suppliers, array_map('intval', array_column(array_column($segments, 'group'), 'SupplierPartyID')));
+        $this->getJson('/visitor/orders?'.http_build_query(['page'=>1,'orderIds'=>[$receipt['OrderID']]]))->assertOk()->assertJsonPath('total', 1)->assertJsonCount(3,'orders.0.details.segments');
+        $this->actingAs($admin);
+        $this->get('/commerce/received-orders?'.http_build_query(['orderIds'=>[$receipt['OrderID']], 'agents'=>[$seller]]))->assertOk()->assertInertia(fn ($page) => $page->where('total',1));
+        // Changing the company default must keep the original three relationship rows and effective seller scope.
+        $this->postJson('/crm/parties', ['partyId' => $seller, 'partyNature' => 'INDIVIDUAL', 'officialName' => $tag.' mixed seller', 'commercialRole' => 'SALES_AGENT', 'expectedCommercialRole' => 'SUPPLIER'])->assertOk();
+        $this->assertEqualsCanonicalizing(['SUPPLIER','SALES_AGENT','SALES_AGENT'], array_column(DB::select('SELECT CommercialRelationship FROM dbo.CrmPartyBrands WHERE PartyID=?', [$seller]), 'CommercialRelationship'));
+        $this->assertCount(3, DB::select('SELECT ProductID FROM dbo.fn_CrmCommercialSalesProducts(?)', [$actor]));
+        foreach (['CUSTOMER', null] as $incompatibleRole) {
+            $this->postJson('/crm/parties', ['partyId' => $seller, 'partyNature' => 'INDIVIDUAL', 'officialName' => $tag.' mixed seller', 'commercialRole' => $incompatibleRole, 'expectedCommercialRole' => 'SALES_AGENT'])->assertUnprocessable();
+        }
+        $this->assertSame('SALES_AGENT', DB::scalar('SELECT CommercialRole FROM dbo.CrmParties WHERE PartyID=?', [$seller]));
+        $this->postJson("/crm/parties/{$seller}/commercial-brands", ['brandId' => $brands[0], 'relationship' => 'SUPPLIER', 'active' => false, 'version' => $links[0]['version']])->assertOk();
+        $this->assertCount(2, DB::select('SELECT ProductID FROM dbo.fn_CrmCommercialSalesProducts(?)', [$actor]));
+        $this->actingAs(User::findOrFail($actor));
+        $this->postJson('/visitor/calculate', $input)->assertUnprocessable();
+    }
+
     public function test_customer_purchase_restrictions_are_independent_and_rechecked_for_all_order_takers(): void
     {
         $admin = User::findOrFail(2);

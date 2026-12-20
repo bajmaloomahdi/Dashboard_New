@@ -25,7 +25,7 @@ type Account = { UserID: number | null; UserName: string | null; AccountActive: 
 type Settings = { CommercialRole: string | null; IsActive: boolean; AllBrands: boolean; AccessVersion: string | null; ActiveElsewhere: boolean; RelationReady: boolean;
     OperatorCategories?: string | null; AgentCategories?: string | null; CategoryOptions?: string | null };
 type Role = { ContactRoleID: number; DisplayName: string; Code: string; Selected: boolean };
-type Brand = { PartyBrandID: number; BrandName: string; Selected: boolean };
+type Brand = { PartyBrandID: number; BrandName: string; Selected: boolean; CommercialRelationship?: 'SUPPLIER' | 'SALES_AGENT' | 'CUSTOMER' };
 type Props = {
     relationId: number;
     permissions: CommercialAccountPermissions;
@@ -57,8 +57,9 @@ export default function CommercialOperatorAccess({ relationId, permissions, cust
     const customer = settings?.CommercialRole === 'CUSTOMER';
     const { canCreate, canToggle, canEditSettings, canSave, canReset, canView } = commercialAccountActions(permissions, existing, active);
     const canConfigureRules = canEditSettings;
-    const sales = settings?.CommercialRole === 'SUPPLIER' || (settings?.CommercialRole === 'SALES_AGENT' &&
-        roles.some(role => roleIds.includes(Number(role.ContactRoleID)) && role.Code !== 'PURCHASE_OPERATOR'));
+    const sales = (settings?.CommercialRole === 'SUPPLIER' || settings?.CommercialRole === 'SALES_AGENT') &&
+        roles.some(role => roleIds.includes(Number(role.ContactRoleID)) && role.Code !== 'PURCHASE_OPERATOR');
+    const hasCategorySettings = settings?.CategoryOptions != null;
 
     function apply(response: CrmApiResult, initial = false) {
         if (!response.ok || !response.success) throw new Error(response.message);
@@ -104,7 +105,7 @@ export default function CommercialOperatorAccess({ relationId, permissions, cust
                 editSettings: canEditSettings, userId: account?.UserID ?? null,
                 ...(!existing ? { username: username.trim(), password } : {}),
                 ...(canConfigureRules && sales && customerRule ? { customerRule } : {}),
-                ...(canEditSettings && settings.CommercialRole === 'SALES_AGENT' && !sameCategoryIds(operatorCategoryIds, categoryIds(settings.OperatorCategories))
+                ...(canEditSettings && hasCategorySettings && !sameCategoryIds(operatorCategoryIds, categoryIds(settings.OperatorCategories))
                     ? { categoryIds: operatorCategoryIds } : {}),
             });
             if (!response.ok || !response.success) throw new Error(response.message);
@@ -180,10 +181,11 @@ export default function CommercialOperatorAccess({ relationId, permissions, cust
                         value={roleIds} showSearch={{ optionFilterProp: 'label' }} disabled={busy || !canEditSettings} onChange={setRoleIds} />
                     <Checkbox checked={allBrands} disabled={busy || !canEditSettings} onChange={event => setAllBrands(event.target.checked)}>تمام برندهای مجاز طرف‌حساب</Checkbox>
                     {!allBrands && <Select aria-label="برندهای مجاز فرد" placeholder="برندهای منتخب" mode="multiple"
-                        options={brands.map(brand => ({ value: Number(brand.PartyBrandID), label: brand.BrandName }))}
+                        options={brands.map(brand => ({ value: Number(brand.PartyBrandID), label: `${brand.BrandName}${brand.CommercialRelationship === 'SUPPLIER' ? ' · تأمین‌کنندگی' : brand.CommercialRelationship === 'SALES_AGENT' ? ' · نمایندگی' : ''}` }))}
                         value={partyBrandIds} showSearch={{ optionFilterProp: 'label' }} disabled={busy || !canEditSettings} onChange={setPartyBrandIds} />}
-                    {settings.CommercialRole === 'SALES_AGENT' && settings.CategoryOptions != null && <Card size="small" title="گروه‌های کالایی مجاز فرد">
-                        <CommercialCategorySelector value={operatorCategoryIds} categories={JSON.parse(settings.CategoryOptions) as CommercialCategory[]}
+                    {hasCategorySettings && <Card size="small" title="گروه‌های کالایی مجاز فرد">
+                        <Typography.Text type="secondary">محدودیت گروه‌های نمایندگی فقط بر برندهای تحت نمایندگی اعمال می‌شود.</Typography.Text>
+                        <CommercialCategorySelector value={operatorCategoryIds} categories={JSON.parse(settings.CategoryOptions!) as CommercialCategory[]}
                             agentCategories={categoryIds(settings.AgentCategories)} disabled={busy || !canEditSettings} onChange={setOperatorCategoryIds} />
                     </Card>}
                 </>}

@@ -334,7 +334,7 @@ export default function CrmPartyShow() {
                             <CommercialBrandsPanel key={currentParty.PartyID} party={currentParty} canManage={canManage} canDelete={canDelete}
                                 links={commercialBrands} provinces={provinces || []} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
                         </Card>
-                        {currentParty.CommercialRole === 'SALES_AGENT' && <CommercialAgentCategoryPolicy key={`agent-${currentParty.PartyID}`} partyId={currentParty.PartyID} canManage={canManage} />}
+                        {(currentParty.CommercialRole === 'SALES_AGENT' || (currentParty.CommercialRole === 'SUPPLIER' && commercialBrands.some(link => link.CommercialRelationship === 'SALES_AGENT'))) && <CommercialAgentCategoryPolicy key={`agent-${currentParty.PartyID}`} partyId={currentParty.PartyID} canManage={canManage} />}
                         <Card size="small" style={STYLES.card}>
                             <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories || []}
                                 canManage={canManage} canDelete={canDelete} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />

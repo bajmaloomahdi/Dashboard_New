@@ -15,6 +15,8 @@ import PageHeader from '../../Components/PageHeader';
 import MainLayout from '../../Layouts/MainLayout';
 import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali';
 import { toBool } from '../../Utils/bool';
+import { useRuleEditorGuard } from './useRuleEditorGuard';
+import SupplierRuleSelect, { type RuleSupplier } from './SupplierRuleSelect';
 
 const api = axios.create({ baseURL: '/commerce/gifts', headers: { Accept: 'application/json' } });
 registerIdleHttpClient(api);
@@ -28,14 +30,14 @@ type Model = { ModelID: number; Title: string; IsActive: boolean; ModelVersionID
     Tiers: { MinQuantity: number; GiftQuantity: number }[] };
 type GiftDocument = { DocumentID: number; Description: string; StartsOn: string; EndsOn: string | null; Notes?: string; Status: Status; Priorities?: string | null };
 type Rule = { RuleID: number; ModelVersionID: number; ModelTitle: string; VersionNumber: number; Scope: 'SINGLE' | 'BASKET' | 'GROUP'; ProductCategoryID?: number; CategoryName?: string;
-    RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
+    RuleSuppliers?: RuleSupplier[]; RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
     PaymentMethod?: string; BrandID?: number; PurchaseUnitID: number; GiftProductID: number | null; GiftProductName: string; GiftUnitID: number;
     PurchaseUnit: string; GiftUnit: string; Priority: number; IsActive: boolean;
     Products: { ProductID: number; Name: string }[]; Types: { PartyTypeID: number }[]; Activities: { ActivityID: number }[] };
 type Detail = { document: GiftDocument; rules: Rule[] };
 type Lookups = {
     products: { ProductID: number; ProductCode: string; Name: string }[];
-    brands: { BrandID: number; Name: string }[];
+    brands: { BrandID: number; Name: string }[]; suppliers?: RuleSupplier[];
     types: { PartyTypeID: number; DisplayName: string }[];
     activities: { ActivityID: number; DisplayName: string }[];
     categories: { ProductCategoryID: number; ParentCategoryID: number | null; DisplayName: string }[];
@@ -43,7 +45,7 @@ type Lookups = {
 };
 type HeaderInput = { description: string; startsOn: string; endsOn?: string; notes?: string };
 type ModelInput = { model?: number; title: string; method: Method; tiers: { min: number; gift: number }[] };
-type RuleInput = { version?: number; scope: 'SINGLE' | 'BASKET'; brands?: number[]; categories?: number[]; payment?: string; giftSource?: 'SAME' | 'FIXED'; products: Option[]; giftProduct?: Option;
+type RuleInput = { version?: number; scope: 'SINGLE' | 'BASKET'; brands?: number[]; categories?: number[]; suppliers?: number[]; payment?: string; giftSource?: 'SAME' | 'FIXED'; products: Option[]; giftProduct?: Option;
     purchaseUnit?: number; giftUnit?: number; priority: number; active: boolean; types: number[]; activities: number[] };
 const emptyLookups: Lookups = { products: [], categories: [], brands: [], types: [], activities: [], units: [] };
 const required = [{ required: true, message: 'این فیلد الزامی است.' }];
@@ -86,6 +88,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
     const [detail, setDetail] = useState<Detail>();
     const [editor, setEditor] = useState<'header' | 'model' | 'rule'>();
     const [ruleId, setRuleId] = useState<number>();
+    const [savedSuppliers, setSavedSuppliers] = useState<RuleSupplier[]>([]);
     const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], ...emptyDocumentFilters, sort: 'id', direction: 'descend' });
     const [filterOptions, setFilterOptions] = useState<DocumentFilterOptions>(emptyDocumentFilters);
     const [rulePriorities, setRulePriorities] = useState<string[]>([]);
@@ -97,6 +100,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
     const [search, setSearch] = useState('');
     const [giftSearch, setGiftSearch] = useState('');
     const [giftProducts, setGiftProducts] = useState<Lookups['products']>([]);
+    const [giftPackaging, setGiftPackaging] = useState<{ productId: number; units: Lookups['units'] }>();
     const [lookups, setLookups] = useState(emptyLookups);
     const [header] = Form.useForm<HeaderInput>();
     const [model] = Form.useForm<ModelInput>();
@@ -108,10 +112,12 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
     const giftChoice = Form.useWatch('giftProduct', rule);
     const brandIds = (Form.useWatch('brands', rule) ?? []).join(',');
     const categoryIds = (Form.useWatch('categories', rule) ?? []).join(',');
+    const supplierIds = (Form.useWatch('suppliers', rule) ?? []).join(',');
     const groupBasket = scope === 'BASKET' && Boolean(categoryIds) && !members?.length;
     const memberIds = (members ?? []).map((item: Option) => item.value).join(',');
     const purchasedId = scope === 'SINGLE' ? members?.[0]?.value : undefined;
-    const giftId = giftChoice?.value;
+    const giftId = giftChoice ? Number(giftChoice.value) : undefined;
+    const guard = useRuleEditorGuard(Boolean(editor), busy, () => setEditor(undefined));
     const [modal, modalHolder] = Modal.useModal();
     const [toast, toastHolder] = message.useMessage();
 
@@ -139,10 +145,11 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
         if (editor !== 'rule') return;
         const abort = new AbortController();
         const timeout = setTimeout(() => {
-            const params = new URLSearchParams({ search, includeSelected: '1' });
+            const params = new URLSearchParams({ search, includeSelected: '1', includeSuppliers: '1' });
             brandIds.split(',').filter(Boolean).forEach((id) => params.append('brands[]', id));
             categoryIds.split(',').filter(Boolean).forEach((id) => params.append('categories[]', id));
-            [...new Set([...memberIds.split(',').filter(Boolean), ...(giftId ? [String(giftId)] : [])])]
+            supplierIds.split(',').filter(Boolean).forEach((id) => params.append('suppliers[]', id));
+            memberIds.split(',').filter(Boolean)
                 .forEach((id) => params.append('selected[]', id));
             api.get<Lookups>('/lookups', { params, signal: abort.signal }).then(({ data }) => {
                 if (abort.signal.aborted) return;
@@ -157,18 +164,30 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
             }).catch((failure) => { if (!abort.signal.aborted) toast.error(errorText(failure)); });
         }, 180);
         return () => { clearTimeout(timeout); abort.abort(); };
-    }, [editor, search, brandIds, categoryIds, memberIds, giftId, rule, toast]);
+    }, [editor, search, brandIds, categoryIds, supplierIds, memberIds, rule, toast]);
 
     useEffect(() => {
         if (editor !== 'rule') return;
         const abort = new AbortController();
         const timeout = setTimeout(() => {
-            api.get<Lookups>('/lookups', { params: { search: giftSearch }, signal: abort.signal })
-                .then(({ data }) => { if (!abort.signal.aborted) setGiftProducts(data.products); })
+            const params = new URLSearchParams({ search: giftSearch, includeSelected: '1' });
+            if (giftId) params.append('selected[]', String(giftId));
+            api.get<Lookups>('/lookups', { params, signal: abort.signal })
+                .then(({ data }) => {
+                    if (abort.signal.aborted) return;
+                    setGiftProducts(data.products);
+                    if (!giftId || Number(rule.getFieldValue('giftProduct')?.value) !== giftId) return;
+                    const units = data.units.filter((unit) => Number(unit.ProductID) === giftId);
+                    setGiftPackaging({ productId: giftId, units });
+                    const base = units.find((unit) => toBool(unit.IsBase));
+                    if (rule.getFieldValue('giftUnit') == null && base) {
+                        rule.setFieldValue('giftUnit', Number(base.PackagingTypeID));
+                    }
+                })
                 .catch((failure) => { if (!abort.signal.aborted) toast.error(errorText(failure)); });
         }, 180);
         return () => { clearTimeout(timeout); abort.abort(); };
-    }, [editor, giftSearch, toast]);
+    }, [editor, giftSearch, giftId, rule, toast]);
 
     async function run(operation: () => Promise<void>) {
         setBusy(true); setError('');
@@ -182,14 +201,14 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
     }
 
     function openHeader(selected?: GiftDocument) {
-        header.resetFields();
+        guard.reset(); header.resetFields();
         if (selected) header.setFieldsValue({ description: selected.Description, startsOn: selected.StartsOn.slice(0, 10),
             endsOn: selected.EndsOn?.slice(0, 10), notes: selected.Notes });
         setEditor('header');
     }
 
     function openModel(selected?: Model) {
-        model.resetFields();
+        guard.reset(); model.resetFields();
         model.setFieldsValue({ model: selected?.ModelID, title: selected?.Title, method: selected?.Method ?? 'TIERED',
             tiers: selected?.Tiers.map((tier) => ({ min: tier.MinQuantity, gift: tier.GiftQuantity })) ?? [{ min: 1, gift: 1 }] });
         setEditor('model');
@@ -204,6 +223,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
             ['مدل و نسخه', row.ModelTitle + ' · ' + identifier(row.VersionNumber)],
             ['وضعیت', toBool(row.IsActive) ? 'فعال' : 'غیرفعال'],
             ['اولویت', identifier(row.Priority)],
+            ['تأمین‌کنندگان', row.RuleSuppliers?.map((item) => item.Name).join('، ') || 'همه تأمین‌کنندگان'],
             ['برند', row.RuleBrands?.length ? row.RuleBrands.map((item) => item.Name).join('، ') : row.BrandID == null ? 'همه برندها' : data.brands.find((item: { BrandID: number }) => Number(item.BrandID) === Number(row.BrandID))?.Name ?? identifier(row.BrandID)],
             ['نحوه پرداخت', row.PaymentMethod === 'CASH' ? 'نقدی' : row.PaymentMethod === 'NON_CASH' ? 'غیرنقدی' : 'همه روش‌ها'],
             ['کالاهای مشمول', row.Products.map((item) => item.Name).join('، ') || 'طبق گروه انتخاب‌شده'],
@@ -226,19 +246,20 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
     }
 
     function openRule(selected?: Rule) {
-        rule.resetFields();
-        setRuleId(selected?.RuleID);
-        setSearch(''); setGiftSearch(''); setLookups(emptyLookups);
+        guard.reset(); rule.resetFields();
+        setRuleId(selected?.RuleID); setSavedSuppliers(selected?.RuleSuppliers ?? []);
+        setSearch(''); setGiftSearch(''); setLookups(emptyLookups); setGiftProducts([]); setGiftPackaging(undefined);
         rule.setFieldsValue(selected ? {
             version: selected.ModelVersionID, scope: selected.Scope === 'SINGLE' ? 'SINGLE' : 'BASKET', brands: selected.RuleBrands?.length ? selected.RuleBrands.map((item) => Number(item.BrandID)) : selected.BrandID ? [Number(selected.BrandID)] : [],
+            suppliers: selected.RuleSuppliers?.map((item) => Number(item.SupplierPartyID)) ?? [],
             products: selected.Products.map((item) => ({ value: item.ProductID, label: item.Name })),
             categories: selected.RuleCategories?.length ? selected.RuleCategories.map((item) => Number(item.ProductCategoryID)) : selected.ProductCategoryID ? [Number(selected.ProductCategoryID)] : [], payment: selected.PaymentMethod ?? undefined,
             giftSource: selected.GiftProductID === null ? 'SAME' : 'FIXED',
-            giftProduct: selected.GiftProductID === null ? undefined : { value: selected.GiftProductID, label: selected.GiftProductName },
-            purchaseUnit: selected.PurchaseUnitID, giftUnit: selected.GiftUnitID, priority: selected.Priority,
+            giftProduct: selected.GiftProductID === null ? undefined : { value: Number(selected.GiftProductID), label: selected.GiftProductName },
+            purchaseUnit: Number(selected.PurchaseUnitID), giftUnit: selected.GiftProductID === null ? undefined : Number(selected.GiftUnitID), priority: selected.Priority,
             active: toBool(selected.IsActive), types: selected.Types.map((item) => item.PartyTypeID),
             activities: selected.Activities.map((item) => item.ActivityID),
-        } : { scope: 'SINGLE', giftSource: 'FIXED', products: [], priority: 1, active: true, types: [], activities: [] });
+        } : { scope: 'SINGLE', giftSource: 'FIXED', products: [], suppliers: [], priority: 1, active: true, types: [], activities: [] });
         setEditor('rule');
     }
 
@@ -246,8 +267,10 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
     const draft = detail?.document.Status === 'DRAFT' && canEdit;
     const listedProductOptions = lookups.products.map((item) => ({ value: item.ProductID, label: item.ProductCode + ' · ' + item.Name }));
     const productOptions = (current: Option[]) => [...current, ...listedProductOptions.filter((item) => !current.some((option) => option.value === item.value))];
-    const unitOptions = (product?: number) => lookups.units.filter((unit) => unit.ProductID === product)
-        .map((unit) => ({ value: unit.PackagingTypeID, label: unit.Name }));
+    const unitOptions = (product?: number) => lookups.units.filter((unit) => Number(unit.ProductID) === Number(product))
+        .map((unit) => ({ value: Number(unit.PackagingTypeID), label: unit.Name }));
+    const giftUnits = giftPackaging?.productId === giftId ? giftPackaging?.units ?? [] : [];
+    const giftUnitOptions = giftUnits.map((unit) => ({ value: Number(unit.PackagingTypeID), label: unit.Name }));
     const onGridChange: TableProps<GiftDocument>['onChange'] = (page, _, sort) => {
         const field = Array.isArray(sort) ? sort[0] : sort;
         setQuery((old) => ({ ...old, page: page.current ?? 1, size: page.pageSize ?? 20,
@@ -349,10 +372,10 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                 </Card> },
             ]} />}
             <Modal open={editor === 'header'} title={detail ? 'ویرایش سربرگ' : 'ثبت سربرگ بخشنامه'} centered
-                okText={detail ? 'ذخیره' : 'ذخیره و ادامه'} cancelText="انصراف" confirmLoading={busy} onOk={() => header.submit()} onCancel={() => !busy && setEditor(undefined)}>
-                <Form form={header} layout="vertical" preserve={false} onFinish={(values) => void run(async () => {
+                okText={detail ? 'ذخیره' : 'ذخیره و ادامه'} cancelText="انصراف" confirmLoading={busy} onOk={() => header.submit()} mask={{ closable: false }} keyboard={false} onCancel={() => void guard.requestClose()}>
+                <Form form={header} layout="vertical" onValuesChange={guard.markChanged} preserve={false} onFinish={(values) => void run(async () => {
                     const { data } = detail ? await api.put(documentPath, values) : await api.post('/documents', values);
-                    await loadDocument(data.DocumentID); setEditor(undefined); setRefresh((value) => value + 1);
+                    await loadDocument(data.DocumentID); guard.reset(); setEditor(undefined); setRefresh((value) => value + 1);
                     toast.success('سربرگ ذخیره شد.');
                 })}>
                     <Form.Item name="description" label="شرح بخشنامه" rules={required}><Input maxLength={200} /></Form.Item>
@@ -362,10 +385,10 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                 </Form>
             </Modal>
             <Modal open={editor === 'model'} title="مدل جایزه" centered okText="ذخیره نسخه" cancelText="انصراف"
-                confirmLoading={busy} onOk={() => model.submit()} onCancel={() => !busy && setEditor(undefined)}>
-                <Form form={model} layout="vertical" onFinish={(values) => void run(async () => {
+                confirmLoading={busy} onOk={() => model.submit()} mask={{ closable: false }} keyboard={false} onCancel={() => void guard.requestClose()}>
+                <Form form={model} layout="vertical" onValuesChange={guard.markChanged} onFinish={(values) => void run(async () => {
                     await api.post('/models', { ...values, tiers: values.method === 'MULTIPLE' ? values.tiers.slice(0, 1) : values.tiers });
-                    setEditor(undefined); setRefresh((value) => value + 1); toast.success('نسخهٔ مدل ذخیره شد.');
+                    guard.reset(); setEditor(undefined); setRefresh((value) => value + 1); toast.success('نسخهٔ مدل ذخیره شد.');
                 })}>
                     <Form.Item name="model" hidden><Input /></Form.Item>
                     <Form.Item name="title" label="عنوان" rules={required}><Input disabled={Boolean(model.getFieldValue('model'))} maxLength={200} /></Form.Item>
@@ -384,21 +407,21 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                 </Form>
             </Modal>
             <Modal open={editor === 'rule'} title={ruleId ? 'ویرایش شرایط اجرا' : 'افزودن شرایط اجرا'} width={720} centered
-                okText="ذخیره قانون" cancelText="انصراف" confirmLoading={busy} onOk={() => rule.submit()} onCancel={() => !busy && setEditor(undefined)}>
-                <Form form={rule} layout="vertical" onFinish={(values) => void run(async () => {
+                okText="ذخیره قانون" cancelText="انصراف" confirmLoading={busy} onOk={() => rule.submit()} mask={{ closable: false }} keyboard={false} onCancel={() => void guard.requestClose()}>
+                <Form form={rule} layout="vertical" onValuesChange={guard.markChanged} onFinish={(values) => void run(async () => {
                     const path = documentPath + '/rules';
                     const products = values.products ?? [];
                     const group = values.scope === 'BASKET' && Boolean(values.categories?.length) && !products.length;
                     const same = group && values.giftSource === 'SAME';
                     const payload = { ...values, scope: group ? 'GROUP' : values.scope, products: products.map((item) => item.value),
-                        brands: values.brands ?? [], categories: values.categories ?? [],
+                        brands: values.brands ?? [], categories: values.categories ?? [], suppliers: values.suppliers ?? [],
                         purchaseUnit: group ? undefined : values.scope === 'BASKET'
-                            ? lookups.units.find((unit) => Number(unit.ProductID) === Number(giftId) && toBool(unit.IsBase))?.PackagingTypeID
+                            ? giftUnits.find((unit) => toBool(unit.IsBase))?.PackagingTypeID
                             : values.purchaseUnit,
                         giftProduct: same ? undefined : values.giftProduct?.value, giftUnit: same ? undefined : values.giftUnit };
                     if (!group && !payload.purchaseUnit) { toast.error('واحد محاسبه خرید را انتخاب کنید.'); return; }
                     if (ruleId) await api.put(path + '/' + ruleId, payload); else await api.post(path, payload);
-                    await loadDocument(detail!.document.DocumentID); setEditor(undefined); toast.success('قانون ذخیره شد.');
+                    await loadDocument(detail!.document.DocumentID); guard.reset(); setEditor(undefined); toast.success('قانون ذخیره شد.');
                 })}>
                     <Form.Item name="version" label="مدل و نسخه" rules={required}><Select showSearch optionFilterProp="label"
                         options={models.filter((item) => toBool(item.IsActive) || item.ModelVersionID === rule.getFieldValue('version'))
@@ -407,6 +430,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                         <Select options={[{ value: 'SINGLE', label: 'تک‌کالایی' }, { value: 'BASKET', label: 'سبد کالا' }]}
                             onChange={() => rule.setFieldsValue({ products: [], purchaseUnit: undefined, giftSource: 'FIXED' })} />
                     </Form.Item>
+                    <Form.Item name="suppliers" label="تأمین‌کنندگان"><SupplierRuleSelect suppliers={lookups.suppliers ?? []} saved={savedSuppliers} /></Form.Item>
                     <Form.Item name="brands" label="برند"><Select mode="multiple" placeholder="همه برندها" allowClear showSearch optionFilterProp="label"
                         options={lookups.brands.map((item) => ({ value: item.BrandID, label: item.Name }))} /></Form.Item>
                     <Form.Item name="categories" label="گروه یا زیرگروه مشمول">
@@ -440,9 +464,13 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                     <Form.Item name="giftProduct" label="کالای جایزه" rules={required}>
                         <Select labelInValue showSearch filterOption={false} options={[...(giftChoice ? [giftChoice] : []), ...giftProducts.filter((item) => Number(item.ProductID) !== giftId)
                             .map((item) => ({ value: Number(item.ProductID), label: item.ProductCode + ' · ' + item.Name }))]} onSearch={setGiftSearch}
-                            onChange={() => rule.setFieldValue('giftUnit', undefined)} />
+                            onChange={() => { setGiftPackaging(undefined); rule.setFieldValue('giftUnit', undefined); }} />
                     </Form.Item>
-                    <Form.Item name="giftUnit" label="بسته‌بندی جایزه" rules={required}><Select options={unitOptions(giftId)} /></Form.Item>
+                    <Form.Item name="giftUnit" label="بسته‌بندی جایزه" rules={[...required, {
+                        validator: (_, value) => giftUnitOptions.some((unit) => unit.value === Number(value))
+                            ? Promise.resolve() : Promise.reject(new Error('بسته‌بندی معتبر کالای جایزه را انتخاب کنید.')),
+                    }]}><Select options={giftUnitOptions} disabled={!giftId || !giftUnits.length}
+                        placeholder={giftId ? 'انتخاب بسته‌بندی' : 'ابتدا کالای جایزه را انتخاب کنید'} /></Form.Item>
                     </>}
                     <Form.Item name="payment" label="نحوه پرداخت">
                     <Select allowClear placeholder="همه روش‌ها" options={paymentOptions} style={{ minWidth: 150 }} />

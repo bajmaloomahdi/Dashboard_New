@@ -14,6 +14,8 @@ import PageHeader from '../../Components/PageHeader';
 import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali';
 import { FilterHeader, MultiSelectFilterInput, TextFilterInput } from '../../Components/Crm/tableFilters';
 import { toBool } from '../../Utils/bool';
+import { useRuleEditorGuard } from './useRuleEditorGuard';
+import SupplierRuleSelect, { type RuleSupplier } from './SupplierRuleSelect';
 
 const api = axios.create({ baseURL: '/commerce/discounts', headers: { Accept: 'application/json' } });
 registerIdleHttpClient(api);
@@ -42,13 +44,13 @@ type Model = { ModelID: number; ModelVersionID: number; Title: string; VersionNu
     Kind: keyof typeof kinds; Basis: string; IsActive: boolean; Tiers: { Threshold: number; DiscountValue: number }[] };
 type Document = { DocumentID: number; Description: string; StartsOn: string; EndsOn?: string; Notes?: string; Status: keyof typeof statuses; Priorities?: string | null };
 type Rule = { RuleID: number; ModelVersionID: number; ModelTitle: string; VersionNumber: number; AppliesTo: keyof typeof places;
-    RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
-    BrandID?: number; PaymentMethod?: keyof typeof payments; MinQuantity?: number; MinAmount?: number; Priority: number; IsActive: boolean;
+    RuleSuppliers?: RuleSupplier[]; RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
+    BrandID?: number; PaymentMethod?: keyof typeof payments; MinQuantity?: number; MinAmount?: string | number; Priority: number; IsActive: boolean;
     Products: { ProductID: number; Name: string }[]; Types: { PartyTypeID: number }[]; Activities: { ActivityID: number }[] };
 type Detail = { document: Document; rules: Rule[] };
 type Lookup = { products: { ProductID: number; ProductCode: string; Name: string }[];
     categories: { ProductCategoryID: number; ParentCategoryID: number | null; DisplayName: string }[];
-    brands: { BrandID: number; Name: string }[]; types: { PartyTypeID: number; DisplayName: string }[];
+    brands: { BrandID: number; Name: string }[]; suppliers?: RuleSupplier[]; types: { PartyTypeID: number; DisplayName: string }[];
     activities: { ActivityID: number; DisplayName: string }[];
     units: { ProductID: number; PackagingTypeID: number; Name: string }[] };
 type Preview = { discounts: { RuleID: number; DocumentID: number; ModelVersionID: number; TierID: number;
@@ -67,6 +69,7 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
     const [detail, setDetail] = useState<Detail>();
     const [editor, setEditor] = useState<'header' | 'model' | 'rule'>();
     const [ruleId, setRuleId] = useState<number>();
+    const [savedSuppliers, setSavedSuppliers] = useState<RuleSupplier[]>([]);
     const [tab, setTab] = useState('documents');
     const [lookup, setLookup] = useState(empty);
     const [productSearch, setProductSearch] = useState('');
@@ -76,6 +79,7 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
     const [total, setTotal] = useState(0);
     const [revision, refresh] = useState(0);
     const [busy, setBusy] = useState(false);
+    const guard = useRuleEditorGuard(Boolean(editor), busy, () => setEditor(undefined));
     const [error, setError] = useState('');
     const [result, setResult] = useState<Preview>();
     const kind = Form.useWatch('kind', form);
@@ -85,6 +89,7 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
     const members = (Form.useWatch('products', form) ?? []) as Choice[];
     const brandIds: string = (Form.useWatch('brands', form) ?? []).join(',');
     const categoryIds: string = (Form.useWatch('categories', form) ?? []).join(',');
+    const supplierIds: string = (Form.useWatch('suppliers', form) ?? []).join(',');
     const memberIds = members.map((item) => item.value).join(',');
     const previewItems = Form.useWatch('items', { form: preview, preserve: true }) as { product?: Choice }[] | undefined;
     const selected = [...new Set((previewItems ?? []).flatMap((item) => item?.product ? [item.product.value] : []))].join(',');
@@ -130,8 +135,10 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
             if (chosen) chosen.split(',').forEach((id) => params.append('selected[]', id));
             if (ruleOpen) {
                 params.set('includeSelected', '1');
+                params.set('includeSuppliers', '1');
                 brandIds.split(',').filter(Boolean).forEach((id) => params.append('brands[]', id));
                 categoryIds.split(',').filter(Boolean).forEach((id) => params.append('categories[]', id));
+                supplierIds.split(',').filter(Boolean).forEach((id) => params.append('suppliers[]', id));
             }
             api.get('/lookups', { params, signal: controller.signal }).then(({ data }: { data: Lookup }) => {
                 if (controller.signal.aborted) return;
@@ -149,7 +156,7 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
                 .catch((failure) => { if (!controller.signal.aborted) showError(failure); });
         }, 160);
         return () => { clearTimeout(timer); controller.abort(); };
-    }, [editor, tab, productSearch, selected, brandIds, categoryIds, memberIds, form]);
+    }, [editor, tab, productSearch, selected, brandIds, categoryIds, supplierIds, memberIds, form]);
 
     function productOptions(chosen: Choice[]) {
         return [...chosen, ...lookup.products.filter((item) => !chosen.some((choice) => choice.value === Number(item.ProductID)))
@@ -162,14 +169,14 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
     }
 
     function openHeader() {
-        form.resetFields();
+        guard.reset(); form.resetFields();
         const row = detail?.document;
         if (row) form.setFieldsValue({ description: row.Description, startsOn: row.StartsOn.slice(0, 10), endsOn: row.EndsOn?.slice(0, 10), notes: row.Notes });
         setEditor('header');
     }
 
     function openModel(row?: Model) {
-        form.resetFields();
+        guard.reset(); form.resetFields();
         form.setFieldsValue({ model: row?.ModelID, title: row?.Title, kind: row?.Kind ?? 'RIAL', method: row?.Method ?? 'FIXED',
             basis: row?.Basis ?? 'QUANTITY', tiers: row?.Tiers.map((tier) => ({ threshold: Number(tier.Threshold), value: Number(tier.DiscountValue) })) ?? [{ value: 0 }] });
         setEditor('model');
@@ -184,6 +191,7 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
             ['مدل و نسخه', row.ModelTitle + ' · ' + identifier(row.VersionNumber)],
             ['وضعیت', toBool(row.IsActive) ? 'فعال' : 'غیرفعال'],
             ['اولویت', identifier(row.Priority)],
+            ['تأمین‌کنندگان', row.RuleSuppliers?.map((item) => item.Name).join('، ') || 'همه تأمین‌کنندگان'],
             ['برند', row.RuleBrands?.length ? row.RuleBrands.map((item) => item.Name).join('، ') : row.BrandID == null ? 'همه برندها' : data.brands.find((item: { BrandID: number }) => Number(item.BrandID) === Number(row.BrandID))?.Name ?? identifier(row.BrandID)],
             ['نحوه پرداخت', row.PaymentMethod === 'CASH' ? 'نقدی' : row.PaymentMethod === 'NON_CASH' ? 'غیرنقدی' : 'همه روش‌ها'],
             ['کالاهای مشمول', row.Products.map((item) => item.Name).join('، ') || 'همه اقلام سفارش'],
@@ -207,13 +215,13 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
     }
 
     function openRule(row?: Rule) {
-        form.resetFields(); setRuleId(row?.RuleID); setProductSearch('');
+        guard.reset(); form.resetFields(); setRuleId(row?.RuleID); setSavedSuppliers(row?.RuleSuppliers ?? []); setProductSearch('');
         form.setFieldsValue({ version: row?.ModelVersionID, appliesTo: row?.AppliesTo ?? 'LINE',
             scope: row?.Products.length === 1 ? 'SINGLE' : 'BASKET', priority: row?.Priority ?? 1,
             active: row ? toBool(row.IsActive) : true,
             brands: row?.RuleBrands?.length ? row.RuleBrands.map((item) => Number(item.BrandID)) : row?.BrandID ? [Number(row.BrandID)] : [],
-            categories: row?.RuleCategories?.map((item) => Number(item.ProductCategoryID)) ?? [], payment: row?.PaymentMethod,
-            minQuantity: row?.MinQuantity, minAmount: row?.MinAmount,
+            categories: row?.RuleCategories?.map((item) => Number(item.ProductCategoryID)) ?? [], suppliers: row?.RuleSuppliers?.map((item) => Number(item.SupplierPartyID)) ?? [], payment: row?.PaymentMethod,
+            minQuantity: row?.MinQuantity, minAmount: row?.MinAmount == null ? undefined : String(row.MinAmount),
             products: row?.Products.map((item) => ({ value: item.ProductID, label: item.Name })) ?? [],
             types: row?.Types.map((item) => item.PartyTypeID) ?? [], activities: row?.Activities.map((item) => item.ActivityID) ?? [] });
         setEditor('rule');
@@ -347,9 +355,9 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
             ]} />}
             <Modal open={Boolean(editor)} centered width={680} title={{ header: 'سربرگ بخشنامه تخفیف', model: 'مدل تخفیف', rule: 'شرایط اجرای تخفیف' }[editor!]}
                 okText={editor === 'header' && !detail ? 'ذخیره و ادامه' : 'ذخیره'} cancelText="انصراف"
-                confirmLoading={busy} onOk={() => form.submit()} onCancel={() => !busy && setEditor(undefined)}>
+                confirmLoading={busy} onOk={() => form.submit()} mask={{ closable: false }} keyboard={false} onCancel={() => void guard.requestClose()}>
                 {error && <Alert type="error" showIcon message={error} />}
-                <Form form={form} layout="vertical" onFinish={(values) => void run(async () => {
+                <Form form={form} layout="vertical" onValuesChange={guard.markChanged} onFinish={(values) => void run(async () => {
                     if (editor === 'header') {
                         const { data } = detail ? await api.put(path, values) : await api.post('/documents', values);
                         await loadDocument(data.DocumentID);
@@ -360,12 +368,12 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
                         await api.post('/models', { ...values, basis: simple ? 'QUANTITY' : values.basis, tiers });
                     } else {
                         const payload = { ...values, products: (values.products ?? []).map((item: Choice) => item.value),
-                            brands: values.brands ?? [], categories: values.categories ?? [], types: values.types ?? [], activities: values.activities ?? [] };
+                            brands: values.brands ?? [], categories: values.categories ?? [], suppliers: values.suppliers ?? [], types: values.types ?? [], activities: values.activities ?? [] };
                         if (ruleId) await api.put(path + '/rules/' + ruleId, payload);
                         else await api.post(path + '/rules', payload);
                         await loadDocument(detail!.document.DocumentID);
                     }
-                    setEditor(undefined); refresh((n) => n + 1);
+                    guard.reset(); setEditor(undefined); refresh((n) => n + 1);
                 })}>
                     {editor === 'header' && <>
                         <Form.Item name="description" label="شرح بخشنامه" rules={required}><Input maxLength={200} /></Form.Item>
@@ -402,6 +410,7 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
                             <Select options={[{ value: 'SINGLE', label: 'تک‌کالایی' }, { value: 'BASKET', label: 'سبد کالا' }]}
                                 onChange={() => form.setFieldValue('products', [])} />
                         </Form.Item>
+                        <Form.Item name="suppliers" label="تأمین‌کنندگان"><SupplierRuleSelect suppliers={lookup.suppliers ?? []} saved={savedSuppliers} /></Form.Item>
                         <Form.Item name="brands" label="برند"><Select mode="multiple" placeholder="همه برندها" allowClear showSearch optionFilterProp="label"
                             options={lookup.brands.map((row) => ({ value: row.BrandID, label: row.Name }))} /></Form.Item>
                         <Form.Item name="categories" label="گروه یا زیرگروه مشمول">
@@ -427,7 +436,10 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
                         <Form.Item name="activities" label="فعالیت مشتری"><Select mode="multiple" allowClear showSearch optionFilterProp="label"
                             options={lookup.activities.map((row) => ({ value: row.ActivityID, label: row.DisplayName }))} /></Form.Item>
                         <Space wrap><Form.Item name="minQuantity" label="حداقل تعداد"><InputNumber min={1} precision={0} /></Form.Item>
-                            <Form.Item name="minAmount" label="حداقل مبلغ (ریال)"><InputNumber min={1} precision={0} /></Form.Item>
+                            <Form.Item name="minAmount" label="حداقل مبلغ (ریال)"><InputNumber<string> stringMode min="1" max="9223372036854775807" precision={0}
+                                style={{ width: 270, maxWidth: '100%' }}
+                                formatter={(value) => String(value ?? '').replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
+                                parser={(value) => (value ?? '').replace(/,/g, '')} /></Form.Item>
                             <Form.Item name="priority" label="اولویت" rules={required}><InputNumber min={1} precision={0} /></Form.Item>
                             <Form.Item name="active" label="فعال" valuePropName="checked"><Switch /></Form.Item></Space>
                     </>}

@@ -28,7 +28,7 @@ test('visitor push displays only for the recipient allowed by the current sessio
         return pending;
     };
     await deliver(42);
-    assert.equal(shown[0].title, 'اقیانوس آبی');
+    assert.equal(shown[0].title, 'اکو سیستم اقیانوس آبی');
     assert.equal(shown[0].options.data.url, '/visitor/app');
     allowed = false;
     await deliver(42);

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Http\Controllers\Commerce\ShopController;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -10,6 +11,18 @@ use Tests\TestCase;
 
 class CommerceShopTest extends TestCase
 {
+    public function test_incomplete_historical_segments_keep_the_stored_order_labels(): void
+    {
+        $summary = ShopController::orderSummary((object) [
+            'BrandName' => 'Historical brand', 'SupplierName' => 'Historical supplier',
+            'PricingSnapshot' => '{"segments":[{}, {"group":{"SupplierName":"Historical supplier"}}]}',
+        ]);
+
+        $this->assertSame('Historical brand', $summary->BrandName);
+        $this->assertSame('Historical supplier', $summary->SupplierName);
+        $this->assertCount(2, $summary->details['segments']);
+    }
+
     public function test_shop_uses_existing_product_menu_permission(): void
     {
         $this->get('/shop')->assertRedirect('/login');

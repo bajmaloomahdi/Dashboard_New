@@ -89,7 +89,7 @@ self.addEventListener('push', (event) => {
         // عنوان فقط نامِ نرم‌افزار، تا نامِ شرکت تکرار نشود؛ بقیهٔ دستگاه‌ها همان «راگا ۳۶۰ — نامِ شرکت»
         const ua = (self.navigator && self.navigator.userAgent) || '';
         const appleWebPush = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|CriOS|Edg|Firefox|FxiOS/.test(ua));
-        const title = visitor ? 'اقیانوس آبی' : appleWebPush && typeof data.app === 'string' && data.app ? data.app : data.title || 'راگا ۳۶۰';
+        const title = visitor ? 'اکو سیستم اقیانوس آبی' : appleWebPush && typeof data.app === 'string' && data.app ? data.app : data.title || 'راگا ۳۶۰';
 
         await self.registration.showNotification(title, {
             body: data.body || '',

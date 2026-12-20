@@ -79,7 +79,7 @@ export default function OrderHistoryPanel({
         {orders?.map((order, index) => {
             const date = orderDateLabel(order.CreatedAt);
             return <details className="v-order" key={order.OrderID + (showingReceipt ? ':receipt' : '')} open={showingReceipt && index === 0}>
-                <summary>{order.OperationalSellerName ?? order.details?.group.OperationalSellerName ?? order.SupplierName ?? order.BrandName} · سفارش {order.OrderID}
+                <summary>{order.OperationalSellerName ?? order.details?.group?.OperationalSellerName ?? order.SupplierName ?? order.BrandName} · سفارش {order.OrderID}
                     <small className="v-order-date-label">{order.BrandName}</small>
                     {date && <small className="v-order-date-label">ثبت {date}</small>}
                     <small className="v-order-date-label">{order.Status === 'CONFIRMED'
@@ -91,13 +91,13 @@ export default function OrderHistoryPanel({
                     <b>{money(order.PayableRial)}</b>
                 </summary>
                 <p>مشتری {order.CustomerName}</p>
-                {order.details?.group.OperationalSellerName && <p>فروشنده {order.details.group.OperationalSellerName}</p>}
-                <p>تأمین‌کننده {order.SupplierName || order.details?.group.SupplierName}</p>
+                {order.details?.group?.OperationalSellerName && <p>فروشنده {order.details.group.OperationalSellerName}</p>}
+                <p>تأمین‌کننده {order.SupplierName || order.details?.group?.SupplierName || '—'}</p>
                 {order.Status === 'REJECTED' && order.RejectionReason && <p>دلیل رد سفارش {order.RejectionReason}</p>}
                 {order.details && <OrderBreakdown order={order.details} money={money} />}
                 {canRepeat(order) && (order.details?.lines?.length || order.details?.segments?.length) ? (
                     <button className="v-outline" disabled={locked}
-                        onClick={() => void repeat(order.OrderID, order.details?.group.BrandID)}>تکرار و محاسبه دوباره</button>) : null}
+                        onClick={() => void repeat(order.OrderID, order.details?.group?.BrandID)}>تکرار و محاسبه دوباره</button>) : null}
             </details>;
         })}
         {orders?.length === 0 && <p>{showingReceipt ? 'جزئیات این سفارش در سوابق قابل مشاهده موجود نیست.'

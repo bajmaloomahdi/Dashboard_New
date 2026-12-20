@@ -22,20 +22,24 @@ final class CheckoutCalculation
                 'productId' => (int) $line->ProductID, 'unitId' => (int) $line->UnitID, 'quantity' => (int) $line->Quantity,
             ], $rows);
             $payload = $this->json($brandItems);
+            [$priceRows, $units] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceProductPrice ?,?,?,?,?,?,?,?,?,?', [
+                $actor, null, null, null, null, $group->CustomerPartyID, $payload, $channel, 1, $group->BrandID,
+            ]);
             $prices = [];
             $packages = [];
-            foreach (array_unique(array_column($brandItems, 'productId')) as $product) {
-                [$price, $units] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceProductPrice ?,?,?,?,?,?,?,?', [
-                    $actor, $product, null, null, null, $group->CustomerPartyID, $payload, $channel,
-                ]);
-                $prices[$product] = $price[0] ?? null;
-                $packages[$product] = array_column($units, 'PackageSaleAmount', 'Position');
+            foreach ($priceRows as $price) {
+                $product = (int) $price->ProductID;
+                unset($price->ProductID);
+                $prices[$product] = $price;
+            }
+            foreach ($units as $unit) {
+                $packages[$unit->ProductID][$unit->Position] = $unit->PackageSaleAmount;
             }
             $complete = true;
             $discountItems = [];
             foreach ($rows as $index => $row) {
                 $row->UnitPrice = $packages[$row->ProductID][$row->Position] ?? null;
-                $row->Price = $prices[$row->ProductID];
+                $row->Price = $prices[$row->ProductID] ?? null;
                 $complete = $complete && $row->UnitPrice !== null;
                 $discountItems[] = $brandItems[$index] + ['unitPrice' => $row->UnitPrice];
             }

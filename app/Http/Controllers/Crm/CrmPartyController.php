@@ -279,6 +279,29 @@ class CrmPartyController extends CrmApiController
         });
     }
 
+    public function commercialAgentCategoryPolicy(int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_VIEW);
+        return $this->runCrm(function () use ($partyId) {
+            $row = $this->parties->commercialAgentCategoryPolicy($partyId, $this->actorId());
+            abort_if(! $row, 404);
+
+            return ['categories' => array_map('intval', array_column(json_decode($row->Categories ?: '[]', true, flags: JSON_THROW_ON_ERROR), 'id')),
+                'version' => $row->PolicyVersion];
+        });
+    }
+
+    public function saveCommercialAgentCategoryPolicy(Request $request, int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_MANAGE);
+        $input = $request->validate([
+            'categories' => 'sometimes|array|list|max:500', 'categories.*' => 'integer|min:1|max:2147483647|distinct',
+            'version' => ['nullable', 'regex:/^0x[0-9a-fA-F]{16}$/D'],
+        ]);
+
+        return $this->customerConfigurationWrite(fn () => $this->parties->saveCommercialAgentCategoryPolicy($partyId, $input, $this->actorId()));
+    }
+
     public function saveCustomerMarketAssociations(Request $request, int $partyId)
     {
         $this->authorizeCrm(self::PERM_MANAGE);

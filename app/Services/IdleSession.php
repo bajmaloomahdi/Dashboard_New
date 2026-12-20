@@ -24,9 +24,14 @@ final class IdleSession
         return max(1440, (int) config('session.lifetime') + 60) * 60;
     }
 
+    public function timeoutSeconds(): int
+    {
+        return (int) config('session.idle_timeout', 60) * 60;
+    }
+
     private function newDeadline(): int
     {
-        return now()->timestamp + (int) config('session.idle_timeout', 15) * 60;
+        return now()->timestamp + $this->timeoutSeconds();
     }
 
     public function begin(Request $request): void
@@ -68,7 +73,7 @@ final class IdleSession
 
     public function state(string $token, int $deadline): array
     {
-        return ['token' => $token, 'expiresAt' => $deadline, 'serverTime' => now()->timestamp];
+        return ['token' => $token, 'expiresAt' => $deadline, 'serverTime' => now()->timestamp, 'timeoutSeconds' => $this->timeoutSeconds()];
     }
 
     public function touch(string $token, int $activityAge = 0): array

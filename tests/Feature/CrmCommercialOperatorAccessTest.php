@@ -469,11 +469,16 @@ class CrmCommercialOperatorAccessTest extends TestCase
             'group' => $groups[0], 'summary' => ['PayableRial' => '100'],
             'items' => json_decode($basket($products[0]), true, flags: JSON_THROW_ON_ERROR), 'awards' => [],
         ]];
-        $saveCheckout = fn (string $requestId, array $groups) => DB::select(
-            "EXEC dbo.sp_SaveCommerceCheckout @Actor=?, @RequestID=?, @InputHash=?, @Channel='MARKETER',
-             @Party=?, @Payment='CASH', @Notes=NULL, @Orders=?",
-            [$actor, $requestId, hash('sha256', $requestId), $inside, json_encode($groups, JSON_THROW_ON_ERROR)]
-        );
+        $saveCheckout = function (string $requestId, array $groups) use ($actor, $inside) {
+            $sets = DB::selectResultSets(
+                "EXEC dbo.sp_SaveCommerceCheckout @Actor=?, @RequestID=?, @InputHash=?, @Channel='MARKETER',
+                 @Party=?, @Payment='CASH', @Notes=NULL, @Orders=?",
+                [$actor, $requestId, hash('sha256', $requestId), $inside, json_encode($groups, JSON_THROW_ON_ERROR)]
+            );
+            $this->assertCount(1, $sets[0]);
+            $this->assertSame(hash('sha256', $requestId), $sets[0][0]->InputHash);
+            return DB::selectResultSets('EXEC dbo.sp_GetCommerceCheckoutReceipt ?,?', [$actor, $requestId])[0];
+        };
         $requestId = (string) \Illuminate\Support\Str::uuid();
         $receipt = $saveCheckout($requestId, $submission);
         $this->assertCount(1, $receipt);
@@ -573,7 +578,7 @@ class CrmCommercialOperatorAccessTest extends TestCase
         )->ProductCategoryID;
         $parent = $category(null);
         $leafIds = [$category($parent), $category($parent)];
-        $category($parent);
+        $unusedLeaf = $category($parent);
         foreach ($products as $index => $product) {
             DB::update('UPDATE dbo.CommerceProducts SET ProductCategoryID=? WHERE ProductID=?', [$leafIds[$index], $product]);
         }
@@ -600,6 +605,45 @@ class CrmCommercialOperatorAccessTest extends TestCase
         $this->getJson($query($first + ['search' => $barcodes[0]]))->assertOk()->assertJsonPath('total', 0);
         $this->getJson($query(['party' => $outside]))->assertForbidden();
         $this->getJson($query($first + ['brands' => [2147483647]]))->assertForbidden();
+
+        // The real catalog, direct group validation and account form share the same category policy.
+        $agentPolicy = "/crm/parties/{$seller}/agent-category-policy";
+        $operatorPolicy = "/crm/relations/{$relation}/commercial-access";
+        $this->actingAs(User::findOrFail(2));
+        $agentVersion = $this->getJson($agentPolicy)->assertOk()->assertJsonPath('categories', [])->json('version');
+        $this->postJson($agentPolicy, ['categories' => [$parent], 'version' => $agentVersion])->assertOk();
+        $agentVersion = $this->getJson($agentPolicy)->assertOk()->json('version');
+        $operatorVersion = $this->getJson($operatorPolicy)->assertOk()->json('settings.AccessVersion');
+        $operatorInput = ['active' => true, 'allBrands' => true, 'roleIds' => [$salesRole], 'partyBrandIds' => []];
+        $this->postJson($operatorPolicy, $operatorInput + ['categoryIds' => [$leafIds[1]], 'version' => $operatorVersion])->assertOk();
+        $this->actingAs(User::findOrFail($actor));
+        $this->getJson($query($first))->assertOk()->assertJsonPath('total', 1)
+            ->assertJsonPath('items.0.ProductID', $products[1])->assertJsonCount(1, 'brands')
+            ->assertJsonPath('brands.0.BrandID', $brandIds[1]);
+        $this->postJson('/visitor/calculate', ['party' => $inside, 'payment' => 'CASH', 'items' => [['productId' => $products[0], 'unitId' => $unit, 'quantity' => 1]]])->assertForbidden();
+        $this->actingAs(User::findOrFail(2));
+        $operatorVersion = $this->getJson($operatorPolicy)->assertOk()->json('settings.AccessVersion');
+        $this->postJson($operatorPolicy, $operatorInput + ['version' => $operatorVersion])->assertOk();
+        $this->assertSame([$leafIds[1]], array_map('intval', array_column(DB::select('SELECT ProductCategoryID FROM dbo.CrmCommercialOperatorAllowedCategories WHERE RelationID=?', [$relation]), 'ProductCategoryID')));
+        $this->postJson($agentPolicy, ['categories' => [$leafIds[0]], 'version' => $agentVersion])->assertOk();
+        $this->actingAs(User::findOrFail($actor));
+        $this->getJson($query($first))->assertOk()->assertJsonPath('total', 0)->assertJsonCount(0, 'brands')->assertJsonCount(0, 'categories');
+        $this->actingAs(User::findOrFail(2));
+        $this->postJson($agentPolicy, ['categories' => [], 'version' => $agentVersion])->assertConflict();
+        $agentVersion = $this->getJson($agentPolicy)->assertOk()->json('version');
+        $this->postJson($agentPolicy, ['categories' => [2147483647], 'version' => $agentVersion])->assertUnprocessable();
+        $this->postJson($agentPolicy, ['categories' => [$unusedLeaf], 'version' => $agentVersion])->assertOk();
+        $this->assertSame(0, (int) DB::selectOne("EXEC dbo.sp_Crm_DeleteRecord 'PRODUCT_CATEGORY',?,2", [$unusedLeaf])->Success);
+        $this->assertSame(1, (int) DB::selectOne('EXEC dbo.sp_Crm_ToggleProductCategoryActive ?,2', [$unusedLeaf])->Success);
+        $this->actingAs(User::findOrFail($actor));
+        $this->getJson($query($first))->assertOk()->assertJsonPath('total', 0)->assertJsonCount(0, 'brands');
+        $this->actingAs(User::findOrFail(2));
+        $agentVersion = $this->getJson($agentPolicy)->assertOk()->assertJsonPath('categories', [$unusedLeaf])->json('version');
+        $this->postJson($agentPolicy, ['categories' => [], 'version' => $agentVersion])->assertOk();
+        $operatorVersion = $this->getJson($operatorPolicy)->assertOk()->json('settings.AccessVersion');
+        $this->postJson($operatorPolicy, $operatorInput + ['categoryIds' => [], 'version' => $operatorVersion])->assertOk();
+        $this->actingAs(User::findOrFail($actor));
+        $this->getJson($query($first))->assertOk()->assertJsonPath('total', 2)->assertJsonCount(2, 'brands');
 
         $multiBrand = ['party' => $inside, 'payment' => 'CASH', 'items' => array_map(
             fn ($product) => ['productId' => $product, 'unitId' => $unit, 'quantity' => 1], $products,

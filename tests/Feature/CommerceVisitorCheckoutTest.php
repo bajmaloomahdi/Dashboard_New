@@ -56,8 +56,11 @@ final class CommerceVisitorCheckoutTest extends TestCase
         }
         [, $levels] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$products[0]]);
         $unit = (int) collect($levels)->firstWhere('Position', 0)->PackagingTypeID;
+        foreach ($products as $product) {
+            DB::selectOne('EXEC dbo.sp_SetCommerceProductShopVisibility ?,1,1,0,1,2', [$product]);
+        }
         $price = $this->postJson('/commerce/pricing', [
-            'effectiveFrom' => now('Asia/Tehran')->toDateString(), 'description' => $tag,
+            'effectiveFrom' => now('Asia/Tehran')->subDay()->toDateString(), 'description' => $tag,
             'items' => array_map(fn ($id) => ['productId' => $id, 'priceType' => 'SALE_BASE', 'amount' => '100'], $products),
         ])->assertOk()->json('document');
         foreach (['SUBMIT','APPROVE'] as $action) {
@@ -99,6 +102,11 @@ final class CommerceVisitorCheckoutTest extends TestCase
                 $this->assertSame(200, $response->status(), $actor['role'].': '.$response->json('message'));
                 $items = $response->assertJsonPath('total', count($expected))->json('items');
                 $this->assertEqualsCanonicalizing($expected, array_column($items, 'ProductID'));
+                if ($actor['operator']) {
+                    $this->getJson('/visitor/home-catalog')->assertForbidden();
+                } else {
+                    $this->assertHomeCatalogEquivalent();
+                }
             }
         };
         $assertCatalog($products);
@@ -120,6 +128,10 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $assertCatalog([$products[0], $products[2]]);
         $setPolicy(true, true, [$brands[0]], [$parent]);
         $assertCatalog([$products[0]]);
+        $this->actingAs(User::findOrFail($direct));
+        $this->getJson('/visitor/home-catalog')->assertOk()
+            ->assertJsonPath('initial.total', 1)->assertJsonPath('featured.total', 1)->assertJsonPath('recent.total', 1)
+            ->assertJsonPath('featured.items.0.ProductID', $products[0]);
         foreach ($actors as $actor) {
             $this->actingAs(User::findOrFail($actor['id']));
             $input = ['payment' => 'CASH', 'items' => [['productId' => $products[1], 'unitId' => $unit, 'quantity' => 1]]]
@@ -131,7 +143,7 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $this->getJson('/visitor/orders')->assertOk()->assertJsonPath('0.OrderID', $oldReceipt);
         $requestId = (string) Str::uuid();
         try {
-            DB::select("EXEC dbo.sp_SaveCommerceCheckout ?,?,?,'SHOP',?,'CASH',NULL,?", [$direct, $requestId, hash('sha256', $requestId), $customer, json_encode($pendingQuote['orders'], JSON_THROW_ON_ERROR)]);
+            DB::selectResultSets("EXEC dbo.sp_SaveCommerceCheckout ?,?,?,'SHOP',?,'CASH',NULL,?", [$direct, $requestId, hash('sha256', $requestId), $customer, json_encode($pendingQuote['orders'], JSON_THROW_ON_ERROR)]);
             $this->fail('Final SQL persistence accepted a prohibited product.');
         } catch (\Illuminate\Database\QueryException $error) {
             $this->assertSame(51335, (int) $error->errorInfo[1]);
@@ -140,6 +152,125 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $this->getJson('/visitor/products/'.$products[1].'/offers')->assertNotFound();
         $this->getJson($policyUrl)->assertForbidden();
         $this->postJson($policyUrl, [])->assertForbidden();
+        $this->actingAs($admin);
+        $this->approveOffers($tag, $products[0], $unit, $brands[0]);
+        $type = (int) $this->postJson('/crm/classification/party-types', ['displayName' => $tag.' special price'])->assertOk()->json('partyTypeId');
+        $this->postJson('/crm/classifications', ['partyId' => $customer, 'partyTypeId' => $type])->assertOk();
+        $savedPack = DB::selectOne('EXEC dbo.sp_SavePackagingType NULL,?,NULL,1,2', [$tag.' home pack']);
+        $this->assertSame(1, (int) $savedPack->Success);
+        $pack = (int) collect(DB::select('EXEC dbo.sp_GetPackagingTypes'))->firstWhere('Name', $tag.' home pack')->PackagingTypeID;
+        DB::statement('EXEC dbo.sp_SavePackagingTemplate NULL,?,1,?,2', [
+            $tag.' home pack', json_encode([['packagingTypeId' => $pack, 'factor' => 3]], JSON_THROW_ON_ERROR),
+        ]);
+        $template = (int) DB::scalar('SELECT TemplateID FROM dbo.PackagingTemplates WHERE Name=?', [$tag.' home pack']);
+        DB::statement('EXEC dbo.sp_SetCommerceProductPackaging ?,?,1,?,2', [$products[0], $template, '[0,1]']);
+        $this->actingAs(User::findOrFail($direct));
+        $staleInput = ['payment' => 'CASH', 'items' => [['productId' => $products[0], 'unitId' => $unit, 'quantity' => 1]]];
+        $staleQuote = $this->postJson('/visitor/calculate', $staleInput)->assertOk()->json();
+        $this->actingAs($admin);
+        $replacement = $this->postJson('/commerce/pricing', [
+            'effectiveFrom' => now('Asia/Tehran')->toDateString(), 'description' => $tag.' revised',
+            'items' => [
+                ['productId' => $products[0], 'priceType' => 'SALE_BASE', 'amount' => '250'],
+                ['productId' => $products[0], 'priceType' => 'SALE_CONDITIONAL', 'amount' => '175', 'ruleType' => 'CUSTOMER', 'customerTypes' => [$type]],
+                ['productId' => $products[0], 'priceType' => 'SALE_CONDITIONAL', 'amount' => '150', 'ruleType' => 'QUANTITY', 'quantityOperator' => 'GTE', 'minQuantity' => '3'],
+                ['productId' => $products[0], 'priceType' => 'SALE_CONDITIONAL', 'amount' => '125', 'ruleType' => 'COMBINED', 'quantityOperator' => 'GT', 'minQuantity' => '3', 'customerTypes' => [$type]],
+            ],
+        ])->assertOk()->json('document');
+        foreach (['SUBMIT', 'APPROVE'] as $action) {
+            $replacement = $this->postJson('/commerce/pricing/'.$replacement['DocumentID'].'/status', [
+                'action' => $action, 'revision' => $replacement['Revision'],
+            ])->assertOk()->json('document');
+        }
+        $this->actingAs(User::findOrFail($direct));
+        $this->postJson('/visitor/confirm', $staleInput + ['requestId' => $staleQuote['requestId'], 'quote' => $staleQuote['quote']])->assertConflict();
+        $this->assertEmpty(DB::select('EXEC dbo.sp_GetCommerceCheckoutReceipt ?,?', [$direct, $staleQuote['requestId']]));
+        $home = $this->assertHomeCatalogEquivalent();
+        $this->assertSame('250', $home['initial']['items'][0]['BaseSaleAmount']);
+        $this->assertTrue($home['featured']['items'][0]['HasGift']);
+        $this->assertTrue($home['featured']['items'][0]['HasDiscount']);
+        $this->assertArrayNotHasKey('HasGift', $home['recent']['items'][0]);
+        $this->assertContains($pack, array_column($home['initial']['items'][0]['units'], 'PackagingTypeID'));
+        $quote = $this->postJson('/visitor/calculate', [
+            'payment' => 'CASH', 'items' => [['productId' => $products[0], 'unitId' => $unit, 'quantity' => 1]],
+        ])->assertOk();
+        $this->assertSame(175, (int) $quote->json('orders.0.summary.GrossRial'));
+        foreach ([[$unit, 3, 0, 'QUANTITY', 450], [$pack, 1, 1, 'COMBINED', 500]] as [$packaging, $quantity, $extra, $reason, $gross]) {
+            $basket = [['productId' => $products[0], 'unitId' => $packaging, 'quantity' => $quantity]];
+            if ($extra) {
+                $basket[] = ['productId' => $products[0], 'unitId' => $unit, 'quantity' => $extra];
+            }
+            $payload = json_encode($basket, JSON_THROW_ON_ERROR);
+            [$legacyPrice, $legacyUnits] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceProductPrice ?,?,?,?,?,?,?,?', [
+                $direct, $products[0], null, null, null, $customer, $payload, 'SHOP',
+            ]);
+            [$batchPrice, $batchUnits] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceProductPrice ?,?,?,?,?,?,?,?,?,?', [
+                $direct, null, null, null, null, $customer, $payload, 'SHOP', 1, $brands[0],
+            ]);
+            $this->assertSame($products[0], (int) $batchPrice[0]->ProductID);
+            unset($batchPrice[0]->ProductID);
+            foreach ($batchUnits as $row) {
+                unset($row->ProductID);
+            }
+            $this->assertEquals($legacyPrice, $batchPrice);
+            $this->assertEquals($legacyUnits, $batchUnits);
+            $priced = $this->postJson('/visitor/calculate', ['payment' => 'CASH', 'items' => $basket])->assertOk()
+                ->assertJsonPath('orders.0.lines.0.Price.PriceReason', $reason);
+            $this->assertSame($gross, (int) $priced->json('orders.0.summary.GrossRial'));
+        }
+        $policyInput = ['payment' => 'CASH', 'items' => [['productId' => $products[0], 'unitId' => $unit, 'quantity' => 3]]];
+        foreach (['gifts' => 'CommerceGiftDocuments', 'discounts' => 'CommerceDiscountDocuments'] as $path => $table) {
+            $oldPolicyQuote = $this->postJson('/visitor/calculate', $policyInput)->assertOk()->json();
+            $document = (int) DB::scalar("SELECT DocumentID FROM dbo.{$table} WHERE Description=?", [$tag]);
+            $this->assertGreaterThan(0, $document);
+            $ruleTable = $path === 'gifts' ? 'CommerceGiftRules' : 'CommerceDiscountRules';
+            $rule = (int) DB::scalar("SELECT RuleID FROM dbo.{$ruleTable} WHERE DocumentID=?", [$document]);
+            $this->assertContains($rule, array_map('intval', array_column(
+                $this->getJson('/visitor/products/'.$products[0].'/offers')->assertOk()->json($path), 'RuleID'
+            )));
+            $this->actingAs($admin);
+            $this->postJson('/commerce/'.$path.'/documents/'.$document.'/status', ['status' => 'CANCELLED'])->assertOk();
+            $this->actingAs(User::findOrFail($direct));
+            $this->postJson('/visitor/confirm', $policyInput + [
+                'requestId' => $oldPolicyQuote['requestId'], 'quote' => $oldPolicyQuote['quote'],
+            ])->assertConflict();
+            $this->assertEmpty(DB::select('EXEC dbo.sp_GetCommerceCheckoutReceipt ?,?', [$direct, $oldPolicyQuote['requestId']]));
+            $this->assertNotContains($rule, array_map('intval', array_column(
+                $this->getJson('/visitor/products/'.$products[0].'/offers')->assertOk()->json($path), 'RuleID'
+            )));
+            $this->assertHomeCatalogEquivalent();
+        }
+        $productLink = (int) DB::scalar('SELECT PartyBrandID FROM dbo.CommerceProducts WHERE ProductID=?', [$products[0]]);
+        $saveMinimum = fn ($minimum) => DB::selectOne('EXEC dbo.sp_SaveCommerceProduct ?,?,?,?,NULL,NULL,NULL,?,?,1,2,?,1', [
+            $products[0], $supplier, $tag.'-00', $tag.' 00', $productLink, $categories[0], $minimum,
+        ]);
+        $saveMinimum(4);
+        $this->postJson('/visitor/calculate', $policyInput)->assertUnprocessable();
+        $this->postJson('/visitor/calculate', ['payment' => 'CASH', 'items' => [
+            ['productId' => $products[0], 'unitId' => $pack, 'quantity' => 1],
+            ['productId' => $products[0], 'unitId' => $unit, 'quantity' => 1],
+        ]])->assertOk()->assertJsonPath('orders.0.complete', true);
+        $saveMinimum(null);
+        $maxQuantity = $this->postJson('/visitor/calculate', ['payment' => 'CASH', 'items' => [[
+            'productId' => $products[0], 'unitId' => $unit, 'quantity' => 2147483647,
+        ]]])->assertOk();
+        $this->assertSame(125 * 2147483647, (int) $maxQuantity->json('orders.0.summary.GrossRial'));
+        $this->postJson('/visitor/calculate', ['payment' => 'CASH', 'items' => [[
+            'productId' => $products[0], 'unitId' => $unit, 'quantity' => 2147483648,
+        ]]])->assertUnprocessable();
+        DB::selectOne('EXEC dbo.sp_SetCommerceProductShopVisibility ?,0,0,1,1,2', [$products[0]]);
+        $emptySections = $this->assertHomeCatalogEquivalent();
+        $this->assertSame(['items' => [], 'total' => 0], $emptySections['featured']);
+        $this->assertSame(['items' => [], 'total' => 0], $emptySections['recent']);
+        DB::selectOne('EXEC dbo.sp_SetCommerceProductShopVisibility ?,1,1,0,0,2', [$products[0]]);
+        $this->actingAs($admin);
+        $emptyBrand = (int) $this->postJson('/crm/brands', ['name' => $tag.' empty brand'])->assertOk()->json('brandId');
+        $setPolicy(true, false, [$emptyBrand], []);
+        $this->actingAs(User::findOrFail($direct));
+        $empty = $this->assertHomeCatalogEquivalent();
+        $this->assertSame(['items' => [], 'total' => 0], $empty['initial']);
+        $this->assertSame(['items' => [], 'total' => 0], $empty['featured']);
+        $this->assertSame(['items' => [], 'total' => 0], $empty['recent']);
         $this->actingAs($admin);
         $this->postJson($policyUrl, ['restrictBrands' => true, 'restrictCategories' => false, 'brands' => [], 'categories' => []])->assertUnprocessable();
         $setPolicy(false, false, [], []);
@@ -164,6 +295,26 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $this->postJson('/crm/parties', $change)->assertOk();
         $this->assertEquals($before, DB::selectOne('SELECT * FROM dbo.CommerceOrders WHERE OrderID=?', [$historyOrder]));
         $this->assertSame($historyCustomer, (int) DB::scalar('SELECT CrmPartyID FROM dbo.Users WHERE UserID=?', [$historyUser]));
+        $this->actingAs(User::findOrFail($historyUser));
+        $this->getJson('/visitor/home-catalog')->assertUnauthorized();
+    }
+
+    private function assertHomeCatalogEquivalent(): array
+    {
+        $initial = $this->getJson('/visitor/catalog?size=2')->assertOk()->json();
+        $featured = $this->getJson('/visitor/catalog?section=featured&preview=1')->assertOk()->json();
+        $recent = $this->getJson('/visitor/catalog?section=recent&preview=1')->assertOk()->json();
+        $section = fn ($catalog) => ['items' => $catalog['items'], 'total' => $catalog['total']];
+        $home = $this->getJson('/visitor/home-catalog')->assertOk()->json();
+        $this->assertEquals([
+            'initial' => $section($initial), 'featured' => $section($featured), 'recent' => $section($recent),
+            'brands' => $initial['brands'], 'categories' => $initial['categories'],
+        ], $home);
+        $this->assertLessThanOrEqual(2, count($home['initial']['items']));
+        $this->assertLessThanOrEqual(6, count($home['featured']['items']));
+        $this->assertLessThanOrEqual(6, count($home['recent']['items']));
+
+        return $home;
     }
 
     public function test_one_submission_creates_one_order_per_seller_and_scopes_orders_and_facets(): void
@@ -242,13 +393,23 @@ final class CommerceVisitorCheckoutTest extends TestCase
             [...$ids,$sellers[0]]
         )->OrderID;
         $this->getJson('/visitor/orders?'.http_build_query(['page'=>1,'orderIds'=>$ids]))
-            ->assertOk()->assertJsonPath('total',3)->assertJsonCount(3,'orders');
+            ->assertOk()->assertJsonPath('total',3)->assertJsonCount(3,'orders')
+            ->assertJsonCount(3, 'options.sellers');
+        $receiptOnlyUrl = '/visitor/orders?'.http_build_query(['page' => 1, 'orderIds' => $ids, 'receiptOnly' => 1]);
+        $this->getJson($receiptOnlyUrl)->assertOk()->assertJsonPath('total', 3)
+            ->assertJsonCount(3, 'orders')->assertJsonCount(0, 'options');
+        $this->getJson('/visitor/orders?page=1&receiptOnly=1')->assertOk()
+            ->assertJsonCount(3, 'options.sellers');
         $sellerReceipt = collect($receipt)->firstWhere('OrderID',$first);
         $discount = (string) ((int) $sellerReceipt['LineDiscountRial'] + (int) $sellerReceipt['OrderDiscountRial']);
         $this->getJson('/visitor/orders?'.http_build_query(['page'=>1,'sellers'=>[$sellers[0]],'orderIds'=>$ids]))
             ->assertOk()->assertJsonPath('total',1)->assertJsonPath('orders.0.OrderID',$first)
             ->assertJsonPath('orders.0.ItemCount',2)->assertJsonPath('orders.0.DiscountRial',$discount)
             ->assertJsonCount(2,'orders.0.details.segments');
+        $this->getJson('/visitor/orders?'.http_build_query([
+            'page' => 1, 'sellers' => [$sellers[0]], 'orderIds' => $ids, 'receiptOnly' => 1,
+        ]))->assertOk()->assertJsonPath('total', 1)->assertJsonPath('orders.0.OrderID', $first)
+            ->assertJsonPath('orders.0.DiscountRial', $discount)->assertJsonCount(0, 'options');
         $this->getJson('/visitor/orders/'.$first.'/repeat')->assertOk()->assertJsonCount(2);
         $this->assertSame(['BUY'=>'2','GIFT'=>'2'],array_column(DB::select(
             'SELECT LineKind,CONVERT(varchar(20),COUNT(*)) Total FROM dbo.CommerceOrderLines WHERE OrderID=? GROUP BY LineKind', [$first]
@@ -300,9 +461,18 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $this->actingAs(User::findOrFail($testBuyer['id']))->getJson($historyUrl)->assertForbidden();
         $this->actingAs(User::findOrFail($buyers['Second']['id']))->getJson($historyUrl)->assertOk()->assertJsonPath('total', 5);
         $this->actingAs(User::findOrFail($buyer));
+        $directHistory = $this->getJson($historyUrl.'&receiptOnly=1')->assertOk()
+            ->assertJsonPath('total', 5)->assertJsonCount(0, 'options')->json('orders');
+        $this->assertEqualsCanonicalizing([...$ids, $buyers['First']['order'], $buyers['Second']['order']], array_column($directHistory, 'OrderID'));
+        $this->getJson('/visitor/orders?'.http_build_query([
+            'page' => 1, 'orderIds' => [$buyers['Outside']['order']], 'receiptOnly' => 1,
+        ]))->assertOk()->assertJsonPath('total', 0)->assertJsonPath('orders', [])->assertJsonCount(0, 'options');
+        $this->getJson('/visitor/orders?'.http_build_query([
+            'page' => 1, 'orderIds' => ['9999999999999999999'], 'receiptOnly' => 1,
+        ]))->assertOk()->assertJsonPath('total', 0)->assertJsonPath('orders', [])->assertJsonCount(0, 'options');
 
         $pricing = $this->postJson('/visitor/calculate',['payment'=>'CASH','items'=>$items])->assertOk()->json('orders');
-        $save = fn (string $id, array $snapshots) => DB::select(
+        $save = fn (string $id, array $snapshots) => DB::selectResultSets(
             "EXEC dbo.sp_SaveCommerceCheckout ?,?,?,'SHOP',?,'CASH',NULL,?",
             [$buyer,$id,hash('sha256',$id),$customer,json_encode($snapshots,JSON_THROW_ON_ERROR)]
         );
@@ -461,7 +631,7 @@ final class CommerceVisitorCheckoutTest extends TestCase
 
         $expectedOrderIds = [];
         $expectedCounts = [];
-        foreach ([5, 20, 50] as $count) {
+        foreach ([5, 10, 20, 50] as $count) {
             $input = ['payment' => 'CASH', 'requestId' => (string) Str::uuid(), 'items' => array_map(
                 fn ($id) => ['productId' => $id, 'unitId' => $unit, 'quantity' => 3],
                 array_slice($products, 0, $count),
@@ -499,15 +669,16 @@ final class CommerceVisitorCheckoutTest extends TestCase
             $expectedCounts[$orderId] = [$count, $quote['orders'][0]['summary']['PayableRial']];
             fwrite(STDOUT, sprintf("\nVisitor SQL checkout %d items: calculate %.0f ms, confirm %.0f ms\n", $count, $calculateMs, $confirmMs));
         }
-        $orders = $this->getJson('/visitor/orders')->assertOk()->assertJsonCount(3)->json();
+        $lastOrderId = $expectedOrderIds[array_key_last($expectedOrderIds)];
+        $orders = $this->getJson('/visitor/orders')->assertOk()->assertJsonCount(4)->json();
         $this->assertEqualsCanonicalizing($expectedOrderIds, array_column($orders, 'OrderID'));
         $purchases = $this->getJson('/visitor/orders/purchases')->assertOk()->assertJsonCount(24)
-            ->assertJsonPath('0.orderId', $expectedOrderIds[2])->assertJsonPath('0.productId', $products[0])
+            ->assertJsonPath('0.orderId', $lastOrderId)->assertJsonPath('0.productId', $products[0])
             ->assertJsonPath('0.quantity', 3)->json();
         $this->assertArrayNotHasKey('UnitPrice', $purchases[0]);
-        $this->getJson('/visitor/orders/'.$expectedOrderIds[2].'/repeat?'.http_build_query(['product' => $products[0], 'unit' => $unit]))
+        $this->getJson('/visitor/orders/'.$lastOrderId.'/repeat?'.http_build_query(['product' => $products[0], 'unit' => $unit]))
             ->assertOk()->assertJsonCount(1)->assertJsonPath('0.productId', $products[0])->assertJsonPath('0.quantity', 3);
-        $this->getJson('/visitor/orders/'.$expectedOrderIds[2].'/repeat?'.http_build_query(['product' => $products[0], 'unit' => 2147483647]))
+        $this->getJson('/visitor/orders/'.$lastOrderId.'/repeat?'.http_build_query(['product' => $products[0], 'unit' => 2147483647]))
             ->assertNotFound();
         foreach ($orders as $order) {
             [$count, $amount] = $expectedCounts[$order['OrderID']];
@@ -538,11 +709,11 @@ final class CommerceVisitorCheckoutTest extends TestCase
         $this->actingAs(User::findOrFail($otherActor));
         $this->getJson('/visitor/orders')->assertOk()->assertExactJson([]);
         $this->getJson('/visitor/orders/purchases')->assertOk()->assertExactJson([]);
-        $this->getJson('/visitor/orders/'.$expectedOrderIds[2].'/repeat')->assertNotFound();
+        $this->getJson('/visitor/orders/'.$lastOrderId.'/repeat')->assertNotFound();
         $this->postJson('/visitor/confirm', $confirmation)->assertUnprocessable();
         $this->actingAs(User::findOrFail($actor));
-        $this->postJson('/visitor/confirm', $confirmation)->assertOk()->assertJsonPath('orders.0.OrderID', $expectedOrderIds[2]);
-        $this->getJson('/visitor/orders')->assertOk()->assertJsonCount(3);
+        $this->postJson('/visitor/confirm', $confirmation)->assertOk()->assertJsonPath('orders.0.OrderID', $lastOrderId);
+        $this->getJson('/visitor/orders')->assertOk()->assertJsonCount(4);
 
         $this->assertPackagingAndAwards($tag, $products[0], $unit);
     }

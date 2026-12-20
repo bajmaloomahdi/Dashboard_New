@@ -129,6 +129,7 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
     const [form] = Form.useForm();
     const [lookup, setLookup] = useState(empty);
     const [lookupBrand, setLookupBrand] = useState<number>();
+    const [lookupParty, setLookupParty] = useState<number>();
     const [productSearch, setProductSearch] = useState('');
     const [partySearch, setPartySearch] = useState('');
     const [selectionRevision, setSelectionRevision] = useState(0);
@@ -158,7 +159,7 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
             if (selected) selected.split(',').forEach((id) => params.append('selected[]', id));
             const lookupRequest = checkout
                 ? checkoutApi.get<CheckoutOptions>('/options', {
-                    params: { brand, customerSearch: partySearch, productSearch }, signal: controller.signal,
+                    params: { brand, party: party?.value, customerSearch: partySearch, productSearch }, signal: controller.signal,
                 }).then(({ data }) => {
                     if (!controller.signal.aborted) {
                         for (const product of data.products) {
@@ -180,6 +181,7 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
                 if (controller.signal.aborted) return;
                 setLookup(data);
                 setLookupBrand(brand);
+                setLookupParty(party?.value);
                 setLookupError('');
                 let changed = false;
                 const eligibleProducts = new Set(data.units.map((unit) => Number(unit.ProductID)));
@@ -216,7 +218,7 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
             }).catch((failure) => { if (!controller.signal.aborted) setLookupError(requestError(failure)); });
         }, 180);
         return () => { clearTimeout(timer); controller.abort(); };
-    }, [productSearch, partySearch, selected, brand, form, selectionRevision, checkout]);
+    }, [productSearch, partySearch, selected, brand, party?.value, form, selectionRevision, checkout]);
     useEffect(() => () => {
         request.current?.abort();
         if (autoTimer.current !== null) clearTimeout(autoTimer.current);
@@ -302,7 +304,8 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
         }
     }
 
-    const productOptions = lookupBrand === brand
+    const productOptionsReady = lookupBrand === brand && (!checkout || lookupParty === party?.value);
+    const productOptions = productOptionsReady
         ? lookup.products.map((item) => ({ value: Number(item.ProductID), label: item.ProductCode + ' · ' + item.Name }))
         : [];
     const partyOptions = lookup.parties.map((item) => ({ value: Number(item.PartyID), label: item.DisplayName }));
@@ -332,7 +335,14 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
                 {receipt && <Alert type="success" showIcon message={receipt} />}
                 <Card title={checkout ? 'سفارش مشتری' : 'سفارش آزمایشی'}>
                     <Form form={form} layout="vertical" initialValues={{ items: [{ quantity: 1 }] }}
-                        disabled={confirming} onValuesChange={scheduleCalculation} onFinish={calculate}>
+                        disabled={confirming} onValuesChange={changed => {
+                            if (checkout && ('party' in changed || 'brand' in changed)) {
+                                checkoutUnits.current.clear();
+                                form.setFieldValue('items', [{ quantity: 1 }]);
+                                setProductSearch('');
+                            }
+                            scheduleCalculation();
+                        }} onFinish={calculate}>
                         <Space wrap align="baseline">
                             {!checkout && partyField}
                             <Form.Item name="brand" label="برند"><Select allowClear showSearch optionFilterProp="label" style={{ minWidth: 150 }}
@@ -361,7 +371,7 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
                                 columns={[
                                     { title: 'ردیف', width: 55, render: (_, __, index) => number.format(index + 1) },
                                     { title: 'کالا', width: 215, render: (_, { name }) => <Form.Item name={[name, 'product']} rules={required} style={{ margin: 0 }}>
-                                        <Select labelInValue showSearch filterOption={false} onSearch={setProductSearch} placeholder="جست‌وجوی کالا" disabled={lookupBrand !== brand}
+                                        <Select labelInValue showSearch filterOption={false} onSearch={setProductSearch} placeholder="جست‌وجوی کالا" disabled={!productOptionsReady}
                                             options={withSelected(productOptions, items?.[name]?.product)}
                                             onChange={(product: Option) => {
                                                 const unit = baseUnit(lookup.units, product.value) ?? (checkout

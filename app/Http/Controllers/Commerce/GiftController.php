@@ -91,7 +91,7 @@ class GiftController
         return $this->call($request, 'GetCommerceGiftDocument', [$document], function ($sets) {
             abort_unless(isset($sets[0][0]), 404);
 
-            return ['document' => $sets[0][0], 'rules' => $this->decode($sets[1], ['Products', 'Types', 'Activities', 'RuleBrands', 'RuleCategories'])];
+            return ['document' => $sets[0][0], 'rules' => $this->decode($sets[1], ['Products', 'Types', 'Activities', 'RuleBrands', 'RuleCategories', 'RuleSuppliers'])];
         });
     }
 
@@ -115,6 +115,7 @@ class GiftController
             'payment' => 'nullable|in:CASH,NON_CASH',
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|distinct',
             'categories' => 'sometimes|list|max:100', 'categories.*' => 'integer|min:1|distinct',
+            'suppliers' => 'sometimes|list|max:100', 'suppliers.*' => 'integer|min:1|distinct',
             'version' => 'required|integer|min:1', 'scope' => 'required|in:SINGLE,BASKET,GROUP',
             'brand' => 'nullable|integer|min:1', 'purchaseUnit' => 'required_unless:scope,GROUP|nullable|integer|min:1',
             'category' => 'nullable|integer|min:1',
@@ -132,11 +133,15 @@ class GiftController
             $this->json(array_map('intval', $data['products'])), $this->json(array_map('intval', $data['types'])),
             $this->json(array_map('intval', $data['activities'])),
         ];
-        if (isset($data['brands']) || isset($data['categories'])) {
+        if (isset($data['brands']) || isset($data['categories']) || isset($data['suppliers'])) {
             $arguments[] = $data['category'] ?? null;
             $arguments[] = $data['payment'] ?? null;
-            $arguments[] = $this->json(array_map('intval', $data['brands'] ?? []));
-            $arguments[] = $this->json(array_map('intval', $data['categories'] ?? []));
+            $hasBrandOrCategory = isset($data['brands']) || isset($data['categories']);
+            $arguments[] = $hasBrandOrCategory ? $this->json(array_map('intval', $data['brands'] ?? [])) : null;
+            $arguments[] = $hasBrandOrCategory ? $this->json(array_map('intval', $data['categories'] ?? [])) : null;
+            if (isset($data['suppliers'])) {
+                $arguments[] = $this->json(array_map('intval', $data['suppliers']));
+            }
         } elseif ($data['scope'] === 'GROUP' || isset($data['payment'])) {
             $arguments[] = $data['category'] ?? null;
             if (isset($data['payment'])) {
@@ -173,25 +178,37 @@ class GiftController
         $data = $request->validate([
             'search' => 'nullable|string|max:150', 'category' => 'nullable|integer|min:1',
             'brand' => 'nullable|integer|min:1', 'includeSelected' => 'sometimes|boolean',
+            'includeSuppliers' => 'sometimes|boolean',
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|distinct',
             'categories' => 'sometimes|list|max:100', 'categories.*' => 'integer|min:1|distinct',
+            'suppliers' => 'sometimes|list|max:100', 'suppliers.*' => 'integer|min:1|distinct',
             'selected' => 'sometimes|list|max:500', 'selected.*' => 'integer|min:1',
         ]);
 
         $arguments = [
             $data['search'] ?? null, $data['category'] ?? null, $this->json($data['selected'] ?? []),
         ];
-        if (isset($data['brands']) || isset($data['categories'])) {
+        if (isset($data['brands']) || isset($data['categories']) || isset($data['suppliers']) || !empty($data['includeSuppliers'])) {
             $arguments[] = $data['brand'] ?? null;
             $arguments[] = (int) ($data['includeSelected'] ?? false);
             $arguments[] = $this->json(array_map('intval', $data['brands'] ?? []));
             $arguments[] = $this->json(array_map('intval', $data['categories'] ?? []));
+            if (isset($data['suppliers']) || !empty($data['includeSuppliers'])) {
+                $arguments[] = isset($data['suppliers']) ? $this->json(array_map('intval', $data['suppliers'])) : null;
+                $arguments[] = (int) ($data['includeSuppliers'] ?? false);
+            }
         } elseif (isset($data['brand']) || !empty($data['includeSelected'])) {
             $arguments[] = $data['brand'] ?? null;
             $arguments[] = (int) ($data['includeSelected'] ?? false);
         }
 
-        return $this->call($request, 'GetCommerceGiftLookups', $arguments, fn ($sets) => array_combine(['products', 'categories', 'brands', 'types', 'activities', 'units'], $sets));
+        return $this->call($request, 'GetCommerceGiftLookups', $arguments, function ($sets) use ($data) {
+            $keys = ['products', 'categories', 'brands', 'types', 'activities', 'units'];
+            if (!empty($data['includeSuppliers'])) {
+                $keys[] = 'suppliers';
+            }
+            return array_combine($keys, $sets);
+        });
     }
 
     public function preview(Request $request)

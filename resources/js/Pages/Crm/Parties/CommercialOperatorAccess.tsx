@@ -2,6 +2,7 @@ import { Alert, Button, Card, Checkbox, Input, Modal, Select, Space, Spin, Tag, 
 import { useEffect, useState } from 'react';
 import { crmApi, type CrmApiResult } from '../../../Components/Crm/crmApi';
 import { toBool } from '../../../Utils/bool';
+import CommercialCategorySelector, { categoryIds, sameCategoryIds, type CommercialCategory } from './CommercialCategorySelector';
 
 export type CommercialAccountPermissions = { view: boolean; create: boolean; edit: boolean; toggle: boolean; reset: boolean };
 export const noCommercialAccountPermissions: CommercialAccountPermissions = { view: false, create: false, edit: false, toggle: false, reset: false };
@@ -21,7 +22,8 @@ export function commercialAccountActions(permissions: CommercialAccountPermissio
 }
 
 type Account = { UserID: number | null; UserName: string | null; AccountActive: boolean | null; IsLocked: boolean | null };
-type Settings = { CommercialRole: string | null; IsActive: boolean; AllBrands: boolean; AccessVersion: string | null; ActiveElsewhere: boolean; RelationReady: boolean };
+type Settings = { CommercialRole: string | null; IsActive: boolean; AllBrands: boolean; AccessVersion: string | null; ActiveElsewhere: boolean; RelationReady: boolean;
+    OperatorCategories?: string | null; AgentCategories?: string | null; CategoryOptions?: string | null };
 type Role = { ContactRoleID: number; DisplayName: string; Code: string; Selected: boolean };
 type Brand = { PartyBrandID: number; BrandName: string; Selected: boolean };
 type Props = {
@@ -41,6 +43,7 @@ export default function CommercialOperatorAccess({ relationId, permissions, cust
     const [brands, setBrands] = useState<Brand[]>([]);
     const [roleIds, setRoleIds] = useState<number[]>([]);
     const [partyBrandIds, setPartyBrandIds] = useState<number[]>([]);
+    const [operatorCategoryIds, setOperatorCategoryIds] = useState<number[]>([]);
     const [active, setActive] = useState(false);
     const [allBrands, setAllBrands] = useState(true);
     const [username, setUsername] = useState('');
@@ -72,6 +75,7 @@ export default function CommercialOperatorAccess({ relationId, permissions, cust
         setBrands(brandRows);
         setRoleIds(roleRows.filter(row => toBool(row.Selected)).map(row => Number(row.ContactRoleID)));
         setPartyBrandIds(brandRows.filter(row => toBool(row.Selected)).map(row => Number(row.PartyBrandID)));
+        setOperatorCategoryIds(categoryIds(config.OperatorCategories));
     }
 
     useEffect(() => {
@@ -100,6 +104,8 @@ export default function CommercialOperatorAccess({ relationId, permissions, cust
                 editSettings: canEditSettings, userId: account?.UserID ?? null,
                 ...(!existing ? { username: username.trim(), password } : {}),
                 ...(canConfigureRules && sales && customerRule ? { customerRule } : {}),
+                ...(canEditSettings && settings.CommercialRole === 'SALES_AGENT' && !sameCategoryIds(operatorCategoryIds, categoryIds(settings.OperatorCategories))
+                    ? { categoryIds: operatorCategoryIds } : {}),
             });
             if (!response.ok || !response.success) throw new Error(response.message);
             apply(response);
@@ -176,6 +182,10 @@ export default function CommercialOperatorAccess({ relationId, permissions, cust
                     {!allBrands && <Select aria-label="برندهای مجاز فرد" placeholder="برندهای منتخب" mode="multiple"
                         options={brands.map(brand => ({ value: Number(brand.PartyBrandID), label: brand.BrandName }))}
                         value={partyBrandIds} showSearch={{ optionFilterProp: 'label' }} disabled={busy || !canEditSettings} onChange={setPartyBrandIds} />}
+                    {settings.CommercialRole === 'SALES_AGENT' && settings.CategoryOptions != null && <Card size="small" title="گروه‌های کالایی مجاز فرد">
+                        <CommercialCategorySelector value={operatorCategoryIds} categories={JSON.parse(settings.CategoryOptions) as CommercialCategory[]}
+                            agentCategories={categoryIds(settings.AgentCategories)} disabled={busy || !canEditSettings} onChange={setOperatorCategoryIds} />
+                    </Card>}
                 </>}
                 <Space wrap>
                     <Button type="primary" loading={busy} onClick={() => void save()} disabled={unavailableReasons.length > 0}>

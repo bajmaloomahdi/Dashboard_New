@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance } from 'axios';
 
-export type IdleSessionState = { token: string; expiresAt: number; serverTime: number; visitor?: boolean };
+export type IdleSessionState = { token: string; expiresAt: number; serverTime: number; timeoutSeconds?: number; visitor?: boolean };
 type ExpiryReason = 'idle' | 'ended';
 type SyncMessage = { token: string; deadline: number; expiresAt: number } | { token: string; reason: ExpiryReason };
 
@@ -19,6 +19,7 @@ export function loginAfterIdle(visitor: boolean, reason: ExpiryReason): string {
 class SessionActivity {
     private localDeadline = 0;
     private serverDeadline = 0;
+    private timeoutSeconds = 3600;
     private checkTimer?: number;
     private activityTimer?: number;
     private lastSentAt = 0;
@@ -40,7 +41,11 @@ class SessionActivity {
     }
 
     update(state: IdleSessionState, publish = false) {
-        if (state.token !== this.token || state.expiresAt <= this.serverDeadline || this.stopped) return;
+        if (state.token !== this.token || this.stopped) return;
+        if (typeof state.timeoutSeconds === 'number' && Number.isSafeInteger(state.timeoutSeconds) && state.timeoutSeconds > 0) {
+            this.timeoutSeconds = state.timeoutSeconds;
+        }
+        if (state.expiresAt <= this.serverDeadline) return;
         this.serverDeadline = state.expiresAt;
         this.localDeadline = Date.now() + Math.max(0, state.expiresAt - state.serverTime) * 1000;
         this.scheduleCheck();
@@ -99,7 +104,7 @@ class SessionActivity {
             method, credentials: 'same-origin', cache: 'no-store',
             headers: { Accept: 'application/json', [sessionHeader]: this.token, 'X-Requested-With': 'XMLHttpRequest',
                 ...(method === 'POST' ? { ...csrfHeaders, 'Content-Type': 'application/json' } : {}) },
-            ...(method === 'POST' ? { body: JSON.stringify({ activityAge: Math.min(900, Math.max(0, Math.floor((Date.now() - this.lastActivityAt) / 1000))) }) } : {}),
+            ...(method === 'POST' ? { body: JSON.stringify({ activityAge: Math.min(this.timeoutSeconds, Math.max(0, Math.floor((Date.now() - this.lastActivityAt) / 1000))) }) } : {}),
         });
         const reason = response.headers.get(expiredHeader);
         if (reason === 'idle' || reason === 'ended' || response.status === 401) {

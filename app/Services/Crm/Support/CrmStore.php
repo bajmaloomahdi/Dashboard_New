@@ -691,6 +691,19 @@ class CrmStore
         return DB::selectOne('EXEC dbo.sp_Crm_GetCustomerMarketAssociations @PartyID=?, @Actor=?', [$partyId, $actor]);
     }
 
+    public function getCommercialAgentCategoryPolicy(int $partyId, int $actor): ?object
+    {
+        return DB::selectOne('EXEC dbo.sp_Crm_GetCommercialAgentCategoryPolicy @Actor=?,@PartyID=?', [$actor, $partyId]);
+    }
+
+    public function saveCommercialAgentCategoryPolicy(int $partyId, array $input, int $actor): object
+    {
+        return $this->write('EXEC dbo.sp_Crm_SaveCommercialAgentCategoryPolicy @Actor=?,@PartyID=?,@CategoryIDs=?,@ExpectedVersion=?', [
+            $actor, $partyId, isset($input['categories']) ? json_encode(array_map('intval', $input['categories']), JSON_THROW_ON_ERROR) : null,
+            $input['version'] ?? null,
+        ]);
+    }
+
     public function saveCustomerMarketAssociations(int $partyId, array $input, int $actor): object
     {
         return $this->write('EXEC dbo.sp_Crm_SaveCustomerMarketAssociations @PartyID=?,@Actor=?,@Brands=?,@Categories=?,@ExpectedBrands=?,@ExpectedCategories=?', [

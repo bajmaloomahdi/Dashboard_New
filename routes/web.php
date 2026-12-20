@@ -88,6 +88,7 @@ Route::match(['get', 'post'], '/visitor/session/activity', [\App\Http\Controller
 Route::prefix('visitor')->name('visitor.')->middleware('auth')->controller(VisitorController::class)->group(function () {
     Route::get('/app', 'screen')->name('app');
     Route::get('/catalog', 'products')->name('catalog');
+    Route::get('/home-catalog', 'homeCatalog')->name('home-catalog');
     Route::get('/customers', 'customers')->name('customers');
     Route::get('/customers/recent', 'recentCustomers')->name('customers.recent');
     Route::get('/orders', 'history')->name('orders');
@@ -772,6 +773,8 @@ Route::middleware('auth')->group(function () {
         Route::post('parties/{partyId}/customer-market', [CrmPartyController::class, 'saveCustomerMarketAssociations'])->whereNumber('partyId');
         Route::get('parties/{partyId}/purchase-policy', [CrmPartyController::class, 'customerPurchasePolicy'])->whereNumber('partyId');
         Route::post('parties/{partyId}/purchase-policy', [CrmPartyController::class, 'saveCustomerPurchasePolicy'])->whereNumber('partyId');
+        Route::get('parties/{partyId}/agent-category-policy', [CrmPartyController::class, 'commercialAgentCategoryPolicy'])->whereNumber('partyId');
+        Route::post('parties/{partyId}/agent-category-policy', [CrmPartyController::class, 'saveCommercialAgentCategoryPolicy'])->whereNumber('partyId');
         Route::post('party-brand-categories', [CrmPartyController::class, 'brandCategoriesStore'])->name('party-brand-categories.store');
         Route::post('party-brand-categories/{partyBrandCategoryId}/toggle', [CrmPartyController::class, 'brandCategoriesToggle'])
             ->whereNumber('partyBrandCategoryId')->name('party-brand-categories.toggle');

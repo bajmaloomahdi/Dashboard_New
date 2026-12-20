@@ -2,6 +2,8 @@
 
 use Illuminate\Support\Str;
 
+$idleTimeout = 60; // Minutes of real user inactivity.
+
 return [
 
     /*
@@ -32,9 +34,10 @@ return [
     |
     */
 
-    'lifetime' => (int) env('SESSION_LIFETIME', 120),
-    // Independent of the transport session's lifetime: automatic requests never renew this deadline.
-    'idle_timeout' => 15,
+    // The transport must live at least as long as the application inactivity deadline.
+    'lifetime' => max($idleTimeout, (int) env('SESSION_LIFETIME', 120)),
+    // Automatic requests never renew this independent deadline.
+    'idle_timeout' => $idleTimeout,
 
     'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', false),
 

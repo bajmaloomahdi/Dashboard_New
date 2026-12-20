@@ -1,8 +1,8 @@
 {
   "id": "/visitor/app",
-  "name": "سیستم سفارش‌گیری اقیانوس آبی",
-  "short_name": "اقیانوس آبی",
-  "description": "سیستم سفارش‌گیری اقیانوس آبی",
+  "name": "اکو سیستم اقیانوس آبی",
+  "short_name": "اکو سیستم اقیانوس آبی",
+  "description": "اکو سیستم اقیانوس آبی",
   "lang": "fa",
   "dir": "rtl",
   "start_url": "/visitor/app",

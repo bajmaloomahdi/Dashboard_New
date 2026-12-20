@@ -16,6 +16,7 @@ import BrandCategoriesPanel, { BrandCategoryRow } from './BrandCategoriesPanel';
 import CommercialBrandsPanel, { type BrandLink } from './CommercialBrandsPanel';
 import { commercialRoles } from './commercialRoles';
 import CustomerProductConfiguration from './CustomerProductConfiguration';
+import CommercialAgentCategoryPolicy from './CommercialAgentCategoryPolicy';
 import AddressesPanel from './AddressesPanel';
 import ContactsPanel from './ContactsPanel';
 import RelationsPanel from './RelationsPanel';
@@ -331,6 +332,7 @@ export default function CrmPartyShow() {
                             <CommercialBrandsPanel key={currentParty.PartyID} party={currentParty} canManage={canManage} canDelete={canDelete}
                                 links={commercialBrands} provinces={provinces || []} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
                         </Card>
+                        {currentParty.CommercialRole === 'SALES_AGENT' && <CommercialAgentCategoryPolicy key={`agent-${currentParty.PartyID}`} partyId={currentParty.PartyID} canManage={canManage} />}
                         <Card size="small" style={STYLES.card}>
                             <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories || []}
                                 canManage={canManage} canDelete={canDelete} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />

@@ -15,12 +15,13 @@ function browser(t, visitor = false) {
     const listeners = new Map();
     const windowListeners = new Map();
     const requests = [];
+    const activityAges = [];
     const redirects = [];
     const token = 'a'.repeat(64);
     const seconds = () => Math.floor(Date.now() / 1000);
-    let deadline = seconds() + 900;
+    let deadline = seconds() + 3600;
     const add = (map, event, callback) => map.set(event, callback);
-    const state = () => ({ token, expiresAt: deadline, serverTime: seconds() });
+    const state = () => ({ token, expiresAt: deadline, serverTime: seconds(), timeoutSeconds: 3600 });
     const original = Object.fromEntries(['window', 'document', 'localStorage'].map(key => [key, globalThis[key]]));
     globalThis.document = {
         visibilityState: 'visible', cookie: 'XSRF-TOKEN=token',
@@ -38,7 +39,11 @@ function browser(t, visitor = false) {
             requests.push({ url, method });
             if (!String(url).endsWith('/session/activity')) return new Response('[]');
             if (seconds() >= deadline) return new Response('{}', { status: 401, headers: { 'X-Raga-Session-Expired': 'idle' } });
-            if (method === 'POST') deadline = Math.max(deadline, seconds() + 900 - JSON.parse(options.body).activityAge);
+            if (method === 'POST') {
+                const age = JSON.parse(options.body).activityAge;
+                activityAges.push(age);
+                deadline = Math.max(deadline, seconds() + 3600 - age);
+            }
             return new Response(JSON.stringify(state()), { headers: { 'Content-Type': 'application/json' } });
         },
     };
@@ -52,7 +57,7 @@ function browser(t, visitor = false) {
             if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
         }
     });
-    return { requests, redirects, listeners, windowListeners, token, state, setDeadline: value => { deadline = value; } };
+    return { requests, activityAges, redirects, listeners, windowListeners, token, state, setDeadline: value => { deadline = value; } };
 }
 
 const drain = () => new Promise(resolve => setImmediate(resolve));
@@ -61,7 +66,7 @@ test('polling and synthetic browser events never send user activity; idle redire
     const env = browser(t);
     await window.fetch('/calendar/reminders/due');
     env.listeners.get('pointerdown')({ isTrusted: false });
-    t.mock.timers.tick(899_000);
+    t.mock.timers.tick(3599_000);
     assert.equal(env.requests.filter(r => r.method === 'POST').length, 0);
     assert.deepEqual(env.redirects, []);
     t.mock.timers.tick(1000);
@@ -71,18 +76,34 @@ test('polling and synthetic browser events never send user activity; idle redire
 
 test('trusted activity renews the session and a deadline from another tab delays Visitor logout', async t => {
     const env = browser(t, true);
-    t.mock.timers.tick(840_000);
+    t.mock.timers.tick(3540_000);
     env.listeners.get('keydown')({ isTrusted: true });
     await drain();
     assert.deepEqual(env.requests.filter(r => r.method === 'POST'), [{ url: '/visitor/session/activity', method: 'POST' }]);
     const previousDeadline = env.state().expiresAt;
     env.setDeadline(previousDeadline + 30);
     env.windowListeners.get('storage')({ key: 'raga.idle.sync', newValue: JSON.stringify({ token: env.token,
-        deadline: Date.now() + 930_000, expiresAt: previousDeadline + 30 }) });
-    t.mock.timers.tick(900_000);
+        deadline: Date.now() + 3630_000, expiresAt: previousDeadline + 30 }) });
+    t.mock.timers.tick(3600_000);
     await drain();
     assert.deepEqual(env.redirects, []);
     t.mock.timers.tick(30_000);
     await drain();
     assert.deepEqual(env.redirects, ['/visitor/login?reason=idle']);
+});
+
+
+test('a delayed heartbeat reports activity older than fifteen minutes without extending from delivery time', async t => {
+    const env = browser(t);
+    env.listeners.get('keydown')({ isTrusted: true });
+    await drain();
+    const firstDeadline = env.state().expiresAt;
+    t.mock.timers.tick(1000);
+    env.listeners.get('pointerdown')({ isTrusted: true });
+    // The browser suspended the scheduled heartbeat, but the original activity time is known.
+    t.mock.timers.setTime(Date.now() + 1800_000);
+    t.mock.timers.tick(0);
+    await drain();
+    assert.deepEqual(env.activityAges, [0, 1800]);
+    assert.equal(env.state().expiresAt, firstDeadline + 1);
 });

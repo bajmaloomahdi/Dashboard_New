@@ -687,6 +687,16 @@ class CrmPartyService
         return $this->store->getCustomerMarketAssociations($partyId, $actor);
     }
 
+    public function commercialAgentCategoryPolicy(int $partyId, int $actor): ?object
+    {
+        return $this->store->getCommercialAgentCategoryPolicy($partyId, $actor);
+    }
+
+    public function saveCommercialAgentCategoryPolicy(int $partyId, array $input, int $actor): object
+    {
+        return $this->store->saveCommercialAgentCategoryPolicy($partyId, $input, $actor);
+    }
+
     public function saveCustomerMarketAssociations(int $partyId, array $input, int $actor): object
     {
         return $this->store->saveCustomerMarketAssociations($partyId, $input, $actor);

@@ -108,6 +108,55 @@ final class VisitorController extends ShopController
         });
     }
 
+    public function homeCatalog(Request $request)
+    {
+        $this->requireCustomerMode($request);
+        $actor = $this->actor($request);
+
+        return $this->checkoutOperation(function () use ($actor) {
+            [$totals, $members, $items, $units, $brands, $categories] = DB::selectResultSets(
+                'EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?,?,?',
+                [null, '[]', '[]', 1, 24, 0, null, $actor, 1],
+            );
+
+            $units = collect($units)->groupBy('ProductID');
+            foreach ($items as $item) {
+                $item->units = $units->get($item->ProductID, collect())->values();
+            }
+            $this->normalizeCatalog($items, $categories);
+            $products = collect($items)->keyBy('ProductID');
+
+            foreach ($brands as $brand) {
+                $brand->BrandID = (int) $brand->BrandID;
+                $brand->LogoUrl = $brand->HasLogo ? route('visitor.logo', $brand->BrandID, false) : null;
+                unset($brand->HasLogo);
+            }
+
+            $sections = [];
+            foreach (['initial' => 'InitialTotal', 'featured' => 'FeaturedTotal', 'recent' => 'RecentTotal'] as $name => $total) {
+                $sections[$name] = ['items' => [], 'total' => (int) $totals[0]->{$total}];
+            }
+            $featuredIds = collect($members)->where('Section', 'featured')->pluck('ProductID')->map(fn ($id) => (int) $id)->values()->all();
+            $badges = $featuredIds ? collect(DB::select('EXEC dbo.sp_GetCommerceShopProductOffers ?,?,?', [
+                null, json_encode($featuredIds, JSON_THROW_ON_ERROR), $actor,
+            ]))->keyBy('ProductID') : collect();
+            foreach ($members as $member) {
+                $item = $products->get($member->ProductID);
+                if ($member->Section === 'featured') {
+                    // The same product can be displayed in other sections without offer badges.
+                    $item = clone $item;
+                    $badge = $badges->get($item->ProductID);
+                    abort_unless($badge, 404);
+                    $item->HasGift = (bool) $badge->HasGift;
+                    $item->HasDiscount = (bool) $badge->HasDiscount;
+                }
+                $sections[$member->Section]['items'][] = $item;
+            }
+
+            return $this->json($sections + ['brands' => $brands, 'categories' => $categories]);
+        });
+    }
+
     private function normalizeCatalog(array $items, array $categories): void
     {
         $factors = $items ? collect(DB::select('EXEC dbo.sp_GetVisitorPackagingFactors ?', [
@@ -183,9 +232,12 @@ final class VisitorController extends ShopController
         $actor = $this->actor($request);
         $channel = $this->checkoutChannel($request);
         if ($channel === 'SHOP') {
-            $history = $this->context($request)['managedCustomer']
-                ? $this->galleryHistory($request, $actor)
-                : $this->orderPage($request, $actor, 'SHOP');
+            if ($this->context($request)['managedCustomer']) {
+                $history = $this->galleryHistory($request, $actor);
+            } else {
+                $receiptOnly = $request->validate(['receiptOnly' => 'sometimes|boolean'])['receiptOnly'] ?? false;
+                $history = $this->orderPage($request, $actor, 'SHOP', includeOptions: !$receiptOnly);
+            }
             return $this->json($request->has('page') ? $history : $history['orders']);
         }
         $query = $channel === 'MARKETER' ? $request->validate([

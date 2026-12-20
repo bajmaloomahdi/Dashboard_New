@@ -52,6 +52,51 @@ class CommerceDiscountsTest extends TestCase
         ])->assertOk()->assertJsonPath('success', true);
     }
 
+    public function test_large_rule_minimum_amount_round_trips_as_an_exact_integer_string(): void
+    {
+        $this->signIn();
+        $amount = '9007199254740993';
+        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_GetCommerceDiscountDocument ?,?', [42, 15])
+            ->andReturn([[(object) ['DocumentID' => 15]], [(object) ['MinAmount' => (int) $amount]]]);
+        $this->getJson('/commerce/discounts/documents/15')->assertOk()->assertJsonPath('rules.0.MinAmount', $amount);
+
+        DB::shouldReceive('statement')->once()->with('EXEC dbo.sp_SaveCommerceDiscountRule ?,?,?,?,?,?,?,?,?,?,?,?,?,?', [
+            42, 15, 99, 9, 'LINE', null, null, null, $amount, 1, 1, '[12]', '[]', '[]',
+        ])->andReturnTrue();
+        $this->putJson('/commerce/discounts/documents/15/rules/99', [
+            'version' => 9, 'appliesTo' => 'LINE', 'minAmount' => $amount, 'priority' => 1,
+            'active' => true, 'products' => [12], 'types' => [], 'activities' => [],
+        ])->assertOk()->assertJsonPath('success', true);
+    }
+
+    public function test_supplier_condition_is_optional_and_clearable_without_resetting_other_conditions(): void
+    {
+        $this->signIn();
+        $base = [42, 15, 99, 9, 'LINE', null, null, null, null, 1, 1, '[12]', '[]', '[]'];
+        $command = 'EXEC dbo.sp_SaveCommerceDiscountRule ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?';
+        DB::shouldReceive('statement')->once()->with($command, [...$base, null, null, '[5,6]'])->andReturnTrue();
+        DB::shouldReceive('statement')->once()->with($command, [...$base, null, null, '[]'])->andReturnTrue();
+        DB::shouldReceive('statement')->once()->with('EXEC dbo.sp_SaveCommerceDiscountRule ?,?,?,?,?,?,?,?,?,?,?,?,?,?', $base)->andReturnTrue();
+        $payload = ['version' => 9, 'appliesTo' => 'LINE', 'priority' => 1, 'active' => true,
+            'products' => [12], 'types' => [], 'activities' => []];
+        foreach ([[5, 6], []] as $suppliers) {
+            $this->putJson('/commerce/discounts/documents/15/rules/99', $payload + ['suppliers' => $suppliers])->assertOk();
+        }
+        $this->putJson('/commerce/discounts/documents/15/rules/99', $payload)->assertOk();
+        $this->putJson('/commerce/discounts/documents/15/rules/99', $payload + ['suppliers' => [5, 5]])
+            ->assertUnprocessable()->assertJsonValidationErrors('suppliers.0');
+    }
+
+    public function test_supplier_lookup_uses_the_existing_view_permission_and_returns_seventh_result_set(): void
+    {
+        $this->signIn();
+        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_GetCommerceDiscountLookups ?,?,?,?,?,?,?,?,?,?', [
+            42, null, null, '[]', null, 0, '[]', '[]', '[5]', 1,
+        ])->andReturn([[], [], [], [], [], [], [['SupplierPartyID' => 5, 'Name' => 'Supplier']]]);
+        $this->getJson('/commerce/discounts/lookups?includeSuppliers=1&suppliers%5B%5D=5')
+            ->assertOk()->assertJsonPath('suppliers.0.SupplierPartyID', 5);
+    }
+
     public function test_gift_preview_passes_payment_only_when_supplied(): void
     {
         $this->signIn();

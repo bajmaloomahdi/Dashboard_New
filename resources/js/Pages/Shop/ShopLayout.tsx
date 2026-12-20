@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import './shop.css';
 import QuantitySelect from '../../Components/QuantitySelect';
 
-export const shopTheme = { name: 'اقیانوس آبی', accent: '#591990' };
+export const shopTheme = { name: 'اکو سیستم اقیانوس آبی', accent: '#591990' };
 export const digits = new Intl.NumberFormat('fa-IR');
 export type Unit = { PackagingTypeID: number; Name: string };
 export type Product = { ProductID: number; ProductCode: string; Name: string; BrandName?: string; CategoryName?: string;

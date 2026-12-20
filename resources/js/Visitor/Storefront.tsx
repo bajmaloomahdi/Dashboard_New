@@ -5,8 +5,8 @@ export type Brand = { BrandID: number; Name: string; LogoUrl?: string };
 export type Category = { ProductCategoryID: number; ParentCategoryID?: number | null; DisplayName: string; BrandIDs?: number[] };
 export type Filters = { brands: number[]; categories: number[] };
 export const emptyFilters: Filters = { brands: [], categories: [] };
-export const appName = 'سیستم سفارش‌گیری اقیانوس آبی';
-export const shortName = 'اقیانوس آبی';
+export const appName = 'اکو سیستم اقیانوس آبی';
+export const shortName = 'اکو سیستم اقیانوس آبی';
 const digits = new Intl.NumberFormat('fa-IR');
 
 function filterText(value: string) {

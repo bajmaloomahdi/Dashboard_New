@@ -36,6 +36,19 @@ class CommerceGiftsTest extends TestCase
         ])->assertOk()->assertJsonPath('success', true);
     }
 
+    public function test_supplier_condition_does_not_change_the_explicit_gift_product(): void
+    {
+        $this->signIn();
+        DB::shouldReceive('statement')->once()->with('EXEC dbo.sp_SaveCommerceGiftRule ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?', [
+            42, 15, null, 9, 'SINGLE', null, 1, 13, 4, 1, 1, '[12]', '[]', '[]', null, null, '[]', '[]', '[8]',
+        ])->andReturnTrue();
+        $this->postJson('/commerce/gifts/documents/15/rules', [
+            'version' => 9, 'scope' => 'SINGLE', 'purchaseUnit' => 1, 'giftProduct' => 13, 'giftUnit' => 4,
+            'priority' => 1, 'active' => true, 'products' => [12], 'types' => [], 'activities' => [],
+            'brands' => [], 'categories' => [], 'suppliers' => [8],
+        ])->assertOk()->assertJsonPath('success', true);
+    }
+
     public function test_sql_permission_denial_returns_forbidden(): void
     {
         $this->signIn();

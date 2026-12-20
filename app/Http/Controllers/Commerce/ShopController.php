@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Commerce;
 
 use App\Services\AttachmentDownload;
 use App\Services\Commerce\CheckoutCalculation;
+use App\Services\Commerce\CheckoutPersistence;
 
 use App\Services\Crm\CrmPartyService;
 use App\Services\Crm\Support\CrmBrandLogo;
@@ -85,22 +86,17 @@ class ShopController
             && ($quote['requestId'] ?? null) === $data['requestId'], 422,
             'سبد خرید تغییر کرده است. دوباره محاسبه کنید.');
 
-        return $this->checkoutOperation(fn () => DB::transaction(function () use ($actor, $data, $quote, $calculator, $inputHash) {
-            $existing = DB::select('EXEC dbo.sp_GetCommerceCheckoutReceipt ?,?', [$actor, $data['requestId']]);
-            if ($existing) {
-                abort_unless(hash_equals($existing[0]->InputHash, $inputHash), 409, 'این شناسه قبلاً برای سفارش دیگری استفاده شده است.');
-                return ['orders' => $existing];
-            }
+        return $this->checkoutOperation(fn () => app(CheckoutPersistence::class)->confirm($actor, $data['requestId'], $inputHash, function () use ($actor, $data, $quote, $calculator, $inputHash) {
             abort_if(($quote['expires'] ?? 0) < time(), 409, 'زمان تأیید محاسبه گذشته است. دوباره محاسبه کنید.');
             $orders = $this->calculateOrder($calculator, $actor, $data);
             abort_unless($this->checkoutComplete($orders), 409, 'قیمت معتبر برای همه اقلام موجود نیست.');
             abort_unless(hash_equals((string) ($quote['result'] ?? ''), hash('sha256', $this->checkoutJson($orders))), 409,
                 'نتیجه سفارش تغییر کرده است. دوباره محاسبه کنید.');
-            return ['orders' => DB::select('EXEC dbo.sp_SaveCommerceCheckout ?,?,?,?,?,?,?,?', [
+            return DB::selectResultSets('EXEC dbo.sp_SaveCommerceCheckout ?,?,?,?,?,?,?,?', [
                 $actor, $data['requestId'], $inputHash, $data['channel'], $orders[0]['group']->CustomerPartyID,
                 $data['payment'], $data['notes'] ?? null, $this->checkoutJson($orders),
-            ])];
-        }, 3));
+            ], false);
+        }));
     }
 
     public function orders(Request $request)
@@ -126,12 +122,13 @@ class ShopController
             'brand' => 'nullable|integer|min:1|max:2147483647',
             'customerSearch' => 'nullable|string|max:150',
             'productSearch' => 'nullable|string|max:150',
+            'party' => 'nullable|integer|min:1|max:2147483647',
         ]);
 
         return $this->checkoutOperation(function () use ($actor, $data) {
             [$brands, $customers, $products, $units] = DB::selectResultSets(
-                'EXEC dbo.sp_GetCommerceMarketerCheckoutOptions ?,?,?,?',
-                [$actor, $data['brand'] ?? null, $data['customerSearch'] ?? null, $data['productSearch'] ?? null]
+                'EXEC dbo.sp_GetCommerceMarketerCheckoutOptions ?,?,?,?'.(isset($data['party']) ? ',?' : ''),
+                [$actor, $data['brand'] ?? null, $data['customerSearch'] ?? null, $data['productSearch'] ?? null, ...(isset($data['party']) ? [(int) $data['party']] : [])]
             );
             $units = collect($units)->groupBy('ProductID');
             foreach ($products as $product) {
@@ -149,7 +146,7 @@ class ShopController
         return Inertia::render('Commerce/ReceivedOrders', $this->orderPage($request, $actor, 'RECEIVED'));
     }
 
-    protected function orderPage(Request $request, int $actor, string $mode, ?array $ids = null): array
+    protected function orderPage(Request $request, int $actor, string $mode, ?array $ids = null, bool $includeOptions = true): array
     {
         $rules = [
             'search' => 'nullable|string|max:150', 'order' => 'nullable|string|max:30',
@@ -180,9 +177,10 @@ class ShopController
         $query['ids'] = $ids ?? $query['orderIds'] ?? [];
         unset($query['orderIds']);
         try {
-            [$count, $rows, $choices] = DB::selectResultSets('EXEC dbo.sp_GetCommerceOrderPage ?,?,?,?,?,?,?', [
+            [$count, $rows, $choices] = DB::selectResultSets('EXEC dbo.sp_GetCommerceOrderPage ?,?,?,?,?,?,?,?', [
                 $actor, $mode, json_encode($query, JSON_THROW_ON_ERROR), $query['ids'] ? 1 : $page,
                 $query['ids'] ? 100 : $size, $filters['sort'] ?? 'order', $filters['direction'] ?? 'desc',
+                $query['ids'] && ($ids !== null || !$includeOptions) ? 0 : 1,
             ]);
         } catch (QueryException $error) {
             if ((int) ($error->errorInfo[1] ?? 0) === 51330) {
@@ -209,9 +207,11 @@ class ShopController
         $order->details = json_decode($order->PricingSnapshot, true, 512, JSON_THROW_ON_ERROR);
         unset($order->PricingSnapshot);
         if (!empty($order->details['segments'])) {
-            $order->BrandName = implode('، ', array_unique(array_map(
-                fn ($segment) => $segment['group']['BrandName'], $order->details['segments']
-            )));
+            $brands = collect($order->details['segments'])->map(fn ($segment) => $segment['group']['BrandName'] ?? null)
+                ->filter(fn ($name) => is_string($name) && trim($name) !== '')->unique()->values();
+            if ($brands->isNotEmpty()) {
+                $order->BrandName = $brands->implode('، ');
+            }
         }
 
         return $order;

@@ -46,8 +46,9 @@ export function OrderBreakdown({ order, money }: { order: OrderCalculation; mone
     if (order.segments?.length) {
         return <>
             <OrderAmounts summary={order.summary} money={money} />
-            {order.segments.map(segment => <section key={segment.group.BrandID}>
-                <h4>{segment.group.BrandName}</h4>
+            {order.segments.map((segment, index) => <section key={segment.group?.BrandID ?? index}>
+                {segment.group?.BrandName && <h4>{segment.group.BrandName}</h4>}
+                {segment.group?.SupplierName && <p>تأمین‌کننده {segment.group.SupplierName}</p>}
                 <OrderBreakdown order={segment} money={money} />
             </section>)}
         </>;
@@ -88,10 +89,11 @@ export function OrderBreakdown({ order, money }: { order: OrderCalculation; mone
 }
 
 function OrderAmounts({ summary, money }: { summary: OrderCalculation['summary']; money: (value: string) => string }) {
+    const format = (value: string | undefined) => value != null && /^\d+$/.test(String(value)) ? money(value) : '—';
     return summary && <dl className="v-order-amounts">
-        <div><dt>جمع کالاها</dt><dd>{money(summary.GrossRial)}</dd></div>
-        <div><dt>تخفیف ردیف‌ها</dt><dd>{money(summary.LineDiscountRial)}</dd></div>
-        <div><dt>تخفیف کل سفارش</dt><dd>{money(summary.OrderDiscountRial)}</dd></div>
-        <div className="v-payable"><dt>مبلغ نهایی</dt><dd>{money(summary.PayableRial)}</dd></div>
+        <div><dt>جمع کالاها</dt><dd>{format(summary.GrossRial)}</dd></div>
+        <div><dt>تخفیف ردیف‌ها</dt><dd>{format(summary.LineDiscountRial)}</dd></div>
+        <div><dt>تخفیف کل سفارش</dt><dd>{format(summary.OrderDiscountRial)}</dd></div>
+        <div className="v-payable"><dt>مبلغ نهایی</dt><dd>{format(summary.PayableRial)}</dd></div>
     </dl>;
 }

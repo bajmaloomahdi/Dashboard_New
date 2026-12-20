@@ -49,8 +49,8 @@ test('visitor manifest uses a distinct standalone scope and installed icon dimen
     assert.equal(manifest.display, 'standalone');
     assert.equal(manifest.scope, '/visitor/');
     assert.equal(manifest.id, '/visitor/app');
-    assert.equal(manifest.name, 'سیستم سفارش‌گیری اقیانوس آبی');
-    assert.equal(manifest.short_name, 'اقیانوس آبی');
+    assert.equal(manifest.name, 'اکو سیستم اقیانوس آبی');
+    assert.equal(manifest.short_name, 'اکو سیستم اقیانوس آبی');
     assert.ok(manifest.start_url.startsWith(manifest.scope));
     for (const [file, size] of [['raga-192.png', 192], ['raga-512.png', 512]]) {
         assert.ok(manifest.icons.some(icon => icon.src === '/visitor-assets/' + file && icon.sizes === `${size}x${size}`));

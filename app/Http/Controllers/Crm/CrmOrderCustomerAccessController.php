@@ -46,6 +46,8 @@ class CrmOrderCustomerAccessController extends CrmApiController
             'roleIds.*' => 'integer|min:1|max:2147483647|distinct',
             'partyBrandIds' => 'present|list|max:500',
             'partyBrandIds.*' => 'integer|min:1|max:2147483647|distinct',
+            'categoryIds' => 'sometimes|array|list|max:500',
+            'categoryIds.*' => 'integer|min:1|max:2147483647|distinct',
             'version' => ['nullable', 'regex:/^0x[0-9a-f]{16}$/iD'],
             'editSettings' => 'sometimes|boolean',
             'customerRule' => 'sometimes|array',
@@ -54,13 +56,14 @@ class CrmOrderCustomerAccessController extends CrmApiController
         if ($creating) {
             $this->authorizeCrm(self::CREATE);
             if (! $this->userCan(self::TOGGLE)) {
+                abort_if(isset($input['categoryIds']), 403);
                 $input['active'] = false;
                 $input['editSettings'] = false;
                 unset($input['customerRule']);
             }
         } else {
             abort_unless($this->userCan(self::EDIT) || $this->userCan(self::TOGGLE), 403);
-            if (isset($input['customerRule'])) $this->authorizeCrm(self::EDIT);
+            if (isset($input['customerRule']) || isset($input['categoryIds'])) $this->authorizeCrm(self::EDIT);
         }
         $rule = isset($input['customerRule'])
             ? Validator::make([...$input['customerRule'], 'action' => 'SAVE', 'active' => true], $this->customerRuleValidation())->validate()
@@ -73,12 +76,13 @@ class CrmOrderCustomerAccessController extends CrmApiController
         $hash = $creating ? Hash::make($input['password']) : null;
 
         return $this->operation(fn () => DB::transaction(function () use ($input, $rule, $hash, $relationId) {
-            DB::selectResultSets('EXEC dbo.sp_Crm_SaveCommercialUserAccount ?,?,?,?,?,?,?,?,?,?,?,?', [
+            DB::selectResultSets('EXEC dbo.sp_Crm_SaveCommercialUserAccount ?,?,?,?,?,?,?,?,?,?,?,?'.(isset($input['categoryIds']) ? ',?' : ''), [
                 $this->actorId(), $relationId, $input['userId'] ?? null, $input['username'] ?? null, $hash,
                 (int) $input['active'], (int) $input['allBrands'], json_encode(array_map('intval', $input['roleIds']), JSON_THROW_ON_ERROR),
                 json_encode(array_map('intval', $input['partyBrandIds']), JSON_THROW_ON_ERROR), $input['version'] ?? null,
                 isset($input['editSettings']) ? (int) $input['editSettings'] : null,
                 $rule ? json_encode($rule, JSON_THROW_ON_ERROR) : null,
+                ...(isset($input['categoryIds']) ? [json_encode(array_map('intval', $input['categoryIds']), JSON_THROW_ON_ERROR)] : []),
             ]);
 
             return $this->readCommercialAccount($relationId, ! $this->userCan(self::VIEW));
@@ -135,17 +139,22 @@ class CrmOrderCustomerAccessController extends CrmApiController
             'roleIds.*' => 'required|integer|min:1|max:2147483647|distinct',
             'partyBrandIds' => 'present|list|max:500',
             'partyBrandIds.*' => 'required|integer|min:1|max:2147483647|distinct',
+            'categoryIds' => 'sometimes|array|list|max:500',
+            'categoryIds.*' => 'integer|min:1|max:2147483647|distinct',
             'version' => ['nullable', 'regex:/^0x[0-9a-f]{16}$/iD'],
             'editSettings' => 'sometimes|boolean',
         ]);
 
+        if (isset($input['categoryIds'])) $this->authorizeCrm(self::EDIT);
+
         return $this->operation(function () use ($relationId, $input) {
             $saved = DB::selectOne(
-                'EXEC dbo.sp_Crm_SaveCommercialOperatorAccess @Actor=?, @RelationID=?, @Active=?, @AllBrands=?, @RoleIDs=?, @PartyBrandIDs=?, @ExpectedVersion=?, @EditSettings=?',
+                'EXEC dbo.sp_Crm_SaveCommercialOperatorAccess @Actor=?, @RelationID=?, @Active=?, @AllBrands=?, @RoleIDs=?, @PartyBrandIDs=?, @ExpectedVersion=?, @EditSettings=?'.(isset($input['categoryIds']) ? ', @CategoryIDs=?' : ''),
                 [Auth::id(), $relationId, (int) $input['active'], (int) $input['allBrands'],
                     json_encode(array_map('intval', $input['roleIds']), JSON_THROW_ON_ERROR),
                     json_encode(array_map('intval', $input['partyBrandIds']), JSON_THROW_ON_ERROR),
-                    $input['version'] ?? null, isset($input['editSettings']) ? (int) $input['editSettings'] : null]
+                    $input['version'] ?? null, isset($input['editSettings']) ? (int) $input['editSettings'] : null,
+                    ...(isset($input['categoryIds']) ? [json_encode(array_map('intval', $input['categoryIds']), JSON_THROW_ON_ERROR)] : [])]
             );
 
             return ['version' => $saved->AccessVersion];
@@ -272,6 +281,7 @@ class CrmOrderCustomerAccessController extends CrmApiController
                 51302 => response()->json(['message' => 'دسترسی هم‌زمان تغییر کرده است. پنجره را دوباره باز کنید.'], 409),
                 51303 => response()->json(['message' => 'ابتدا دسترسی عملیاتی این فرد را در طرف‌حساب قبلی غیرفعال کنید.'], 409),
                 51304 => response()->json(['message' => 'نقش عملیاتی با نقش تجاری طرف‌حساب سازگار نیست.'], 422),
+                51306 => response()->json(['message' => 'گروه انتخاب‌شده نامعتبر، غیرفعال یا خارج از محدوده نماینده است.'], 422),
                 51305 => response()->json(['message' => 'برندهای منتخب باید از برندهای معتبر همین طرف‌حساب باشند.'], 422),
                 51702 => response()->json(['message' => $error->errorInfo[2] ?? 'تنظیمات حساب تجاری نامعتبر است.'], 422),
                 51703 => response()->json(['message' => 'حساب تغییر کرده است. پنجره را دوباره باز کنید.'], 409),

@@ -21,6 +21,7 @@ final class CommerceVisitorTest extends TestCase
         $this->get('/visitor/manifest.webmanifest')->assertOk()
             ->assertHeader('Content-Type', 'application/manifest+json; charset=UTF-8');
         $this->getJson('/visitor/catalog')->assertUnauthorized();
+        $this->getJson('/visitor/home-catalog')->assertUnauthorized();
         $this->getJson('/visitor/products/31/images')->assertUnauthorized();
     }
 
@@ -30,6 +31,7 @@ final class CommerceVisitorTest extends TestCase
         $this->signIn();
         $this->get('/visitor/app')->assertOk()->assertSee('blocked');
         $this->getJson('/visitor/catalog')->assertForbidden();
+        $this->getJson('/visitor/home-catalog')->assertForbidden();
         $this->getJson('/visitor/orders')->assertForbidden();
         $this->getJson('/visitor/products/10/offers')->assertForbidden();
         $this->getJson('/visitor/products/10/images')->assertForbidden();
@@ -74,6 +76,46 @@ final class CommerceVisitorTest extends TestCase
             'section' => 'featured', 'size' => 24, 'page' => 4, 'preview' => 1]);
         $this->getJson('/visitor/catalog?'.$filters)->assertOk()->assertJsonPath('items.0.HasGift', true)
             ->assertJsonPath('items.0.HasDiscount', false)->assertJsonPath('categories.0.ParentCategoryID', 21);
+    }
+
+    public function test_home_catalog_reads_shared_products_once_and_keeps_badges_in_the_featured_section(): void
+    {
+        $this->signIn(party: 54);
+        DB::shouldReceive('selectOne')->once()->with('EXEC dbo.sp_Crm_GetParty ?', [54])->andReturn((object) [
+            'PartyID' => 54, 'IsActive' => true, 'CooperationEndedAt' => null, 'CommercialRole' => 'CUSTOMER',
+            'TradeName' => 'آزمایشی', 'OfficialName' => 'آزمایشی',
+        ]);
+        DB::shouldReceive('selectResultSets')->once()->with(
+            'EXEC dbo.sp_GetCommerceShopCatalog ?,?,?,?,?,?,?,?,?', [null, '[]', '[]', 1, 24, 0, null, 42, 1]
+        )->andReturn([
+            [(object) ['InitialTotal' => 2, 'FeaturedTotal' => 2, 'RecentTotal' => 2]],
+            [(object) ['Section' => 'featured', 'Position' => 1, 'ProductID' => 31],
+                (object) ['Section' => 'featured', 'Position' => 2, 'ProductID' => 30],
+                (object) ['Section' => 'initial', 'Position' => 1, 'ProductID' => 30],
+                (object) ['Section' => 'initial', 'Position' => 2, 'ProductID' => 31],
+                (object) ['Section' => 'recent', 'Position' => 1, 'ProductID' => 31],
+                (object) ['Section' => 'recent', 'Position' => 2, 'ProductID' => 30]],
+            [(object) ['ProductID' => '30', 'Name' => 'کالا ۳۰'], (object) ['ProductID' => '31', 'Name' => 'کالا ۳۱', 'ImageID' => '77']],
+            [(object) ['ProductID' => '31', 'PackagingTypeID' => '3', 'Name' => 'بسته']],
+            [(object) ['BrandID' => '11', 'Name' => 'برند', 'HasLogo' => 1]],
+            [(object) ['ProductCategoryID' => '22', 'ParentCategoryID' => '21', 'DisplayName' => 'گروه']],
+        ]);
+        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetVisitorPackagingFactors ?', ['[30,31]'])->andReturn([
+            (object) ['ProductID' => 31, 'PackagingTypeID' => 3, 'BaseUnits' => '12'],
+        ]);
+        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetCommerceShopProductOffers ?,?,?', [null, '[31,30]', 42])->andReturn([
+            (object) ['ProductID' => 30, 'HasGift' => 0, 'HasDiscount' => 1],
+            (object) ['ProductID' => 31, 'HasGift' => 1, 'HasDiscount' => 1],
+        ]);
+        $home = $this->getJson('/visitor/home-catalog?party=999')->assertOk()
+            ->assertJsonPath('featured.items.0.HasGift', true)->assertJsonPath('featured.items.0.HasDiscount', true)
+            ->assertJsonPath('featured.items.1.HasGift', false)->assertJsonPath('featured.items.1.HasDiscount', true)
+            ->assertJsonPath('featured.items.0.units.0.BaseUnits', '12')->assertJsonPath('brands.0.LogoUrl', '/visitor/brands/11/logo')
+            ->assertJsonPath('categories.0.ParentCategoryID', 21)->assertJsonPath('recent.items.0.ImageID', 77)->json();
+        $this->assertSame([30,31], array_column($home['initial']['items'], 'ProductID'));
+        $this->assertSame([31,30], array_column($home['recent']['items'], 'ProductID'));
+        $this->assertArrayNotHasKey('HasGift', $home['initial']['items'][1]);
+        $this->assertArrayNotHasKey('HasDiscount', $home['recent']['items'][0]);
     }
 
     public function test_product_gallery_returns_only_images_with_the_primary_first(): void

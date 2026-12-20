@@ -1,8 +1,10 @@
 import { Head, Link, usePage } from '@inertiajs/react';
 import { Alert, Button, Card, Empty, List, Space } from 'antd';
 import axios from 'axios';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ShopLayout, { digits, useCompleteShopCart, useShopCart } from './ShopLayout';
+import { checkoutPendingMessage, validCheckoutReceipt, withCheckoutLock } from '../../Utils/checkoutReceipt';
+import { messageRequestId } from '../../Utils/messageRequestId';
 
 type Group = { BrandID: number; BrandName: string; SupplierName: string; ResponsibleName: string };
 type Line = { LineID: number; BrandID: number; ProductName: string; UnitName: string; Quantity: number; UnitPrice?: string | null };
@@ -13,7 +15,11 @@ type OfferResult = { group: Group; lines: Line[]; complete: boolean;
     summary: { GrossRial: string; LineDiscountRial: string; OrderDiscountRial: string; PayableRial: string } | null };
 type Calculation = { orders: OfferResult[]; quote: string | null; requestId: string };
 type Receipt = { OrderID: string; BrandName: string };
+type Confirmation = { input: string; data: Calculation; cart: ReturnType<typeof useShopCart> };
 const amount = (value: string | number) => digits.format(BigInt(value)) + ' ریال';
+function readConfirmation(key: string): Confirmation | null {
+    try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; }
+}
 
 function CheckoutContents() {
     const cart = useShopCart();
@@ -28,8 +34,11 @@ function CheckoutContents() {
     const [retry, setRetry] = useState(0);
     const input = JSON.stringify({ items: JSON.parse(items), payment: cart.payment, notes: cart.notes });
     const storageKey = 'raga-shop-confirmation:' + shopAccount;
+    const confirmationKey = storageKey + ':pending';
     const [calculated, setCalculated] = useState<{ input: string; data: Calculation }>();
     const [pending, setPending] = useState<'calculate' | 'confirm'>();
+    const [recovery, setRecovery] = useState(() => readConfirmation(confirmationKey));
+    const inFlight = useRef(false);
     const [receipt, setReceipt] = useState<Receipt[]>([]);
     const quote = calculated?.input === input ? calculated.data : undefined;
 
@@ -39,29 +48,87 @@ function CheckoutContents() {
             if (saved?.input === input) setCalculated(saved);
         } catch { /* Storage may be unavailable. */ }
     }, [storageKey, input]);
+    useEffect(() => {
+        setRecovery(readConfirmation(confirmationKey));
+        const sync = (event: StorageEvent) => {
+            if (event.key === confirmationKey || event.key === null) setRecovery(readConfirmation(confirmationKey));
+        };
+        window.addEventListener('storage', sync);
+        return () => window.removeEventListener('storage', sync);
+    }, [confirmationKey]);
 
     async function submit(action: 'calculate' | 'confirm') {
-        if (pending || action === 'confirm' && !quote?.quote) return;
+        if (inFlight.current) return;
+        inFlight.current = true;
         setPending(action);
         setError('');
+        let attempt: Confirmation | null = null;
         try {
             const headers = { Accept: 'application/json' };
             if (action === 'calculate') {
-                const { data } = await axios.post<Calculation>('/shop/checkout/calculate', JSON.parse(input), { headers });
+                const requestId = await withCheckoutLock(confirmationKey, () => {
+                    const shared = readConfirmation(confirmationKey);
+                    if (shared) { setRecovery(shared); setError(checkoutPendingMessage); return null; }
+                    const saved = readConfirmation(storageKey);
+                    const id = saved?.input === input ? saved.data.requestId : messageRequestId();
+                    const draft = { input, data: { requestId: id, quote: null, orders: [] } };
+                    try { localStorage.setItem(storageKey, JSON.stringify(draft)); }
+                    catch { setError('ذخیرهٔ شناسهٔ سفارش در حافظهٔ مرورگر ممکن نشد.'); return null; }
+                    return id;
+                });
+                if (!requestId) return;
+                const { data } = await axios.post<Calculation>('/shop/checkout/calculate', { ...JSON.parse(input), requestId }, { headers });
                 const next = { input, data };
-                setCalculated(next);
-                try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Optional recovery. */ }
+                await withCheckoutLock(confirmationKey, () => {
+                    const shared = readConfirmation(confirmationKey);
+                    if (shared) { setRecovery(shared); return; }
+                    setCalculated(next);
+                    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Confirm requires persistent storage. */ }
+                });
             } else {
+                attempt = await withCheckoutLock(confirmationKey, () => {
+                    const shared = readConfirmation(confirmationKey);
+                    if (shared) return shared;
+                    if (!quote?.quote || !quote.requestId) return null;
+                    const next = { input, data: quote, cart };
+                    // Persist the precise request before sending it, including across reloads or tabs.
+                    try { localStorage.setItem(confirmationKey, JSON.stringify(next)); }
+                    catch { setError('ذخیرهٔ شناسهٔ سفارش در حافظهٔ مرورگر ممکن نشد.'); return null; }
+                    return next;
+                });
+                if (!attempt) return;
+                setRecovery(attempt);
                 const { data } = await axios.post<{ orders: Receipt[] }>('/shop/checkout/confirm', {
-                    ...JSON.parse(input), quote: quote?.quote, requestId: quote?.requestId,
-                }, { headers });
+                    ...JSON.parse(attempt.input), quote: attempt.data.quote, requestId: attempt.data.requestId,
+                }, { headers, timeout: 30_000 });
+                if (!validCheckoutReceipt(data?.orders)) { setError(checkoutPendingMessage); return; }
+                const completed = attempt;
+                await withCheckoutLock(confirmationKey, () => {
+                    if (readConfirmation(confirmationKey)?.data.requestId !== completed.data.requestId) return;
+                    completeCart?.(completed.cart);
+                    localStorage.removeItem(confirmationKey);
+                    localStorage.removeItem(storageKey);
+                });
+                setRecovery(readConfirmation(confirmationKey));
                 setReceipt(data.orders);
-                completeCart?.(cart);
-                try { localStorage.removeItem(storageKey); } catch { /* Optional recovery. */ }
             }
         } catch (err) {
-            setError(axios.isAxiosError(err) && err.response?.data?.message || 'عملیات سفارش انجام نشد.');
+            if (attempt && axios.isAxiosError(err) && err.response?.status === 409) {
+                const rejected = attempt;
+                await withCheckoutLock(confirmationKey, () => {
+                    if (readConfirmation(confirmationKey)?.data.requestId === rejected.data.requestId) {
+                        localStorage.removeItem(confirmationKey);
+                        localStorage.setItem(storageKey, JSON.stringify({ input: rejected.input,
+                            data: { requestId: rejected.data.requestId, quote: null, orders: [] } }));
+                    }
+                });
+                setRecovery(readConfirmation(confirmationKey));
+                setCalculated(undefined);
+            }
+            setError(axios.isAxiosError(err) && err.response?.data?.message
+                || (attempt ? checkoutPendingMessage : 'عملیات سفارش انجام نشد.'));
         } finally {
+            inFlight.current = false;
             setPending(undefined);
         }
     }
@@ -90,7 +157,7 @@ function CheckoutContents() {
             description={<Space direction="vertical">
                 {receipt.map((order) => <div key={order.OrderID}>{order.BrandName} · سفارش {order.OrderID}</div>)}
                 <Link href="/shop/orders">سفارش‌های من</Link>
-            </Space>} /> : !cart.lines.length ? <Empty description="سبد خرید خالی است." /> :
+            </Space>} /> : !cart.lines.length && !recovery ? <Empty description="سبد خرید خالی است." /> :
             <Space direction="vertical" size="middle" style={{ width: '100%', textAlign: 'start' }}>
                 <Card loading={loading} title="خلاصه سبد">
                     <p>نحوه پرداخت {cart.payment === 'CASH' ? 'نقدی' : cart.payment === 'NON_CASH' ? 'غیرنقدی' : 'انتخاب نشده'}</p>
@@ -123,9 +190,10 @@ function CheckoutContents() {
                     </>}
                     {!order.complete && <Alert type="warning" showIcon message="محاسبه مالی ناقص است." />}
                 </Card>)}
-                {result && <Space wrap>
-                    <Button type="primary" disabled={!cart.payment || !!pending} loading={pending === 'calculate'} onClick={() => void submit('calculate')}>محاسبه نهایی</Button>
-                    <Button disabled={!quote?.quote || !!pending} loading={pending === 'confirm'} onClick={() => void submit('confirm')}>تأیید و ثبت سفارش‌ها</Button>
+                {recovery && <Alert type="info" showIcon message={checkoutPendingMessage} />}
+                {(result || recovery) && <Space wrap>
+                    <Button type="primary" disabled={!cart.payment || !!pending || !!recovery} loading={pending === 'calculate'} onClick={() => void submit('calculate')}>محاسبه نهایی</Button>
+                    <Button disabled={(!recovery && !quote?.quote) || !!pending} loading={pending === 'confirm'} onClick={() => void submit('confirm')}>{recovery ? 'بررسی نتیجهٔ ثبت' : 'تأیید و ثبت سفارش‌ها'}</Button>
                 </Space>}
             </Space>}
     </div>;

@@ -92,7 +92,13 @@ class DiscountController
         return $this->call($request, 'GetCommerceDiscountDocument', [$document], function ($sets) {
             abort_unless(isset($sets[0][0]), 404);
 
-            return ['document' => $sets[0][0], 'rules' => $this->decode($sets[1], ['Products', 'Types', 'Activities', 'RuleBrands', 'RuleCategories'])];
+            $rules = $this->decode($sets[1], ['Products', 'Types', 'Activities', 'RuleBrands', 'RuleCategories', 'RuleSuppliers']);
+            foreach ($rules as $rule) {
+                if (isset($rule->MinAmount)) {
+                    $rule->MinAmount = (string) $rule->MinAmount;
+                }
+            }
+            return ['document' => $sets[0][0], 'rules' => $rules];
         });
     }
 
@@ -115,6 +121,7 @@ class DiscountController
         $data = $request->validate([
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|distinct',
             'categories' => 'sometimes|list|max:100', 'categories.*' => 'integer|min:1|distinct',
+            'suppliers' => 'sometimes|list|max:100', 'suppliers.*' => 'integer|min:1|distinct',
             'version' => 'required|integer|min:1', 'appliesTo' => 'required|in:LINE,ORDER',
             'brand' => 'nullable|integer|min:1', 'payment' => 'nullable|in:CASH,NON_CASH',
             'minQuantity' => 'nullable|integer|min:1', 'minAmount' => 'nullable|integer|min:1',
@@ -130,9 +137,13 @@ class DiscountController
             $this->json(array_map('intval', $data['products'])), $this->json(array_map('intval', $data['types'])),
             $this->json(array_map('intval', $data['activities'])),
         ];
-        if (isset($data['brands']) || isset($data['categories'])) {
-            $arguments[] = $this->json(array_map('intval', $data['brands'] ?? []));
-            $arguments[] = $this->json(array_map('intval', $data['categories'] ?? []));
+        if (isset($data['brands']) || isset($data['categories']) || isset($data['suppliers'])) {
+            $hasBrandOrCategory = isset($data['brands']) || isset($data['categories']);
+            $arguments[] = $hasBrandOrCategory ? $this->json(array_map('intval', $data['brands'] ?? [])) : null;
+            $arguments[] = $hasBrandOrCategory ? $this->json(array_map('intval', $data['categories'] ?? [])) : null;
+            if (isset($data['suppliers'])) {
+                $arguments[] = $this->json(array_map('intval', $data['suppliers']));
+            }
         }
 
         return $this->call($request, 'SaveCommerceDiscountRule', $arguments);
@@ -164,25 +175,37 @@ class DiscountController
         $data = $request->validate([
             'search' => 'nullable|string|max:150', 'category' => 'nullable|integer|min:1',
             'brand' => 'nullable|integer|min:1', 'includeSelected' => 'sometimes|boolean',
+            'includeSuppliers' => 'sometimes|boolean',
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|distinct',
             'categories' => 'sometimes|list|max:100', 'categories.*' => 'integer|min:1|distinct',
+            'suppliers' => 'sometimes|list|max:100', 'suppliers.*' => 'integer|min:1|distinct',
             'selected' => 'sometimes|list|max:500', 'selected.*' => 'integer|min:1',
         ]);
 
         $arguments = [
             $data['search'] ?? null, $data['category'] ?? null, $this->json($data['selected'] ?? []),
         ];
-        if (isset($data['brands']) || isset($data['categories'])) {
+        if (isset($data['brands']) || isset($data['categories']) || isset($data['suppliers']) || !empty($data['includeSuppliers'])) {
             $arguments[] = $data['brand'] ?? null;
             $arguments[] = (int) ($data['includeSelected'] ?? false);
             $arguments[] = $this->json(array_map('intval', $data['brands'] ?? []));
             $arguments[] = $this->json(array_map('intval', $data['categories'] ?? []));
+            if (isset($data['suppliers']) || !empty($data['includeSuppliers'])) {
+                $arguments[] = isset($data['suppliers']) ? $this->json(array_map('intval', $data['suppliers'])) : null;
+                $arguments[] = (int) ($data['includeSuppliers'] ?? false);
+            }
         } elseif (isset($data['brand']) || !empty($data['includeSelected'])) {
             $arguments[] = $data['brand'] ?? null;
             $arguments[] = (int) ($data['includeSelected'] ?? false);
         }
 
-        return $this->call($request, 'GetCommerceDiscountLookups', $arguments, fn ($sets) => array_combine(['products', 'categories', 'brands', 'types', 'activities', 'units'], $sets));
+        return $this->call($request, 'GetCommerceDiscountLookups', $arguments, function ($sets) use ($data) {
+            $keys = ['products', 'categories', 'brands', 'types', 'activities', 'units'];
+            if (!empty($data['includeSuppliers'])) {
+                $keys[] = 'suppliers';
+            }
+            return array_combine($keys, $sets);
+        });
     }
 
     public function preview(Request $request)

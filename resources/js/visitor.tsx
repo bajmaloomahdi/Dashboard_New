@@ -18,6 +18,7 @@ import { AccountPassword } from './Visitor/AccountPassword';
 import { useVisitorNotifications } from './Visitor/NotificationPrompt';
 import { ProductGallery } from './Visitor/ProductGallery';
 import { observeIdleSession, registerIdleHttpClient, type IdleSessionState } from './Utils/idleSession';
+import { checkoutPendingMessage, validCheckoutReceipt, withCheckoutLock as withDraftLock } from './Utils/checkoutReceipt';
 
 const OrderHistoryPanel = lazy(() => import('./Visitor/OrderHistoryPanel').catch(() => ({
     default: () => <section className="v-panel">
@@ -37,6 +38,7 @@ type PutLine = (line: DraftLine, delta?: number) => void;
 type Draft = { lines: DraftLine[]; payment: string; requestId?: string };
 const emptyDraft: Draft = { lines: [], payment: '' };
 type Catalog = { items: Product[]; brands: Brand[]; categories: Category[]; categoryOptions?: Category[]; total: number };
+type HomeCatalog = Pick<Catalog, 'brands' | 'categories'> & Record<'initial' | 'featured' | 'recent', Pick<Catalog, 'items' | 'total'>>;
 type OfferTerms = { RuleID: number; PaymentMethod?: 'CASH' | 'NON_CASH'; RestrictedCustomer: boolean };
 type ProductOffers = {
     gifts: (OfferTerms & { Scope: string; Method: string; PurchaseUnit: string; GiftUnit: string; GiftProduct: string;
@@ -45,7 +47,7 @@ type ProductOffers = {
         Tiers: { Threshold: string; DiscountValue: string }[] })[];
 };
 type Calculation = { quote: string | null; requestId: string; orders: Result[] };
-type ReceiptOrder = Pick<Order, 'OrderID' | 'BrandName' | 'OperationalSellerName' | 'PayableRial' | 'ItemCount'> & {
+type ReceiptOrder = Pick<Order, 'OrderID' | 'BrandName' | 'OperationalSellerName' | 'SupplierName' | 'PayableRial' | 'ItemCount'> & {
     GrossRial?: string; LineDiscountRial?: string; OrderDiscountRial?: string; GiftLineCount?: number; GiftSummary?: string;
 };
 type Notification = { MessageID: number; Subject: string; IsRead: boolean };
@@ -84,13 +86,10 @@ function save(key: string, value: unknown) {
 function clear(key: string) {
     try { localStorage.removeItem(key); } catch { /* Storage is optional for drafts. */ }
 }
-function withDraftLock<T>(key: string, action: () => T): Promise<T> {
-    return navigator.locks ? navigator.locks.request(key, action) : Promise.resolve(action());
-}
 function readApi<T>(path: string, params?: object, signal?: AbortSignal) {
     return api.get<T>('/visitor/' + path, { params, signal }).then(({ data }) => data);
 }
-function useRead<T>(path: string | null, params: object = {}, delay = 0, paused = false) {
+function useRead<T>(path: string | null, params: object = {}, delay = 0, paused = false, refreshOnVisible = false) {
     const key = JSON.stringify(params);
     const [state, set] = useState<{ key: string; data?: T; error?: string }>({ key: '' });
     const [retry, setRetry] = useState(0);
@@ -111,6 +110,14 @@ function useRead<T>(path: string | null, params: object = {}, delay = 0, paused 
         }, delay);
         return () => { window.clearTimeout(timer); request.abort(); };
     }, [path, key, token, delay, paused]);
+    useEffect(() => {
+        if (!path || paused || !refreshOnVisible) return;
+        const refresh = () => {
+            if (document.visibilityState === 'visible') setRetry(value => value + 1);
+        };
+        document.addEventListener('visibilitychange', refresh);
+        return () => document.removeEventListener('visibilitychange', refresh);
+    }, [path, paused, refreshOnVisible]);
     return { ...(state.key === token ? state : {}), loading: !paused && !!path && state.key !== token, retry: () => setRetry(value => value + 1) };
 }
 
@@ -409,20 +416,20 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
         ? (showRecentCustomers ? 'customers/recent' : 'customers') : null, {
         ...(showRecentCustomers ? {} : { search: customerSearch }),
     }, showRecentCustomers ? 0 : 240);
-    const browseCatalog = (tab === 'home' && !receipt.length) || tab === 'products';
+    const browseCatalog = tab === 'products';
     const catalog = useRead<Catalog>(boot.mode !== 'blocked' && (!operator || (tab === 'products' && scope))
         && browseCatalog ? 'catalog' : null, operator
         ? { ...scope, search, page, size: 24, offer: offer || undefined,
             ...(buying ? { category: category || undefined } : { ...filters, allBrands: filters.brands.length ? undefined : 1 }) }
-        : tab === 'home' ? { size: 2 }
-            : { ...filters, search, page, size: 24, section }, tab === 'home' ? 0 : 220, !online);
+        : { ...filters, search, page, size: 24, section }, 220, !online, !operator);
     const showHome = boot.mode === 'customer' && tab === 'home' && !receipt.length;
-    const featured = useRead<Catalog>(showHome ? 'catalog' : null, { section: 'featured', preview: 1 }, 0, !online);
-    const recent = useRead<Catalog>(showHome ? 'catalog' : null, { section: 'recent', preview: 1 }, 0, !online);
+    const homeCatalog = useRead<HomeCatalog>(showHome ? 'home-catalog' : null, {}, 0, !online, true);
     const marketerHistory = marketer;
     const pagedHistory = marketerHistory || !operator;
     const history = useRead<Order[] | OrderHistoryPage>(tab === 'orders' && online && boot.mode !== 'blocked' ? 'orders' : null,
-        pagedHistory ? { operation, page: orderPage, ...(receiptOrderIds.length ? { orderIds: receiptOrderIds } : {
+        pagedHistory ? { operation, page: orderPage, ...(receiptOrderIds.length ? {
+            orderIds: receiptOrderIds, ...(!operator && !boot.managedCustomer ? { receiptOnly: 1 } : {}),
+        } : {
             search: orderSearch, status: orderStatus || undefined,
             sellers: !operator && orderSeller ? [orderSeller] : undefined,
             from: orderDates.from ?? undefined, through: orderDates.through ?? undefined,
@@ -443,8 +450,28 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
         : tab === 'products' ? listingTitle : navigation.find(entry => entry.id === tab)?.title ?? appName;
     useEffect(() => { document.title = pageTitle === appName ? appName : pageTitle + ' | ' + appName; }, [pageTitle]);
     useEffect(() => {
-        if (catalog.data) setFacets({ brands: catalog.data.brands, categories: catalog.data.categoryOptions ?? catalog.data.categories });
-    }, [catalog.data]);
+        if (catalog.data) {
+            const available = { brands: catalog.data.brands, categories: catalog.data.categoryOptions ?? catalog.data.categories };
+            setFacets(available);
+            if (marketer || boot.mode === 'customer') {
+                const next = { brands: filters.brands.filter(id => available.brands.some(row => row.BrandID === id)),
+                    categories: filters.categories.filter(id => available.categories.some(row => row.ProductCategoryID === id)) };
+                if (next.brands.length !== filters.brands.length || next.categories.length !== filters.categories.length) {
+                    setFilters(next);
+                    setPage(1);
+                }
+            }
+        } else if (marketer && catalog.error) {
+            setFacets({ brands: [], categories: [] });
+            if (filters.brands.length || filters.categories.length) {
+                setFilters(emptyFilters);
+                setPage(1);
+            }
+        }
+    }, [catalog.data, catalog.error, marketer, filters]);
+    useEffect(() => {
+        if (homeCatalog.data) setFacets({ brands: homeCatalog.data.brands, categories: homeCatalog.data.categories });
+    }, [homeCatalog.data]);
 
     useEffect(() => {
         function network() { setOnline(navigator.onLine); }
@@ -570,6 +597,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                     {receipt.map(order => <article className="v-totals" key={order.OrderID}>
                         <h3>{order.OperationalSellerName || order.BrandName} · سفارش {order.OrderID}</h3>
                         <p>{order.BrandName} · {digits.format(order.ItemCount ?? 0)} قلم · ثبت‌شده</p>
+                        {order.SupplierName && <p>تأمین‌کننده‌ها {order.SupplierName}</p>}
                         {order.GrossRial && <p>مبلغ سفارش {rial(order.GrossRial)}</p>}
                         {order.LineDiscountRial && order.OrderDiscountRial && <p>تخفیف {rial(
                             (BigInt(order.LineDiscountRial) + BigInt(order.OrderDiscountRial)).toString())}</p>}
@@ -587,19 +615,26 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                 {tab === 'home' && !operator && !receipt.length && <>
                     {boot.banners.length ? <BannerCarousel banners={boot.banners} onCatalog={() => openCatalog()} />
                         : <section className="v-promo"><div className="v-promo-fallback">
-                            {catalog.data?.items.find(product => product.ImageID)
-                                ? <div className="v-promo-product">{catalog.data.items.filter(product => product.ImageID).slice(0, 2).map(product =>
+                            {homeCatalog.data?.initial.items.find(product => product.ImageID)
+                                ? <div className="v-promo-product">{homeCatalog.data.initial.items.filter(product => product.ImageID).slice(0, 2).map(product =>
                                     <Picture key={product.ProductID} id={product.ProductID} image={product.ImageID} name={product.Name} />)}</div>
                                 : <GiftOutlined />}
                             <h2>خرید عمده</h2><button className="v-outline" onClick={() => openCatalog()}>مشاهده کالاها</button>
                         </div></section>}
-                    <BrandRail brands={facets.brands} onSelect={id => openCatalog({ ...emptyFilters, brands: [id] })} onAll={() => openCatalog()} />
-                    <HomeCategories categories={facets.categories}
-                        select={id => openCatalog({ ...emptyFilters, categories: [id] })} />
-                    <HomeProducts section="featured" items={featured.data?.items ?? []} onAll={() => openCatalog(emptyFilters, 'featured')}
-                        onProduct={setProductDetail} add={put} locked={locked} lines={lines} />
-                    <HomeProducts section="recent" items={recent.data?.items ?? []} onAll={() => openCatalog(emptyFilters, 'recent')}
-                        onProduct={setProductDetail} add={put} locked={locked} lines={lines} />
+                    {homeCatalog.loading && <p role="status" className="v-empty">در حال دریافت کالاها…</p>}
+                    {homeCatalog.error && <section className="v-panel" role="alert"><p>{homeCatalog.error}</p>
+                        <button className="v-outline" onClick={homeCatalog.retry}>تلاش مجدد</button></section>}
+                    {homeCatalog.data && (homeCatalog.data.initial.total === 0
+                        ? <p className="v-empty" role="status">در حال حاضر کالای قابل سفارش برای شما وجود ندارد.</p>
+                        : <>
+                            <BrandRail brands={homeCatalog.data.brands} onSelect={id => openCatalog({ ...emptyFilters, brands: [id] })} onAll={() => openCatalog()} />
+                            <HomeCategories categories={homeCatalog.data.categories}
+                                select={id => openCatalog({ ...emptyFilters, categories: [id] })} />
+                            <HomeProducts section="featured" items={homeCatalog.data.featured.items} onAll={() => openCatalog(emptyFilters, 'featured')}
+                                onProduct={setProductDetail} add={put} locked={locked} lines={lines} />
+                            <HomeProducts section="recent" items={homeCatalog.data.recent.items} onAll={() => openCatalog(emptyFilters, 'recent')}
+                                onProduct={setProductDetail} add={put} locked={locked} lines={lines} />
+                        </>)}
                 </>}
                 {picker && !receipt.length && <section className="v-panel">
                     <h2>{buying ? 'خرید از تأمین‌کننده' : tab === 'home' ? 'ثبت سفارش جدید' : 'انتخاب مشتری'}</h2>
@@ -895,6 +930,10 @@ function CartSession({ storageKey, customer, scope, online, tab, go, openAllProd
             const { data } = await api.post<{ orders: ReceiptOrder[] }>('/visitor/confirm', {
                 ...JSON.parse(attempt.input), quote: attempt.quote, requestId: attempt.requestId,
             }, { timeout: 30_000 });
+            if (!validCheckoutReceipt(data?.orders)) {
+                if (isCurrent.current) setError(checkoutPendingMessage);
+                return;
+            }
             const completed = attempt;
             const next = await withDraftLock(draftKey, () => {
                 const latest = load(draftKey, emptyDraft);
@@ -919,7 +958,7 @@ function CartSession({ storageKey, customer, scope, online, tab, go, openAllProd
                 });
                 if (isCurrent.current) { setPending(load<Pending | null>(confirmKey, null)); setPreview(undefined); }
             }
-            if (isCurrent.current) setError(errors(error));
+            if (isCurrent.current) setError(attempt && axios.isAxiosError(error) && !error.response ? checkoutPendingMessage : errors(error));
         } finally {
             inFlight.current = false;
             if (isCurrent.current) setBusy(false);

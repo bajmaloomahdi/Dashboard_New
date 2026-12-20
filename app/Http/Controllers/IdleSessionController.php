@@ -12,7 +12,7 @@ final class IdleSessionController extends Controller
     {
         $state = $request->attributes->get(IdleSession::ATTRIBUTE);
         if ($request->isMethod('POST')) {
-            $input = $request->validate(['activityAge' => 'sometimes|integer|min:0|max:900']);
+            $input = $request->validate(['activityAge' => 'sometimes|integer|min:0|max:'.$idle->timeoutSeconds()]);
             $state = $idle->touch($state['token'], (int) ($input['activityAge'] ?? 0));
         }
         if ($state['expiresAt'] <= $state['serverTime']) {

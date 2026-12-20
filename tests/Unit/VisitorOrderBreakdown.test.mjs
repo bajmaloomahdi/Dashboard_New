@@ -13,6 +13,15 @@ new Function('require', 'module', 'exports', code)(createRequire(import.meta.url
 const { OrderBreakdown, payableForAllBrands } = compiled.exports;
 const render = order => renderToStaticMarkup(React.createElement(OrderBreakdown, { order, money: value => `${value} ریال` }));
 
+test('historical segments display stored suppliers and tolerate missing fields', () => {
+    const markup = render({ segments: [{ group: { BrandID: 1, BrandName: 'برند اول', SupplierName: 'تأمین‌کننده الف' } },
+        { group: { BrandID: 2, SupplierName: 'تأمین‌کننده ب' }, summary: { PayableRial: '100' } }, {}] });
+    assert.match(markup, /تأمین‌کننده الف/);
+    assert.match(markup, /تأمین‌کننده ب/);
+    assert.match(markup, /100 ریال/);
+    assert.doesNotMatch(markup, /undefined ریال/);
+});
+
 test('displays the SQL Server discount on the correct brand-local line', () => {
     const markup = render({
         complete: true,

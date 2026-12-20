@@ -64,7 +64,7 @@ class CommerceProductsTest extends TestCase
     {
         $this->signIn();
         DB::shouldReceive('selectResultSets')->once()
-            ->with('EXEC dbo.sp_GetCommerceProducts ?,?,?,?,?,?,?,?,?,?', ['001', '7', null, null, '0', '2', '20', 'code', 1, null])
+            ->with('EXEC dbo.sp_GetCommerceProducts ?,?,?,?,?,?,?,?,?,?,?', ['001', '7', null, null, '0', '2', '20', 'code', 1, null, 41])
             ->andReturn([[(object) ['Total' => 42]], [(object) ['ProductID' => 53]]]);
 
         $this->getJson('/commerce/products/data?search=001&party=7&active=0&page=2&size=20&sort=code&descending=1')
@@ -75,14 +75,14 @@ class CommerceProductsTest extends TestCase
     {
         $this->signIn();
         DB::shouldReceive('selectResultSets')->once()
-            ->with('EXEC dbo.sp_GetCommerceProducts ?,?,?,?,?,?,?,?,?,?', [
+            ->with('EXEC dbo.sp_GetCommerceProducts ?,?,?,?,?,?,?,?,?,?,?', [
                 null, null, null, null, null, '1', '10', 'name', 0,
-                '{"code":"007","name":"sample","party":["7","8"],"active":["0","1"]}',
+                '{"code":"007","name":"sample","party":["7","8"],"active":["0","1"],"orderability":["BASE_PRICE_MISSING","LEGACY_RELATIONSHIP"]}', 41,
             ])
             ->andReturn([[(object) ['Total' => 2]], []]);
 
         $query = 'page=1&size=10&sort=name&descending=0&filters[code]=007&filters[name]=sample&filters[party][0]=7&filters[party][1]=8';
-        $this->getJson('/commerce/products/data?' . $query . '&filters[active][0]=0&filters[active][1]=1')
+        $this->getJson('/commerce/products/data?' . $query . '&filters[active][0]=0&filters[active][1]=1&filters[orderability][0]=BASE_PRICE_MISSING&filters[orderability][1]=LEGACY_RELATIONSHIP')
             ->assertOk()->assertJsonPath('total', 2);
         $this->getJson('/commerce/products/data?' . $query . '&filters[active][0]=2')
             ->assertUnprocessable()->assertJsonValidationErrors('filters.active.0');
@@ -92,7 +92,7 @@ class CommerceProductsTest extends TestCase
     {
         $this->signIn();
         DB::shouldReceive('selectResultSets')->once()
-            ->with('EXEC dbo.sp_GetCommerceProductLookups ?,?,?', [null, '7', '8'])
+            ->with('EXEC dbo.sp_GetCommerceProductLookups ?,?,?,?', [null, '7', '8', 41])
             ->andReturn([[], [], [(object) ['value' => 32, 'label' => 'کرم دست']], []]);
         DB::shouldReceive('select')->once()
             ->with('EXEC dbo.sp_Crm_GetProductCategories @SearchText = ?, @IsActive = ?', [null, 1])
@@ -136,7 +136,7 @@ class CommerceProductsTest extends TestCase
             ->with('EXEC dbo.sp_UserGridColumnPreferences_Get ?, ?', [41, 'commerce.products.list'])
             ->andReturn((object) ['VisibilityJson' => '{"code":{"visible":false,"width":130},"name":true}', 'SchemaVersion' => 3]);
         $this->getJson($path)->assertOk()->assertJsonPath('required.0', 'name')
-            ->assertJsonPath('visibility.code', false)->assertJsonPath('widths.code', 130)
+            ->assertJsonPath('visibility.code', false)->assertJsonPath('widths.code', 130)->assertJsonPath('columns.orderability', 'وضعیت سفارش‌گیری')->assertJsonMissingPath('visibility.orderability')
             ->assertJsonPath('order.0', 'code');
         $this->putJson($path, ['version' => null, 'visibility' => ['name' => false]])
             ->assertUnprocessable()->assertJsonValidationErrors('visibility');

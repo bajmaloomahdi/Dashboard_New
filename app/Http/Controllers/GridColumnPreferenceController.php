@@ -29,7 +29,7 @@ class GridColumnPreferenceController extends CrmApiController
             'required' => ['name'],
             'columns' => [
                 'row' => 'ردیف', 'code' => 'کد کالا', 'name' => 'نام کالا', 'supplier' => 'تأمین‌کننده',
-                'brand' => 'برند', 'category' => 'گروه', 'active' => 'وضعیت', 'actions' => 'عملیات',
+                'brand' => 'برند', 'category' => 'گروه', 'active' => 'وضعیت', 'orderability' => 'وضعیت سفارش‌گیری', 'actions' => 'عملیات',
             ],
         ],
         'commerce.received-orders.list' => [

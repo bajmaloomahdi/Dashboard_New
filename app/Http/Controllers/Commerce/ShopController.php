@@ -288,6 +288,7 @@ class ShopController
     private function checkoutRules(): array
     {
         return [
+            'preview' => 'missing', 'PreviewDocumentID' => 'missing', 'previewDocumentId' => 'missing', 'previewDocumentID' => 'missing',
             'items' => 'required|list|min:1|max:500',
             'items.*' => 'required|array:productId,unitId,quantity',
             'items.*.productId' => 'required|integer|min:1|max:2147483647',

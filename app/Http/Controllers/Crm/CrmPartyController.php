@@ -396,6 +396,24 @@ class CrmPartyController extends CrmApiController
         }
     }
 
+    public function resolveLegacyCommercialBrands(Request $request, int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_MANAGE);
+        $input = $request->validate([
+            'mode' => 'required|in:PREVIEW,APPLY',
+            'expectedRole' => 'required_if:mode,APPLY|nullable|in:SUPPLIER,SALES_AGENT,CUSTOMER',
+            'selection' => 'required|list|min:1|max:500',
+            'selection.*' => 'required|array:partyBrandId,version',
+            'selection.*.partyBrandId' => 'required|integer|min:1|max:2147483647|distinct',
+            'selection.*.version' => ['required', 'regex:/^0x[0-9a-fA-F]{16}$/D'],
+        ]);
+        try {
+            return $this->runCrm(fn () => ['items' => $this->parties->resolveLegacyCommercialBrands($partyId, $input, $this->actorId())]);
+        } catch (\Illuminate\Database\QueryException $error) {
+            return $this->commercialBrandError($error);
+        }
+    }
+
     public function commercialBrandsDelete(Request $request, int $partyId, int $partyBrandId)
     {
         $this->authorizeCrm(CrmDeleteController::PERM_DELETE);

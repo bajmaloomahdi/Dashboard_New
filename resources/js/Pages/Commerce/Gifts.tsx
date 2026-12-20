@@ -1,3 +1,4 @@
+import OrderSimulator, { type RulePreview } from './OrderSimulator';
 import { DocumentFilterHeader, emptyDocumentFilters, type DocumentFilterOptions } from './DocumentFilterHeader';
 import { GiftOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
@@ -81,11 +82,12 @@ function PersianDate({ value, onChange, label, optional }: {
                 onClick={(event) => { event.stopPropagation(); onChange?.(''); }}>×</Button> : undefined} />} />;
 }
 
-export default function Gifts({ permissions }: { permissions: string[] }) {
+export default function Gifts({ permissions, canSimulate = false }: { permissions: string[]; canSimulate?: boolean }) {
     const canEdit = permissions.includes('COMMERCE_GIFT_EDIT');
     const [documents, setDocuments] = useState<GiftDocument[]>([]);
     const [models, setModels] = useState<Model[]>([]);
     const [detail, setDetail] = useState<Detail>();
+    const [rulePreview, setRulePreview] = useState<RulePreview>();
     const [editor, setEditor] = useState<'header' | 'model' | 'rule'>();
     const [ruleId, setRuleId] = useState<number>();
     const [savedSuppliers, setSavedSuppliers] = useState<RuleSupplier[]>([]);
@@ -287,6 +289,9 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
             {modalHolder}{toastHolder}
             <PageHeader title="جوایز فروش" icon={<GiftOutlined />} />
             {error && <Alert type="error" showIcon message={error} />}
+            {rulePreview && <Modal open width="min(1320px, 96vw)" title="تست قوانین بخشنامه" footer={<Button onClick={() => setRulePreview(undefined)}>بازگشت به بخشنامه</Button>} maskClosable={false} onCancel={() => setRulePreview(undefined)}>
+                <OrderSimulator preview={rulePreview} />
+            </Modal>}
             {detail ? <Card title="بخشنامه جوایز" extra={<Button disabled={busy} onClick={() => setDetail(undefined)}>بازگشت به فهرست</Button>}>
                 <Steps current={1} size="small" items={[{ title: 'سربرگ بخشنامه' }, { title: 'شرایط اجرا' }]} />
                 <Space wrap style={{ margin: '16px 0' }}>
@@ -297,6 +302,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                     {draft && <Button disabled={busy} onClick={() => openHeader(detail.document)}>ویرایش سربرگ</Button>}
                 </Space>
                 <div style={{ marginBottom: 12 }}><Space wrap>
+                    {canSimulate && detail.document.Status === 'DRAFT' && <Button onClick={() => setRulePreview({ kind: 'gift', document: detail.document.DocumentID })}>تست تمام قوانین برگه</Button>}
                     {draft && <Button type="primary" icon={<PlusOutlined />} disabled={busy} onClick={() => openRule()}>افزودن قانون</Button>}
                     {(['APPROVED', 'CANCELLED'] as const).filter((status) => status === 'APPROVED'
                         ? detail.document.Status === 'DRAFT' && permissions.includes('COMMERCE_GIFT_APPROVE')
@@ -321,6 +327,7 @@ export default function Gifts({ permissions }: { permissions: string[] }) {
                     { title: 'وضعیت', render: (_, row) => <Tag color={toBool(row.IsActive) ? 'green' : undefined}>{toBool(row.IsActive) ? 'فعال' : 'غیرفعال'}</Tag> },
                     { title: 'عملیات', render: (_, row) => <Space wrap>
                         <Button size="small" disabled={busy} onClick={() => void run(() => showRuleDetails(row))}>جزئیات</Button>
+                        {canSimulate && detail.document.Status === 'DRAFT' && <Button size="small" onClick={() => setRulePreview({ kind: 'gift', document: detail.document.DocumentID, rule: row.RuleID })}>تست قانون</Button>}
                         {draft && <>
                         <Button size="small" disabled={busy} onClick={() => openRule(row)}>ویرایش</Button>
                         <Button size="small" danger disabled={busy} onClick={() => modal.confirm({

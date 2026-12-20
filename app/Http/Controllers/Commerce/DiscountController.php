@@ -17,6 +17,7 @@ class DiscountController
         abort_unless(in_array('COMMERCE_DISCOUNT_VIEW', $permissions, true), 403);
 
         return Inertia::render('Commerce/Discounts', [
+            'canSimulate' => array_diff(OrderSimulatorController::REQUIRED_PERMISSIONS, $permissions) === [],
             'permissions' => array_values(array_filter($permissions, fn ($code) => str_starts_with($code, 'COMMERCE_DISCOUNT_'))),
         ]);
     }

@@ -767,6 +767,8 @@ Route::middleware('auth')->group(function () {
             ->whereNumber('partyId')->name('parties.commercial-brands.index');
         Route::post('parties/{partyId}/commercial-brands', [CrmPartyController::class, 'commercialBrandsStore'])
             ->whereNumber('partyId')->name('parties.commercial-brands.store');
+        Route::post('parties/{partyId}/commercial-brands/resolve-legacy', [CrmPartyController::class, 'resolveLegacyCommercialBrands'])
+            ->whereNumber('partyId')->name('parties.commercial-brands.resolve-legacy');
         Route::post('parties/{partyId}/commercial-brands/{partyBrandId}/delete', [CrmPartyController::class, 'commercialBrandsDelete'])
             ->whereNumber('partyId')->whereNumber('partyBrandId')->name('parties.commercial-brands.delete');
         Route::get('parties/{partyId}/customer-market', [CrmPartyController::class, 'customerMarketAssociations'])->whereNumber('partyId');

@@ -22,44 +22,47 @@ class ProductController
             'edit' => ProductAccess::hasGrant($user, ProductAccess::EDIT),
             'deleteFile' => ProductAccess::hasGrant($user, ProductAccess::DELETE_FILE),
             'manageShop' => ProductAccess::hasGrant($user, ProductAccess::MANAGE_SHOP),
+            'resolveBrand' => ProductAccess::hasGrant($user, 'CRM_MANAGE_PARTIES'),
         ]]);
     }
 
     public function index(Request $request)
     {
-        $this->actor($request);
+        $actor = $this->actor($request);
         $input = $request->validate([
             'search' => 'nullable|string|max:200',
             'party' => 'nullable|integer|min:1', 'brand' => 'nullable|integer|min:1',
             'category' => 'nullable|integer|min:1', 'active' => 'nullable|boolean',
             'page' => 'required|integer|min:1', 'size' => 'required|integer|between:10,100',
             'sort' => 'required|in:name,code,supplier,brand,category,active', 'descending' => 'required|boolean',
-            'filters' => 'sometimes|array:code,name,party,brand,category,active',
+            'filters' => 'sometimes|array:code,name,party,brand,category,active,orderability',
             'filters.code' => 'nullable|string|max:200', 'filters.name' => 'nullable|string|max:200',
             'filters.party' => 'sometimes|list|max:100', 'filters.party.*' => 'integer|min:1|distinct',
             'filters.brand' => 'sometimes|list|max:100', 'filters.brand.*' => 'integer|min:1|distinct',
             'filters.category' => 'sometimes|list|max:100', 'filters.category.*' => 'integer|min:1|distinct',
             'filters.active' => 'sometimes|list|max:2', 'filters.active.*' => 'integer|in:0,1|distinct',
+            'filters.orderability' => 'sometimes|list|max:8',
+            'filters.orderability.*' => 'string|distinct|in:READY,LEGACY_RELATIONSHIP,INVALID_RELATIONSHIP,PRODUCT_INACTIVE,BRAND_INACTIVE,SUPPLIER_INACTIVE,PACKAGING_MISSING,BASE_PRICE_MISSING',
         ]);
-        $sets = DB::selectResultSets('EXEC dbo.sp_GetCommerceProducts ?,?,?,?,?,?,?,?,?,?', [
+        $sets = $this->write(fn () => DB::selectResultSets('EXEC dbo.sp_GetCommerceProducts ?,?,?,?,?,?,?,?,?,?,?', [
             $input['search'] ?? null, $input['party'] ?? null, $input['brand'] ?? null,
             $input['category'] ?? null, $input['active'] ?? null, $input['page'], $input['size'],
             $input['sort'], (int) $input['descending'],
-            isset($input['filters']) ? json_encode($input['filters'], JSON_THROW_ON_ERROR) : null,
-        ]);
+            isset($input['filters']) ? json_encode($input['filters'], JSON_THROW_ON_ERROR) : null, $actor,
+        ]));
         return ['total' => (int) $sets[0][0]->Total, 'items' => $sets[1]];
     }
 
     public function lookups(Request $request)
     {
-        $this->actor($request);
+        $actor = $this->actor($request);
         $input = $request->validate([
             'search' => 'nullable|string|max:150', 'party' => 'nullable|integer|min:1',
             'partyBrand' => 'nullable|integer|min:1',
         ]);
-        [$parties, $brands, $categories, $filterBrands] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProductLookups ?,?,?', [
-            $input['search'] ?? null, $input['party'] ?? null, $input['partyBrand'] ?? null,
-        ]);
+        [$parties, $brands, $categories, $filterBrands] = $this->write(fn () => DB::selectResultSets('EXEC dbo.sp_GetCommerceProductLookups ?,?,?,?', [
+            $input['search'] ?? null, $input['party'] ?? null, $input['partyBrand'] ?? null, $actor,
+        ]));
         if ($categories !== []) {
             $paths = collect(DB::select('EXEC dbo.sp_Crm_GetProductCategories @SearchText = ?, @IsActive = ?', [null, 1]))
                 ->pluck('Path', 'ProductCategoryID');
@@ -87,20 +90,20 @@ class ProductController
 
     public function show(Request $request, int $product)
     {
-        $this->actor($request);
-        return $this->details($product);
+        $actor = $this->actor($request);
+        return $this->details($product, $actor);
     }
 
-    private function details(int $product): array
+    private function details(int $product, int $actor): array
     {
-        [$products, $levels] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
+        [$products, $levels, $orderability] = $this->write(fn () => DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?,?', [$product, $actor]));
         abort_if($products === [], 404);
         $files = array_map(static function ($file) {
             unset($file->StorageKey);
             return $file;
         }, DB::select('EXEC dbo.sp_GetCommerceProductFiles ?', [$product]));
         $visibility = DB::selectOne('EXEC dbo.sp_GetCommerceProductShopVisibility ?', [$product]);
-        return ['product' => $products[0], 'levels' => $levels, 'files' => $files, 'shopVisibility' => [
+        return ['product' => $products[0], 'orderability' => $orderability[0] ?? null, 'levels' => $levels, 'files' => $files, 'shopVisibility' => [
             'featured' => (bool) $visibility?->ShowInShopFeatured,
             'recent' => (bool) $visibility?->ShowInShopRecent,
         ]];
@@ -234,7 +237,7 @@ class ProductController
     private function afterChange(Request $request, int $product): array
     {
         return ProductAccess::hasGrant($request->user(), ProductAccess::VIEW)
-            ? $this->details($product)
+            ? $this->details($product, (int) $request->user()->getAuthIdentifier())
             : ['success' => true];
     }
 

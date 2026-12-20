@@ -1,6 +1,7 @@
+import { LegacyBrandResolutionModal, type LegacyBrandSelection } from '../Crm/Parties/LegacyBrandResolutionModal';
 import { AppstoreOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Alert, Button, Card, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, message } from 'antd';
+import { Typography, Alert, Button, Card, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, message } from 'antd';
 import Table from '../../Components/GridTable';
 import type { TableProps } from 'antd';
 import axios from 'axios';
@@ -19,7 +20,30 @@ registerIdleHttpClient(api);
 const number = new Intl.NumberFormat('fa-IR');
 
 type Option = { value: number; label: string };
-type Row = {
+const orderabilityLabels = {
+    READY: 'آماده سفارش از نظر شرایط عمومی', LEGACY_RELATIONSHIP: 'ارتباط تجاری تعیین تکلیف نشده',
+    INVALID_RELATIONSHIP: 'ارتباط تجاری نامعتبر', PRODUCT_INACTIVE: 'کالا غیرفعال', BRAND_INACTIVE: 'برند غیرفعال',
+    SUPPLIER_INACTIVE: 'تأمین‌کننده غیرفعال', PACKAGING_MISSING: 'فاقد بسته‌بندی مجاز', BASE_PRICE_MISSING: 'فاقد قیمت پایه معتبر',
+} as const;
+type OrderabilityCode = keyof typeof orderabilityLabels;
+type Orderability = {
+    OrderabilityStatus: OrderabilityCode; CatalogEligible: boolean | number; ProductInactive: boolean | number;
+    SupplierInactive: boolean | number; BrandInactive: boolean | number; LegacyRelationship: boolean | number;
+    InvalidRelationship: boolean | number; PackagingMissing: boolean | number; BasePriceMissing: boolean | number;
+};
+const orderabilityFlags: [keyof Omit<Orderability, 'OrderabilityStatus' | 'CatalogEligible'>, OrderabilityCode][] = [
+    ['ProductInactive', 'PRODUCT_INACTIVE'], ['SupplierInactive', 'SUPPLIER_INACTIVE'], ['BrandInactive', 'BRAND_INACTIVE'],
+    ['LegacyRelationship', 'LEGACY_RELATIONSHIP'], ['InvalidRelationship', 'INVALID_RELATIONSHIP'],
+    ['PackagingMissing', 'PACKAGING_MISSING'], ['BasePriceMissing', 'BASE_PRICE_MISSING'],
+];
+function OrderabilityStatus({ value }: { value?: Partial<Orderability> | null }) {
+    if (!value?.OrderabilityStatus) return <span>—</span>;
+    const code = value.OrderabilityStatus;
+    const issues = orderabilityFlags.filter(([key]) => toBool(value[key] ?? false));
+    return <Space size={2} wrap><Tag color={code === 'READY' ? 'green' : code === 'BASE_PRICE_MISSING' || code === 'LEGACY_RELATIONSHIP' ? 'orange' : 'red'}>{orderabilityLabels[code]}</Tag>
+        {issues.length > 1 && <Tag>+{number.format(issues.length - 1)} مانع دیگر</Tag>}</Space>;
+}
+type Row = Partial<Orderability> & {
     ProductID: number; ProductCode: string; Name: string; SupplierName: string;
     BrandName?: string; CategoryName?: string; IsActive: boolean | number;
 };
@@ -37,10 +61,14 @@ type Detail = {
     levels: Level[];
     files: ProductFile[];
     shopVisibility: { featured: boolean; recent: boolean };
+    orderability?: Orderability | null;
 };
-type Lookups = { parties: Option[]; brands: Option[]; categories: Option[]; filterBrands: Option[] };
-type ProductAccess = { create: boolean; edit: boolean; deleteFile: boolean; manageShop: boolean };
-type SelectionKey = 'party' | 'brand' | 'category' | 'active';
+type BrandOption = Option & { BrandID?: number; CommercialRelationship?: 'SUPPLIER' | 'SALES_AGENT' | 'CUSTOMER' | null; CommercialVersion?: string;
+    CommercialRole?: string | null; LinkActive?: boolean; BrandActive?: boolean; SupplierActive?: boolean; CooperationEndedAt?: string | null;
+    Selectable?: boolean; CanManageRelationship?: boolean };
+type Lookups = { parties: Option[]; brands: BrandOption[]; categories: Option[]; filterBrands: Option[] };
+type ProductAccess = { create: boolean; edit: boolean; deleteFile: boolean; manageShop: boolean; resolveBrand?: boolean };
+type SelectionKey = 'party' | 'brand' | 'category' | 'active' | 'orderability';
 type Filters = { code?: string; name?: string } & Partial<Record<SelectionKey, string[]>>;
 type SortKey = 'name' | 'code' | 'supplier' | 'brand' | 'category' | 'active';
 const emptyLookups: Lookups = { parties: [], brands: [], categories: [], filterBrands: [] };
@@ -55,18 +83,19 @@ function problem(error: unknown) {
     return 'عملیات انجام نشد. دوباره تلاش کنید.';
 }
 
-function useLookups(search: string, party?: number, brand?: number) {
-    const [state, setState] = useState({ data: emptyLookups, failed: false });
+function useLookups(search: string, party?: number, brand?: number, revision = 0) {
+    const [state, setState] = useState({ data: emptyLookups, failed: false, key: '' });
+    const key = JSON.stringify([party, brand, revision]);
     useEffect(() => {
         const abort = new AbortController();
         const timer = setTimeout(() => {
             api.get<Lookups>(endpoint + '/lookups', { params: { search: search || undefined, party, partyBrand: brand }, signal: abort.signal })
-                .then(({ data }) => { if (!abort.signal.aborted) setState({ data, failed: false }); })
+                .then(({ data }) => { if (!abort.signal.aborted) setState({ data, failed: false, key }); })
                 .catch(() => { if (!abort.signal.aborted) setState((old) => ({ ...old, failed: true })); });
         }, 200);
         return () => { clearTimeout(timer); abort.abort(); };
-    }, [search, party, brand]);
-    return state;
+    }, [search, party, brand, revision, key]);
+    return { ...state, ready: state.key === key && !state.failed };
 }
 
 export default function Products({ access }: { access: ProductAccess }) {
@@ -143,6 +172,9 @@ export default function Products({ access }: { access: ProductAccess }) {
         { title: selectionHeader('گروه', 'category', reference.data.categories), dataIndex: 'CategoryName', ...sortable('category') },
         { title: selectionHeader('وضعیت', 'active', [{ value: 1, label: 'فعال' }, { value: 0, label: 'غیرفعال' }]), ...sortable('active'),
             render: (_, row) => <Tag color={toBool(row.IsActive) ? 'green' : undefined}>{toBool(row.IsActive) ? 'فعال' : 'غیرفعال'}</Tag> },
+        { title: <FilterHeader label="وضعیت سفارش‌گیری"><MultiSelectFilterInput label="وضعیت سفارش‌گیری" value={filters.orderability}
+            options={Object.entries(orderabilityLabels).map(([value, label]) => ({ value, label }))} onChange={values => filter('orderability', values)} /></FilterHeader>,
+            key: 'orderability', width: 220, render: (_, row) => <OrderabilityStatus value={row} /> },
         { title: 'عملیات', key: 'actions', render: (_, row) => <Button disabled={opening} onClick={() => void open(row.ProductID)}>{access.edit ? 'ویرایش' : 'جزئیات'}</Button> },
     ];
     const columnSettings = useGridColumnSettings('commerce.products.list', columns.map((column) => String(column.key)));
@@ -164,7 +196,7 @@ export default function Products({ access }: { access: ProductAccess }) {
             </Space>
             {(error || reference.failed) && <Alert type="error" showIcon message={error || 'دریافت گزینه‌های فیلتر انجام نشد.'} />}
             <Table rowKey="ProductID" loading={loading} columns={applyGridColumnSettings(columns, columnSettings)} dataSource={rows.items}
-                size="middle" tableLayout="fixed" scroll={{ x: 1050 }}
+                size="middle" tableLayout="fixed" scroll={{ x: 1270 }}
                 pagination={{ current: query.page, pageSize: query.size, total: rows.total, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100] }}
                 onChange={(pagination, _, sorter, extra) => {
                     const sort = Array.isArray(sorter) ? sorter[0] : sorter;
@@ -190,7 +222,12 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
     const [search, setSearch] = useState('');
     const party = Form.useWatch('SupplierPartyID', form);
     const brand = Form.useWatch('PartyBrandID', form);
-    const lookups = useLookups(search, party, brand);
+    const [lookupRevision, refreshLookups] = useState(0);
+    const [legacyPreview, setLegacyPreview] = useState<LegacyBrandSelection[]>();
+    const lookups = useLookups(search, party, brand, lookupRevision);
+    const brandOption = lookups.ready ? lookups.data.brands.find(option => Number(option.value) === Number(brand)) : undefined;
+    const legacy = !!brandOption && brandOption.CommercialRelationship === null;
+    const invalidBrand = !!brandOption && (!toBool(brandOption.LinkActive ?? false) || !toBool(brandOption.BrandActive ?? false) || !toBool(brandOption.SupplierActive ?? false) || !!brandOption.CooperationEndedAt || (!legacy && brandOption.CommercialRelationship !== 'SUPPLIER'));
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [feedback, holder] = message.useMessage();
@@ -218,8 +255,12 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
     const selected = detail?.product;
     const partyOptions = selected ? [{ value: Number(selected.SupplierPartyID), label: selected.SupplierName }] : lookups.data.parties;
     return <Modal open title={id ? (access.edit ? 'ویرایش کالا' : 'جزئیات کالا') : 'تعریف کالای جدید'} onCancel={() => { if (!busy) onClose(); }}
-        width={760} footer={<Button disabled={busy} onClick={onClose}>بستن</Button>}>
+        width={760} maskClosable={!legacyPreview} keyboard={!legacyPreview} footer={<Button disabled={busy} onClick={onClose}>بستن</Button>}>
         {holder}
+        {legacyPreview && party && <LegacyBrandResolutionModal partyId={Number(party)} selection={legacyPreview} onClose={() => setLegacyPreview(undefined)} onResolved={() => {
+            refreshLookups(value => value + 1);
+            if (id) void api.get<Detail>(endpoint + '/' + id).then(({ data }) => accept(data)).catch(failure => setError(problem(failure)));
+        }} />}
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 10 }} />}
         <Tabs activeKey={tab} onChange={setTab} items={[
             { key: 'main', label: 'اطلاعات اصلی', forceRender: true, children: <Form form={form} layout="vertical" disabled={busy || !canSave} initialValues={initial ? {
@@ -237,11 +278,25 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
                 <Form.Item name="MinimumPurchaseQuantity" label="کف تعداد خرید (عدد)">
                     <InputNumber min={1} max={2147483647} precision={0} placeholder="اختیاری" />
                 </Form.Item>
-                <Form.Item name="PartyBrandID" label="برند"><Select disabled={!party} options={lookups.data.brands} showSearch optionFilterProp="label" allowClear
+                <Form.Item name="PartyBrandID" label="برند"><Select disabled={!party} options={lookups.data.brands.map(option => ({ ...option, disabled: option.Selectable !== undefined && !toBool(option.Selectable) }))} showSearch optionFilterProp="label" allowClear
                     onChange={() => form.setFieldValue('ProductCategoryID', undefined)} /></Form.Item>
+                {brand && !lookups.ready && <Typography.Text type="secondary">در حال بررسی ارتباط تجاری برند…</Typography.Text>}
+                {brand && lookups.ready && !brandOption && <Alert type="error" showIcon message="ارتباط برند با تأمین‌کننده معتبر نیست." />}
+                {legacy && <Alert type="warning" showIcon message="ارتباط تجاری این برند با تأمین‌کننده تعیین تکلیف نشده است. تا زمان تعیین تکلیف، این کالا در کاتالوگ سفارش‌گیری ویزیتور نمایش داده نمی‌شود."
+                    action={access.resolveBrand && canSave && toBool(brandOption?.CanManageRelationship ?? false) && brandOption?.CommercialVersion ?
+                        <Button size="small" onClick={() => setLegacyPreview([{ partyBrandId: Number(brandOption.value), version: brandOption.CommercialVersion! }])}>تعیین تکلیف ارتباط برند</Button> : undefined} />}
+                {invalidBrand && <Alert type="error" showIcon message="ارتباط برند، برند یا تأمین‌کننده فعال و معتبر نیست." />}
+                {brandOption && !legacy && !invalidBrand && <Tag color="green">ارتباط تجاری معتبر تأمین‌کننده</Tag>}
                 <Form.Item name="ProductCategoryID" label="گروه"><Select options={lookups.data.categories} showSearch optionFilterProp="label" allowClear /></Form.Item>
                 <Form.Item name="Description" label="توضیحات"><Input.TextArea rows={3} maxLength={2000} /></Form.Item>
                 <Form.Item name="IsActive" label="فعال" valuePropName="checked"><Switch /></Form.Item>
+                {detail?.orderability && <Alert type={detail.orderability.OrderabilityStatus === 'READY' ? 'success' : 'warning'} showIcon style={{ marginBottom: 10 }}
+                    message={<Space wrap>وضعیت سفارش‌گیری کالای ثبت‌شده <OrderabilityStatus value={detail.orderability} /></Space>}
+                    description={<Space direction="vertical" size={4}>
+                        {orderabilityFlags.filter(([key]) => toBool(detail.orderability![key])).map(([, code]) => <span key={code}>{orderabilityLabels[code]}</span>)}
+                        <span>{toBool(detail.orderability.CatalogEligible) ? 'از نظر عمومی در دامنه قابل نمایش ویزیتور است.' : 'مانع عمومی نمایش در کاتالوگ ویزیتور وجود دارد.'} {toBool(detail.orderability.BasePriceMissing) && 'نبود قیمت پایه به‌تنهایی مانع نمایش کالا نیست.'}</span>
+                        <span>محدودیت‌های اختصاصی مشتری و ویزیتور هنگام سفارش‌گیری بررسی می‌شوند.</span>
+                    </Space>} />}
                 {selected && <div style={{ marginBottom: 12 }}>
                     <div>ایجاد · {selected.CreatedByName ?? '—'} · <bdi>{gregorianToJalaliDateTimeDisplay(selected.CreatedAt)}</bdi></div>
                     <div>آخرین ویرایش · {selected.UpdatedAt ? <>{selected.UpdatedByName ?? '—'} · <bdi>{gregorianToJalaliDateTimeDisplay(selected.UpdatedAt)}</bdi></> : 'ثبت نشده'}</div>

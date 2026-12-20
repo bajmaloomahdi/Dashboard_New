@@ -1,3 +1,4 @@
+import OrderSimulator, { type RulePreview } from './OrderSimulator';
 import { DocumentFilterHeader, emptyDocumentFilters, type DocumentFilterOptions } from './DocumentFilterHeader';
 import { Head } from '@inertiajs/react';
 import { PercentageOutlined } from '@ant-design/icons';
@@ -59,7 +60,7 @@ type Preview = { discounts: { RuleID: number; DocumentID: number; ModelVersionID
     summary: { GrossRial: string; LineDiscountRial: string; OrderDiscountRial: string; PayableRial: string }[] };
 const empty: Lookup = { products: [], categories: [], brands: [], types: [], activities: [], units: [] };
 
-export default function Discounts({ permissions }: { permissions: string[] }) {
+export default function Discounts({ permissions, canSimulate = false }: { permissions: string[]; canSimulate?: boolean }) {
     const can = (permission: string) => permissions.includes('COMMERCE_DISCOUNT_' + permission);
     const [form] = Form.useForm();
     const [preview] = Form.useForm();
@@ -67,6 +68,7 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
     const [models, setModels] = useState<Model[]>([]);
     const [documents, setDocuments] = useState<Document[]>([]);
     const [detail, setDetail] = useState<Detail>();
+    const [rulePreview, setRulePreview] = useState<RulePreview>();
     const [editor, setEditor] = useState<'header' | 'model' | 'rule'>();
     const [ruleId, setRuleId] = useState<number>();
     const [savedSuppliers, setSavedSuppliers] = useState<RuleSupplier[]>([]);
@@ -241,11 +243,15 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
             {holder}
             <PageHeader title="تخفیفات فروش" icon={<PercentageOutlined />} />
             {error && <Alert type="error" showIcon closable onClose={() => setError('')} message={error} />}
+            {rulePreview && <Modal open width="min(1320px, 96vw)" title="تست قوانین بخشنامه" footer={<Button onClick={() => setRulePreview(undefined)}>بازگشت به بخشنامه</Button>} maskClosable={false} onCancel={() => setRulePreview(undefined)}>
+                <OrderSimulator preview={rulePreview} />
+            </Modal>}
             {detail ? <Card title={detail.document.Description} extra={<Button onClick={() => setDetail(undefined)}>بازگشت به فهرست</Button>}>
                 <Space wrap style={{ marginBottom: 16 }}>
                     <Tag>{statuses[detail.document.Status]}</Tag>
                     {jalali(detail.document.StartsOn)} تا {jalali(detail.document.EndsOn)}
                     {detail.document.Notes}
+                    {canSimulate && detail.document.Status === 'DRAFT' && <Button onClick={() => setRulePreview({ kind: 'discount', document: detail.document.DocumentID })}>تست تمام قوانین برگه</Button>}
                     {draft && <><Button onClick={openHeader}>ویرایش سربرگ</Button><Button type="primary" onClick={() => openRule()}>افزودن قانون</Button></>}
                     {detail.document.Status === 'DRAFT' && can('APPROVE') && <Button onClick={() => confirm('بخشنامه تأیید شود؟', async () => {
                         await api.post(path + '/status', { status: 'APPROVED' }); await loadDocument(detail.document.DocumentID); refresh((n) => n + 1);
@@ -265,6 +271,7 @@ export default function Discounts({ permissions }: { permissions: string[] }) {
                     { title: 'وضعیت', render: (_, row) => toBool(row.IsActive) ? 'فعال' : 'غیرفعال' },
                     { title: 'عملیات', render: (_, row) => <Space wrap>
                         <Button size="small" disabled={busy} onClick={() => void run(() => showRuleDetails(row))}>جزئیات</Button>
+                        {canSimulate && detail.document.Status === 'DRAFT' && <Button size="small" onClick={() => setRulePreview({ kind: 'discount', document: detail.document.DocumentID, rule: row.RuleID })}>تست قانون</Button>}
                         {draft && <><Button size="small" onClick={() => openRule(row)}>ویرایش</Button>
                         <Button danger size="small" onClick={() => confirm('قانون حذف شود؟', async () => {
                             await api.delete(path + '/rules/' + row.RuleID); await loadDocument(detail.document.DocumentID);

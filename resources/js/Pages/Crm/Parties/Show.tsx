@@ -1,3 +1,4 @@
+import LegacyBrandResolutionActions from './LegacyBrandResolutionModal';
 import ProjectEventsTab from '../../Projects/ProjectEventsTab';
 import RecordHistoryPanel from '../../../Components/Crm/RecordHistoryPanel';
 import { useState } from 'react';
@@ -320,6 +321,7 @@ export default function CrmPartyShow() {
             {activeTab === 'brands' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     {isCustomer ? <>
+                        <LegacyBrandResolutionActions partyId={currentParty.PartyID} links={commercialBrands} canManage={canManage} onResolved={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
                         <Card style={STYLES.card} size="small">
                             <CustomerProductConfiguration key={`market-${currentParty.PartyID}`} partyId={currentParty.PartyID} purchase={false} canManage={canManage}
                                 onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />

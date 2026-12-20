@@ -1,3 +1,4 @@
+import LegacyBrandResolutionActions, { LegacyBrandResolutionModal, type LegacyBrandSelection } from './LegacyBrandResolutionModal';
 import { useState } from 'react';
 import { Alert, Button, Checkbox, Form, Modal, Select, Space, Tag, Typography } from 'antd';
 import { CheckCircleOutlined, DeleteOutlined, EditOutlined, PlusOutlined, StopOutlined } from '@ant-design/icons';
@@ -35,6 +36,7 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
     const [brands, setBrands] = useState<Option[]>([]);
     const [counties, setCounties] = useState<Record<number, Option[]>>({});
     const [editing, setEditing] = useState<BrandLink | null>();
+    const [legacyPreview, setLegacyPreview] = useState<LegacyBrandSelection[]>();
     const [brandId, setBrandId] = useState<number>();
     const [areas, setAreas] = useState<Area[]>([]);
     const [directSales, setDirectSales] = useState(false);
@@ -121,6 +123,8 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
                     {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => void open(null)} disabled={!relationship || busy}>{isCustomer ? 'افزودن برند' : 'افزودن ارتباط تجاری'}</Button>}
                 </Space>
             </div>
+            <LegacyBrandResolutionActions partyId={party.PartyID} links={links} canManage={canManage} onResolved={onChanged} />
+            {legacyPreview && <LegacyBrandResolutionModal partyId={party.PartyID} selection={legacyPreview} onClose={() => setLegacyPreview(undefined)} onResolved={onChanged} />}
             {editing === undefined && error && <Alert type="error" showIcon message={error} />}
             {canManage && !relationship && <Typography.Text type="secondary">برای مدیریت ارتباط تجاری، نقش تجاری طرف‌حساب را مشخص کنید.</Typography.Text>}
             <Table rowKey="PartyBrandID" size="small" pagination={false} scroll={{ x: 'max-content' }} dataSource={filters.filtered} columns={[
@@ -148,7 +152,7 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
                     const active = toBool(link.IsActive);
                     const canChangeStatus = canManage && !!link.CommercialRelationship && link.CommercialRelationship === relationship;
                     return <Space size={4} wrap>
-                        {canManage && <Button size="small" type="link" icon={<EditOutlined />} disabled={!relationship || busy} onClick={() => void open(link)}>{link.CommercialRelationship ? 'ویرایش' : 'تعیین تکلیف'}</Button>}
+                        {canManage && <Button size="small" type="link" icon={<EditOutlined />} disabled={!relationship || busy} onClick={() => link.CommercialRelationship ? void open(link) : setLegacyPreview([{ partyBrandId: Number(link.PartyBrandID), version: link.CommercialVersion }])}>{link.CommercialRelationship ? 'ویرایش' : 'تعیین تکلیف'}</Button>}
                         {canChangeStatus && <Confirmation
                             title={`${active ? 'غیرفعال‌سازی' : 'فعال‌سازی مجدد'} ارتباط «${link.BrandName}»؟`}
                             description={active && !isCustomer ? 'دسترسی سفارش‌گیری مربوط به همین ارتباط متوقف می‌شود. سوابق و اطلاعات تحلیلی محفوظ می‌مانند.' : 'وضعیت این ارتباط تغییر می‌کند.'}

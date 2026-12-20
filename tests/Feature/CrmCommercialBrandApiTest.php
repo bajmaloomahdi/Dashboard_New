@@ -27,6 +27,53 @@ class CrmCommercialBrandApiTest extends TestCase
         ])->assertForbidden();
     }
 
+    public function test_typed_brand_cannot_be_resolved_as_legacy_and_orderability_filter_reports_all_issues(): void
+    {
+        $this->actingAs(User::findOrFail(2));
+        $tag = 'Brand orderability '.bin2hex(random_bytes(6));
+        $supplier = (int) $this->postJson('/crm/parties', [
+            'partyNature' => 'INDIVIDUAL', 'officialName' => $tag, 'commercialRole' => 'SUPPLIER',
+        ])->assertOk()->json('partyId');
+        $brand = (int) $this->postJson('/crm/brands', ['name' => $tag])->assertOk()->json('brandId');
+        $link = $this->postJson("/crm/parties/{$supplier}/commercial-brands", [
+            'brandId' => $brand, 'relationship' => 'SUPPLIER', 'directSales' => true,
+        ])->assertOk()->json();
+        $product = (int) DB::selectOne('EXEC dbo.sp_SaveCommerceProduct NULL,?,?,?,NULL,NULL,NULL,?,NULL,1,2', [$supplier, $tag, $tag, $link['partyBrandId']])->ProductID;
+        DB::statement("EXEC dbo.sp_SetCommerceProductPackaging ?,NULL,0,'[]',2", [$product]);
+        $this->getJson('/commerce/products/'.$product)->assertOk()
+            ->assertJsonPath('orderability.OrderabilityStatus', 'PACKAGING_MISSING');
+        $status = DB::selectOne('SELECT * FROM dbo.fn_CommerceProductOrderability(?)', [$product]);
+        $this->assertSame(1, (int) $status->PackagingMissing);
+        $this->assertSame(1, (int) $status->BasePriceMissing);
+        $this->assertSame(0, (int) $status->CatalogEligible);
+        // Both issue filters must find the same product even when only one is its primary status.
+        foreach (['PACKAGING_MISSING', 'BASE_PRICE_MISSING'] as $issue) {
+            $this->getJson('/commerce/products/data?'.http_build_query([
+                'search' => $tag, 'page' => 1, 'size' => 10, 'sort' => 'name', 'descending' => 0, 'filters' => ['orderability' => [$issue]],
+            ]))->assertOk()->assertJsonPath('total', 1)->assertJsonPath('items.0.ProductID', (string) $product);
+        }
+        foreach (range(1, 11) as $index) {
+            DB::selectOne('EXEC dbo.sp_SaveCommerceProduct NULL,?,?,?,NULL,NULL,NULL,?,NULL,1,2', [$supplier, $tag.'-'.str_pad((string) $index, 2, '0', STR_PAD_LEFT), $tag.' '.$index, $link['partyBrandId']]);
+        }
+        foreach ([[], ['orderability' => ['BASE_PRICE_MISSING']]] as $filters) {
+            $query = ['search' => $tag, 'size' => 10, 'sort' => 'code', 'descending' => 1, 'filters' => $filters];
+            $firstPage = $this->getJson('/commerce/products/data?'.http_build_query($query + ['page' => 1]))->assertOk()->assertJsonPath('total', 12)->assertJsonCount(10, 'items')->json('items');
+            $secondPage = $this->getJson('/commerce/products/data?'.http_build_query($query + ['page' => 2]))->assertOk()->assertJsonPath('total', 12)->assertJsonCount(2, 'items')->json('items');
+            $codes = array_column([...$firstPage, ...$secondPage], 'ProductCode');
+            $sorted = $codes;
+            rsort($sorted, SORT_STRING);
+            $this->assertSame($sorted, $codes);
+            $this->assertCount(12, array_unique($codes));
+        }
+        $selection = [['partyBrandId' => (int) $link['partyBrandId'], 'version' => $link['version']]];
+        $path = "/crm/parties/{$supplier}/commercial-brands/resolve-legacy";
+        $this->postJson($path, ['mode' => 'PREVIEW', 'selection' => $selection])->assertOk()->assertJsonPath('items.0.ReasonCode', 'ALREADY_TYPED');
+        $this->postJson($path, ['mode' => 'APPLY', 'expectedRole' => 'SUPPLIER', 'selection' => $selection])->assertConflict();
+        $this->assertSame('SUPPLIER', DB::scalar('SELECT CommercialRelationship FROM dbo.CrmPartyBrands WHERE PartyBrandID=?', [$link['partyBrandId']]));
+        $this->actingAs(User::findOrFail($this->permissionlessUser()));
+        $this->postJson($path, ['mode' => 'PREVIEW', 'selection' => $selection])->assertForbidden();
+    }
+
     public function test_commercial_relationship_is_required_before_any_write(): void
     {
         $this->actingAs(User::findOrFail(2))

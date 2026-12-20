@@ -17,6 +17,7 @@ class GiftController
         abort_unless(in_array('COMMERCE_GIFT_VIEW', $permissions, true), 403);
 
         return Inertia::render('Commerce/Gifts', [
+            'canSimulate' => array_diff(OrderSimulatorController::REQUIRED_PERMISSIONS, $permissions) === [],
             'permissions' => array_values(array_filter($permissions, fn ($code) => str_starts_with($code, 'COMMERCE_GIFT_'))),
         ]);
     }

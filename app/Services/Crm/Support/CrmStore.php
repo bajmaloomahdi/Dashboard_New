@@ -738,6 +738,13 @@ class CrmStore
         );
     }
 
+    public function resolveLegacyCommercialBrands(int $partyId, array $input, int $actor): array
+    {
+        return DB::select('EXEC dbo.sp_Crm_ResolveLegacyCommercialBrands @Actor=?,@PartyID=?,@Selection=?,@Mode=?,@ExpectedRole=?', [
+            $actor, $partyId, json_encode($input['selection'], JSON_THROW_ON_ERROR), $input['mode'], $input['expectedRole'] ?? null,
+        ]);
+    }
+
     public function deleteCommercialBrand(int $partyId, int $partyBrandId, string $version, int $actor): object
     {
         return $this->write(

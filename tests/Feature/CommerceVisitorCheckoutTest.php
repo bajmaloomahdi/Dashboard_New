@@ -137,6 +137,9 @@ final class CommerceVisitorCheckoutTest extends TestCase
             $input = ['payment' => 'CASH', 'items' => [['productId' => $products[1], 'unitId' => $unit, 'quantity' => 1]]]
                 + ($actor['operator'] ? ['party' => $customer, 'brand' => $brands[0]] : []);
             $this->postJson('/visitor/calculate', $input)->assertForbidden();
+            $allowed = array_replace($input, ['items' => [['productId' => $products[0], 'unitId' => $unit, 'quantity' => 1]], 'PreviewDocumentID' => 1]);
+            $this->postJson('/visitor/calculate', $allowed)->assertUnprocessable()->assertJsonValidationErrors('PreviewDocumentID');
+            $this->get('/commerce/order-simulator')->assertForbidden();
         }
         $this->actingAs(User::findOrFail($direct));
         $this->postJson('/visitor/confirm', $newInput + ['quote' => $pendingQuote['quote']])->assertForbidden();
@@ -753,6 +756,138 @@ final class CommerceVisitorCheckoutTest extends TestCase
             $this->assertSame(10, (int) $order['summary']['LineDiscountRial']);
             $this->assertSame(1, (int) $order['awards'][0]['GiftQuantity']);
         }
+    }
+
+    public function test_draft_rule_preview_matches_approved_checkout_and_rejects_checkout_preview_parameters(): void
+    {
+        $admin = User::findOrFail(2);
+        $this->actingAs($admin);
+        $tag = 'Rule preview '.bin2hex(random_bytes(5));
+        $date = now('Asia/Tehran')->toDateString();
+        $party = fn ($role, $suffix) => (int) $this->postJson('/crm/parties', [
+            'partyNature' => 'INDIVIDUAL', 'officialName' => $tag.' '.$suffix, 'commercialRole' => $role,
+        ])->assertOk()->json('partyId');
+        $supplier = $party('SUPPLIER', 'supplier');
+        $other = $party('SUPPLIER', 'other supplier');
+        $customer = $party('CUSTOMER', 'customer');
+        $category = (int) $this->postJson('/crm/product-categories', ['displayName' => $tag])->assertOk()->json('productCategoryId');
+        $products = $brands = [];
+        foreach ([$supplier, $other] as $seller) {
+            $brands[] = $brand = (int) $this->postJson('/crm/brands', ['name' => $tag.' '.$seller])->assertOk()->json('brandId');
+            $link = (int) $this->postJson("/crm/parties/{$seller}/commercial-brands", ['brandId' => $brand, 'relationship' => 'SUPPLIER'])->assertOk()->json('partyBrandId');
+            $this->postJson('/crm/party-brand-categories', ['partyId' => $seller, 'brandId' => $brand, 'productCategoryId' => $category])->assertOk();
+            $products[] = (int) DB::selectOne('EXEC dbo.sp_SaveCommerceProduct NULL,?,?,?,NULL,NULL,NULL,?,?,1,2', [$seller, $tag.' '.$seller, $tag.' '.$seller, $link, $category])->ProductID;
+        }
+        [, $levels] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$products[0]]);
+        $unit = (int) collect($levels)->firstWhere('Position', 0)->PackagingTypeID;
+        $packIds = [];
+        foreach (['shrink', 'carton'] as $name) {
+            DB::selectOne('EXEC dbo.sp_SavePackagingType NULL,?,NULL,1,2', [$tag.' '.$name]);
+            $packIds[] = (int) collect(DB::select('EXEC dbo.sp_GetPackagingTypes'))->firstWhere('Name', $tag.' '.$name)->PackagingTypeID;
+        }
+        DB::statement('EXEC dbo.sp_SavePackagingTemplate NULL,?,1,?,2', [$tag, json_encode([
+            ['packagingTypeId' => $packIds[0], 'factor' => 3], ['packagingTypeId' => $packIds[1], 'factor' => 2],
+        ], JSON_THROW_ON_ERROR)]);
+        $template = (int) DB::scalar('SELECT TemplateID FROM dbo.PackagingTemplates WHERE Name=?', [$tag]);
+        DB::statement('EXEC dbo.sp_SetCommerceProductPackaging ?,?,1,?,2', [$products[0], $template, '[0,1,2]']);
+        $price = $this->postJson('/commerce/pricing', ['effectiveFrom' => $date, 'description' => $tag,
+            'items' => array_map(fn ($product) => ['productId' => $product, 'priceType' => 'SALE_BASE', 'amount' => '100'], $products),
+        ])->assertOk()->json('document');
+        foreach (['SUBMIT', 'APPROVE'] as $action) {
+            $price = $this->postJson('/commerce/pricing/'.$price['DocumentID'].'/status', ['action' => $action, 'revision' => $price['Revision']])->assertOk()->json('document');
+        }
+        $header = ['description' => $tag, 'startsOn' => $date];
+        $discountDoc = (int) $this->postJson('/commerce/discounts/documents', $header)->assertOk()->json('DocumentID');
+        $giftDoc = (int) $this->postJson('/commerce/gifts/documents', $header)->assertOk()->json('DocumentID');
+        $conditions = ['brand' => $brands[0], 'priority' => 1, 'active' => true, 'products' => [$products[0]], 'types' => [], 'activities' => [], 'suppliers' => [$supplier], 'categories' => [$category]];
+        $percent = $this->postJson('/commerce/discounts/models', ['title' => $tag.' percent', 'method' => 'TIERED', 'kind' => 'PERCENT', 'basis' => 'QUANTITY', 'tiers' => [['threshold' => 3, 'value' => 10], ['threshold' => 6, 'value' => 20]]])->assertOk()->json('ModelVersionID');
+        $fixed = $this->postJson('/commerce/discounts/models', ['title' => $tag.' fixed', 'method' => 'FIXED', 'kind' => 'RIAL', 'basis' => 'QUANTITY', 'tiers' => [['threshold' => 0, 'value' => 5]]])->assertOk()->json('ModelVersionID');
+        $discountUrl = "/commerce/discounts/documents/{$discountDoc}";
+        $this->postJson($discountUrl.'/rules', $conditions + ['version' => $percent, 'appliesTo' => 'LINE', 'payment' => 'CASH', 'minQuantity' => 3, 'minAmount' => '300'])->assertOk();
+        $this->postJson($discountUrl.'/rules', array_replace($conditions, ['priority' => 2, 'version' => $fixed, 'appliesTo' => 'ORDER', 'payment' => 'CASH']))->assertOk();
+        $this->postJson($discountUrl.'/rules', array_replace($conditions, ['brand' => $brands[1], 'products' => [$products[1]], 'suppliers' => [$other], 'version' => $fixed, 'appliesTo' => 'LINE', 'payment' => 'CASH']))->assertOk();
+        $discountRule = (int) $this->getJson($discountUrl)->assertOk()->json('rules.0.RuleID');
+        $otherDraft = (int) $this->postJson('/commerce/discounts/documents', ['description' => $tag.' unrelated draft', 'startsOn' => $date])->assertOk()->json('DocumentID');
+        $this->postJson("/commerce/discounts/documents/{$otherDraft}/rules", $conditions + ['version' => $fixed, 'appliesTo' => 'LINE', 'payment' => 'CASH'])->assertOk();
+        $giftVersion = $this->postJson('/commerce/gifts/models', ['title' => $tag.' gift', 'method' => 'TIERED', 'tiers' => [['min' => 3, 'gift' => 1], ['min' => 6, 'gift' => 2]]])->assertOk()->json('ModelVersionID');
+        $giftUrl = "/commerce/gifts/documents/{$giftDoc}";
+        $this->postJson($giftUrl.'/rules', $conditions + ['version' => $giftVersion, 'scope' => 'SINGLE', 'purchaseUnit' => $unit, 'giftProduct' => $products[0], 'giftUnit' => $unit])->assertOk();
+        $this->postJson($giftUrl.'/rules', array_replace($conditions, ['priority' => 2, 'version' => $giftVersion, 'scope' => 'SINGLE', 'purchaseUnit' => $unit, 'giftProduct' => $products[0], 'giftUnit' => $unit]))->assertOk();
+        foreach ($packIds as $giftUnit) {
+            $this->postJson($giftUrl.'/rules', array_replace($conditions, ['version' => $giftVersion, 'scope' => 'SINGLE', 'purchaseUnit' => $unit, 'giftProduct' => $products[0], 'giftUnit' => $giftUnit]))->assertOk();
+        }
+        $items = [['productId' => $products[0], 'unitId' => $unit, 'quantity' => 6], ['productId' => $products[1], 'unitId' => $unit, 'quantity' => 2]];
+        $input = ['party' => $customer, 'date' => $date, 'payment' => 'CASH', 'items' => $items];
+        $simulate = fn ($kind, $document, $extra = [], $payload = []) => $this->postJson('/commerce/order-simulator/calculate', array_replace($input, $payload, ['preview' => ['kind' => $kind, 'document' => $document] + $extra]))->assertOk()->json('previewGroups');
+        $draft = $simulate('discount', $discountDoc, ['rule' => $discountRule]);
+        $all = $simulate('discount', $discountDoc);
+        $this->assertSame($draft, $all);
+        $this->assertNotContains($otherDraft, array_column($draft[0]['result']['discounts'], 'DocumentID'));
+        $this->assertCount(2, $draft);
+        $this->assertCount(3, $draft[0]['result']['diagnostics']);
+        $this->assertSame('APPLIED', $draft[0]['result']['diagnostics'][0]['Evaluations'][0]['Outcome']);
+        $this->assertSame('600', $draft[0]['result']['diagnostics'][0]['Evaluations'][0]['MatchedAmount']);
+        $this->assertSame('120', $draft[0]['result']['summary']['LineDiscountRial']);
+        foreach ([[$packIds[0], 2], [$packIds[1], 1]] as [$package, $quantity]) {
+            $pack = $simulate('discount', $discountDoc, [], ['items' => [array_replace($items[0], ['unitId' => $package, 'quantity' => $quantity])]]);
+            $this->assertSame($draft[0]['result']['summary'], $pack[0]['result']['summary']);
+            $this->assertSame('6', $pack[0]['result']['diagnostics'][0]['Evaluations'][0]['MatchedQuantity']);
+        }
+        $this->assertSame('5', $draft[1]['result']['summary']['LineDiscountRial']);
+        $appliedFixed = collect($draft[1]['result']['discounts'])->first(fn ($rule) => (int) $rule['DocumentID'] === $discountDoc && $rule['Kind'] === 'RIAL');
+        $this->assertNotNull($appliedFixed);
+        $this->assertSame('APPLIED', collect($draft[1]['result']['diagnostics'])->firstWhere('RuleID', $appliedFixed['RuleID'])['Evaluations'][0]['Outcome']);
+        $this->assertFalse((bool) $draft[1]['result']['diagnostics'][0]['ProductConditions'][0]['SupplierOK']);
+        $small = $simulate('discount', $discountDoc, [], ['items' => [array_replace($items[0], ['quantity' => 2])]]);
+        $this->assertSame('MIN_QUANTITY', $small[0]['result']['diagnostics'][0]['Evaluations'][0]['Outcome']);
+        $this->assertSame('DRAFT', $this->getJson($discountUrl)->assertOk()->json('document.Status'));
+        $this->postJson('/commerce/order-simulator/calculate', $input + ['preview' => ['kind' => 'discount', 'document' => $discountDoc, 'rule' => 2147483647]])->assertNotFound();
+        $this->postJson('/commerce/order-simulator/calculate', $input + ['preview' => ['kind' => 'gift', 'document' => 2147483647]])->assertNotFound();
+        $buyer = $this->createUserWithoutRoles();
+        DB::statement("EXEC dbo.sp_SetUserCrmLink @UserID=?,@UserType='PARTY',@CrmPartyID=?,@ModifyUser=2", [$buyer, $customer]);
+        $this->actingAs(User::findOrFail($buyer));
+        $checkout = ['payment' => 'CASH', 'items' => $items];
+        $before = $this->postJson('/visitor/calculate', $checkout)->assertOk()->json('orders');
+        $this->assertNotContains($discountDoc, array_column($before[0]['discounts'], 'DocumentID'));
+        $this->assertNotContains($giftDoc, array_column($before[0]['awards'], 'DocumentID'));
+        $this->postJson('/visitor/calculate', $checkout + ['PreviewDocumentID' => $discountDoc])->assertUnprocessable();
+        $this->postJson('/commerce/order-simulator/calculate', $input + ['preview' => ['kind' => 'discount', 'document' => $discountDoc]])->assertForbidden();
+        try {
+            DB::selectResultSets('EXEC dbo.sp_ResolveCommerceDiscounts ?,?,?,?,?,?,NULL,?', [$buyer, $customer, $brands[0], $date, 'CASH', json_encode([array_replace($items[0], ['unitPrice' => '100'])]), $discountDoc]);
+            $this->fail('A user without simulator permission accessed draft rules in SQL Server.');
+        } catch (\Illuminate\Database\QueryException $error) {
+            $this->assertSame(51280, (int) $error->errorInfo[1]);
+        }
+        $this->actingAs($admin);
+        try {
+            DB::selectResultSets('EXEC dbo.sp_ResolveCommerceGifts ?,?,?,?,?,?,?,?', [2, $customer, $brands[0], $date, json_encode([$items[0]]), 'CASH', 'SHOP', $giftDoc]);
+            $this->fail('A checkout channel accepted a preview document.');
+        } catch (\Illuminate\Database\QueryException $error) {
+            $this->assertSame(51280, (int) $error->errorInfo[1]);
+        }
+        $this->postJson($discountUrl.'/status', ['status' => 'APPROVED'])->assertOk();
+        $this->assertSame($draft, $simulate('discount', $discountDoc));
+        $gift = $simulate('gift', $giftDoc);
+        $this->assertSame('APPLIED', $gift[0]['result']['diagnostics'][0]['Evaluations'][0]['Outcome']);
+        $this->assertSame('PRIORITY', collect($gift[0]['result']['diagnostics'])->firstWhere('Priority', 2)['Evaluations'][0]['Outcome']);
+        $this->assertEqualsCanonicalizing([$unit, ...$packIds], array_column($gift[0]['result']['awards'], 'GiftUnitID'));
+        $this->assertSame('2', $gift[0]['result']['awards'][0]['GiftQuantity']);
+        $this->assertSame('DRAFT', $this->getJson($giftUrl)->assertOk()->json('document.Status'));
+        $this->postJson($giftUrl.'/status', ['status' => 'APPROVED'])->assertOk();
+        $approved = $simulate('gift', $giftDoc);
+        $this->assertSame($gift, $approved);
+        $this->actingAs(User::findOrFail($buyer));
+        $quote = $this->postJson('/visitor/calculate', $checkout)->assertOk()->json();
+        foreach ($gift as $previewGroup) {
+            $brandId = $previewGroup['group']['BrandID'];
+            $live = collect($quote['orders'])->first(fn ($row) => (int) $row['group']['BrandID'] === $brandId);
+            foreach (['GrossRial','PayableRial','LineDiscountRial','OrderDiscountRial'] as $field) {
+                $this->assertSame((int) $previewGroup['result']['summary'][$field], (int) $live['summary'][$field]);
+            }
+            $this->assertEquals(array_column($previewGroup['result']['awards'], 'GiftQuantity'), array_column($live['awards'], 'GiftQuantity'));
+        }
+        $this->postJson('/visitor/confirm', $checkout + ['quote' => $quote['quote'], 'requestId' => $quote['requestId'], 'preview' => ['kind' => 'discount', 'document' => $discountDoc]])->assertUnprocessable();
+        $this->postJson('/visitor/confirm', $checkout + ['quote' => $quote['quote'], 'requestId' => $quote['requestId']])->assertOk()->assertJsonCount(2, 'orders');
     }
 
     private function approveOffers(string $tag, int $product, int $unit, int $brand): void

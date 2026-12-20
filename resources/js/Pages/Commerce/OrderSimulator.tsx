@@ -1,4 +1,5 @@
 import { Head } from '@inertiajs/react';
+import { toBool } from '../../Utils/bool';
 import { CalculatorOutlined, PlusOutlined, ShoppingCartOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Select, Space, Tabs, Tag } from 'antd';
 import Table from '../../Components/GridTable';
@@ -39,7 +40,16 @@ type Discount = { RuleID: number; DocumentID: number; ModelVersionID: number; Ti
     CalculationBase: string; DiscountRial: string; DefinedValue: string; ModelTitle: string; VersionNumber: number; Priority: number };
 type Allocation = { RuleID: number; LineID: number; LineBasis: string; AllocatedRial: string | null };
 type GiftParticipation = { RuleID: number; ProductID: number; PurchaseQuantity: string };
-type Calculation = { complete: boolean; lines: Line[]; awards: Award[]; discounts: Discount[]; allocations: Allocation[];
+export type RulePreview = { kind: 'gift' | 'discount'; document: number; rule?: number };
+type RuleEvaluation = { Outcome: string; MatchedQuantity?: string; MatchedAmount?: string; RequiredQuantity?: string; RequiredAmount?: string; TierID?: number; Threshold?: string; DefinedValue?: string; GiftProductID?: number };
+type RuleDiagnostic = {
+    RuleID: number; DocumentID: number; Priority: number; ModelTitle: string; VersionNumber: number; HeaderEligible: boolean;
+    ActiveOK: boolean; DateOK: boolean; PaymentOK: boolean; BrandScopeOK: boolean; CustomerTypeOK: boolean; CustomerActivityOK: boolean;
+    RequiredQuantity?: string; RequiredAmount?: string;
+    ProductConditions: { ProductID: number; ProductName: string; SupplierOK: boolean; BrandOK: boolean; CategoryOK: boolean; ProductOK: boolean }[];
+    Evaluations: RuleEvaluation[];
+};
+type Calculation = { diagnostics?: RuleDiagnostic[]; complete: boolean; lines: Line[]; awards: Award[]; discounts: Discount[]; allocations: Allocation[];
     giftParticipation: GiftParticipation[];
     giftTotals: Pick<Award, 'GiftProductID' | 'GiftUnitID' | 'GiftProductName' | 'GiftUnit' | 'GiftQuantity'>[];
     summary: { GrossRial: string; LineDiscountRial: string; OrderDiscountRial: string; TotalDiscountRial: string; PayableRial: string } | null };
@@ -100,7 +110,7 @@ type ConditionData = {
         Scope?: 'SINGLE' | 'BASKET' | 'GROUP'; AppliesTo?: 'LINE' | 'ORDER'; Priority?: number; PaymentMethod?: string;
         BrandID?: number; CategoryName?: string; PurchaseUnit?: string; GiftProductName?: string; GiftUnit?: string;
         RuleType?: keyof typeof ruleLabel; QuantityOperator?: 'GT' | 'GTE'; MinQuantity?: string; MinAmount?: string; Amount?: string;
-        Products: { Name: string }[]; RuleBrands: { Name: string }[]; RuleCategories: { DisplayName: string }[];
+        Products: { Name: string }[]; RuleBrands: { Name: string }[]; RuleSuppliers?: { Name: string }[]; RuleCategories: { DisplayName: string }[];
         Types: { PartyTypeID: number }[]; Activities: { ActivityID: number }[]; CustomerTypes: { PartyTypeID: number }[];
     };
     brands: { BrandID: number; Name: string }[];
@@ -123,7 +133,7 @@ function SimulationDate({ value, onChange }: { value?: string; onChange?: (value
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }} />} />;
 }
 
-export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string } = {}) {
+export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate?: string; preview?: RulePreview } = {}) {
     const checkout = checkoutDate !== undefined;
     const title = checkout ? 'ثبت سفارش مشتری' : 'شبیه‌ساز سفارش فروش';
     const [form] = Form.useForm();
@@ -138,7 +148,7 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
     const [lookupError, setLookupError] = useState('');
     const [busy, setBusy] = useState(false);
     const [result, setResult] = useState<Calculation>();
-    const [orderResults, setOrderResults] = useState<{ group: CheckoutGroup['group']; result: Calculation }[]>([]);
+    const [orderResults, setOrderResults] = useState<{ group: { BrandID: number; BrandName: string; SupplierName?: string; ResponsibleName?: string }; result: Calculation }[]>([]);
     const [confirmation, setConfirmation] = useState<CheckoutConfirmation>();
     const [confirming, setConfirming] = useState(false);
     const [receipt, setReceipt] = useState('');
@@ -274,6 +284,12 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
                 setOrderResults(orders);
                 setResult(checkoutOverview(orders.map(order => order.result)));
                 setConfirmation({ input, quote: data.quote, requestId: data.requestId });
+            } else if (preview) {
+                const { data } = await api.post<{ previewGroups: typeof orderResults }>('/calculate',
+                    { ...values, party: values.party.value, items, preview }, { signal: controller.signal });
+                if (controller.signal.aborted) return;
+                setOrderResults(data.previewGroups);
+                setResult(checkoutOverview(data.previewGroups.map(order => order.result)));
             } else {
                 const response = await api.post<Calculation>('/calculate', { ...values, party: values.party.value, items }, { signal: controller.signal });
                 if (!controller.signal.aborted) setResult(response.data);
@@ -325,10 +341,9 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
             placeholder="جست‌وجوی طرف‌حساب" options={withSelected(partyOptions, party)} />
     </Form.Item>;
 
-    return <MainLayout>
-        <Head title={title} />
-        <section dir="rtl">
-            <PageHeader title={title} icon={checkout ? <ShoppingCartOutlined /> : <CalculatorOutlined />} />
+    const contents = <section dir="rtl">
+            {!preview && <PageHeader title={title} icon={checkout ? <ShoppingCartOutlined /> : <CalculatorOutlined />} />}
+            {preview && <Alert type="info" showIcon message={'آزمایش بخشنامه ' + number.format(preview.document) + (preview.rule ? ' · قانون ' + number.format(preview.rule) : ' · تمام قوانین')} description="قوانین معتبر و برگه انتخاب‌شده با اولویت واقعی بررسی می‌شوند. هیچ سفارشی ثبت نمی‌شود." style={{ marginBottom: 12 }} />}
             <Space direction="vertical" size="middle" style={{ width: '100%' }}>
                 {lookupError && <Alert type="error" showIcon message={lookupError} />}
                 {error && <Alert type="error" showIcon message={error} />}
@@ -410,13 +425,54 @@ export default function OrderSimulator({ checkoutDate }: { checkoutDate?: string
                         </>}</Form.List>
                     </Form>
                 </Card>
-                {checkout ? orderResults.map(({ group, result }) => <Card key={group.BrandID} title={group.BrandName}
-                    extra={group.SupplierName + ' · ' + group.ResponsibleName}>
-                    <Space direction="vertical" style={{ width: '100%' }}><SimulationResult calculation={result} showConditions={false} /></Space>
+                {preview && result?.summary && <Card title="نتیجه ترکیبی نهایی"><Descriptions size="small" items={[
+                    { key: 'gross', label: 'مبلغ اولیه (ریال)', children: amount(result.summary.GrossRial) },
+                    { key: 'discount', label: 'مجموع تخفیف (ریال)', children: amount(result.summary.TotalDiscountRial) },
+                    { key: 'payable', label: 'مبلغ نهایی (ریال)', children: amount(result.summary.PayableRial) },
+                ]} /></Card>}
+                {checkout || preview ? orderResults.map(({ group, result }) => <Card key={group.BrandID} title={group.BrandName}
+                    extra={checkout ? group.SupplierName + ' · ' + group.ResponsibleName : undefined}>
+                    <Space direction="vertical" style={{ width: '100%' }}>
+                        {preview && <RuleDiagnostics calculation={result} preview={preview} />}
+                        <SimulationResult calculation={result} showConditions={!checkout} />
+                    </Space>
                 </Card>) : result && <SimulationResult calculation={result} />}
             </Space>
-        </section>
-    </MainLayout>;
+        </section>;
+    return preview ? contents : <MainLayout><Head title={title} />{contents}</MainLayout>;
+}
+
+const outcomeLabels: Record<string, string> = {
+    APPLIED: 'قانون اعمال شد', NO_MATCH: 'هیچ قلم مشمول تمام شروط نیست', NO_REMAINING_MATCH: 'قلم مشمول باقی نمانده است؛ شروط و اولویت قوانین را بررسی کنید',
+    PRIORITY: 'قانون با اولویت بالاتر اقلام را مصرف کرده است', BELOW_TIER: 'حد نصاب پله محقق نشده است', MIN_QUANTITY: 'حداقل تعداد محقق نشده است',
+    MIN_AMOUNT: 'حداقل مبلغ محقق نشده است', ZERO_BASE: 'مبنای محاسبه صفر است', ZERO_DISCOUNT: 'تخفیف محاسبه‌شده صفر است', PACKAGING_UNAVAILABLE: 'بسته‌بندی خرید یا جایزه معتبر نیست',
+};
+
+function RuleDiagnostics({ calculation, preview }: { calculation: Calculation; preview: RulePreview }) {
+    const check = (label: string, value: boolean) => <Tag key={label} color={toBool(value) ? 'green' : 'red'}>{label} · {toBool(value) ? 'احراز شد' : 'احراز نشد'}</Tag>;
+    const rules = [...(calculation.diagnostics ?? [])].sort((a, b) => Number(b.RuleID === preview.rule) - Number(a.RuleID === preview.rule) || a.Priority - b.Priority || a.RuleID - b.RuleID);
+    if (!rules.length) return <Alert type="warning" message={!calculation.complete && preview.kind === 'discount' ? 'قیمت معتبر برای همه اقلام موجود نیست؛ تخفیف محاسبه نشد.' : 'قانونی در برگه برای بررسی وجود ندارد.'} />;
+    return <Card size="small" title="نتیجه قوانین برگه" style={{ width: '100%' }}><Space direction="vertical" style={{ width: '100%' }}>
+        {rules.map(rule => <Card key={rule.RuleID} size="small" title={<Space wrap>قانون {number.format(rule.RuleID)} · {rule.ModelTitle} {rule.RuleID === preview.rule && <Tag color="blue">قانون انتخاب‌شده</Tag>}</Space>} extra={'اولویت ' + number.format(rule.Priority)}>
+            <Space wrap>{check('فعال بودن', rule.ActiveOK)}{check('تاریخ', rule.DateOK)}{check('پرداخت', rule.PaymentOK)}{check('برند سفارش', rule.BrandScopeOK)}{check('نوع مشتری', rule.CustomerTypeOK)}{check('فعالیت مشتری', rule.CustomerActivityOK)}</Space>
+            <Table size="small" pagination={false} rowKey="ProductID" dataSource={rule.ProductConditions} columns={[
+                { title: 'کالا', dataIndex: 'ProductName' }, { title: 'تأمین‌کننده', render: (_, item) => check('تأمین‌کننده', item.SupplierOK) },
+                { title: 'برند', render: (_, item) => check('برند', item.BrandOK) }, { title: 'گروه کالا', render: (_, item) => check('گروه', item.CategoryOK) },
+                { title: 'شرط کالا', render: (_, item) => check('کالا', item.ProductOK) },
+            ]} />
+            {!rule.Evaluations.length ? <Alert type="warning" message={!toBool(rule.HeaderEligible) ? 'شرایط عمومی قانون احراز نشده است.' : 'قانون به دلیل اعمال قانون سفارش با اولویت بالاتر بررسی نشد.'} /> : rule.Evaluations.map((evaluation, index) => <Descriptions key={index} size="small" bordered column={2} items={[
+                { key: 'status', label: 'نتیجه', children: <Tag color={evaluation.Outcome === 'APPLIED' ? 'green' : 'orange'}>{outcomeLabels[evaluation.Outcome] ?? evaluation.Outcome}</Tag> },
+                { key: 'qty', label: 'تعداد مشمول (عدد)', children: amount(evaluation.MatchedQuantity) },
+                { key: 'base', label: 'مبلغ مشمول (ریال)', children: amount(evaluation.MatchedAmount) },
+                { key: 'minQty', label: 'حداقل تعداد (عدد)', children: amount(evaluation.RequiredQuantity ?? rule.RequiredQuantity) },
+                { key: 'minAmount', label: 'حداقل مبلغ (ریال)', children: amount(evaluation.RequiredAmount ?? rule.RequiredAmount) },
+                { key: 'tier', label: 'پله اعمال‌شده', children: evaluation.TierID ? number.format(evaluation.TierID) + ' · آستانه ' + amount(evaluation.Threshold) : '—' },
+            ]} />)}
+            {calculation.discounts.filter(row => preview.kind === 'discount' && row.RuleID === rule.RuleID).map(row => <Tag key={row.RuleID} color="green">{row.Kind === 'PERCENT' ? decimal.format(Number(row.DefinedValue)) + '٪ · ' : ''}{amount(row.DiscountRial)} ریال تخفیف</Tag>)}
+            {calculation.awards.filter(row => preview.kind === 'gift' && row.RuleID === rule.RuleID).map(row => <Tag key={row.GiftProductID} color="green">{row.GiftProductName} · {amount(row.GiftQuantity)} {row.GiftUnit}</Tag>)}
+        </Card>)}
+        <Alert type="info" message="قوانین معتبر دیگر در جدول تخفیفات و جوایز زیر با شماره بخشنامه مشخص شده‌اند و در مبلغ نهایی لحاظ شده‌اند." />
+    </Space></Card>;
 }
 
 function SimulationResult({ calculation, showConditions = true }: { calculation: Calculation; showConditions?: boolean }) {
@@ -563,6 +619,7 @@ function ConditionModal({ kind, document, rule, close }: { kind: ConditionKind; 
             const brand = data.brands.find((item) => Number(item.BrandID) === Number(row.BrandID));
             fields.push(
                 ['برند', row.RuleBrands.map((item) => item.Name).join('، ') || brand?.Name || (row.BrandID ? String(row.BrandID) : 'همه')],
+                ['تأمین‌کننده', row.RuleSuppliers?.map((item) => item.Name).join('، ') || 'همه'],
                 ['گروه کالا', row.RuleCategories.map((item) => item.DisplayName).join('، ') || row.CategoryName || 'همه'],
                 ['کالاهای مشخص‌شده', row.Products.map((item) => item.Name).join('، ') || 'طبق سایر شرایط قانون'],
                 ['نحوه پرداخت', row.PaymentMethod === 'CASH' ? 'نقدی' : row.PaymentMethod === 'NON_CASH' ? 'غیرنقدی' : 'همه روش‌ها'],

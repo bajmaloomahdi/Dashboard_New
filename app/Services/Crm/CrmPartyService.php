@@ -717,6 +717,11 @@ class CrmPartyService
         return $this->store->saveCommercialBrand($partyId, $input, $actor);
     }
 
+    public function resolveLegacyCommercialBrands(int $partyId, array $input, int $actor): array
+    {
+        return $this->store->resolveLegacyCommercialBrands($partyId, $input, $actor);
+    }
+
     public function deleteCommercialBrand(int $partyId, int $partyBrandId, string $version, int $actor): object
     {
         return $this->store->deleteCommercialBrand($partyId, $partyBrandId, $version, $actor);

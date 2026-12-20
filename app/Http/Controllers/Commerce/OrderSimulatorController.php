@@ -10,6 +10,7 @@ use Inertia\Inertia;
 
 class OrderSimulatorController
 {
+    public const REQUIRED_PERMISSIONS = ['COMMERCE_ORDER_SIMULATOR_VIEW', 'COMMERCE_PRICING_VIEW', 'COMMERCE_GIFT_VIEW', 'COMMERCE_DISCOUNT_VIEW'];
     public function page(Request $request)
     {
         $this->authorize($request);
@@ -64,6 +65,10 @@ class OrderSimulatorController
             'items' => 'required|list|max:500', 'items.*' => 'required|array:productId,unitId,quantity',
             'items.*.productId' => 'required|integer|min:1', 'items.*.unitId' => 'required|integer|min:1',
             'items.*.quantity' => 'required|integer|between:1,2147483647',
+            'preview' => 'sometimes|array:kind,document,rule|required_array_keys:kind,document',
+            'preview.kind' => 'required_with:preview|in:gift,discount',
+            'preview.document' => 'required_with:preview|integer|between:1,2147483647',
+            'preview.rule' => 'sometimes|integer|between:1,2147483647',
         ], [
             'payment.required' => 'نحوه پرداخت را انتخاب کنید.',
             'payment.in' => 'نحوه پرداخت باید نقدی یا غیرنقدی باشد.',
@@ -76,72 +81,124 @@ class OrderSimulatorController
             $date = $data['date'];
             $payment = $data['payment'];
             $items = $this->json($data['items']);
-            [$lines, $groups] = DB::selectResultSets('EXEC dbo.sp_PrepareCommerceOrderSimulation ?,?,?,?', [$actor, $party, $brand, $items]);
-
-            $pricing = [];
-            $packages = [];
-            foreach ($groups as $group) {
-                [$prices, $units] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceProductPrice ?,?,?,?,?,?', [
-                    $actor, $group->ProductID, $date, $group->Packages, null, $party,
-                ]);
-                $pricing[$group->ProductID] = $prices[0];
-                $packages[$group->ProductID] = array_column($units, 'PackageSaleAmount', 'Position');
+            $preview = $data['preview'] ?? null;
+            if ($preview === null) {
+                [$lines, $groups] = DB::selectResultSets('EXEC dbo.sp_PrepareCommerceOrderSimulation ?,?,?,?', [$actor, $party, $brand, $items]);
+                return $this->calculateGroup($actor, $party, $brand, $date, $payment, $items, $lines, $groups);
             }
-
-            $complete = true;
-            $discountInput = [];
-            foreach ($lines as $line) {
-                $line->Price = $pricing[$line->ProductID];
-                $line->UnitPrice = $packages[$line->ProductID][$line->Position] ?? null;
-                if ($line->UnitPrice === null) {
-                    $complete = false;
-                }
-                $discountInput[] = ['productId' => $line->ProductID, 'unitId' => $line->UnitID,
-                    'quantity' => $line->Quantity, 'unitPrice' => $line->UnitPrice];
-            }
-
-            [$awards, $giftParticipation] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceGifts ?,?,?,?,?,?', [
-                $actor, $party, $brand, $date, $items, $payment,
+            $procedure = $preview['kind'] === 'gift' ? 'sp_GetCommerceGiftDocument' : 'sp_GetCommerceDiscountDocument';
+            [$header, $rules] = DB::selectResultSets('EXEC dbo.'.$procedure.' ?,?', [$actor, $preview['document']]);
+            abort_unless(isset($header[0]) && in_array($header[0]->Status, ['DRAFT', 'APPROVED'], true), 404);
+            abort_if(isset($preview['rule']) && !collect($rules)->contains(fn ($rule) => (int) $rule->RuleID === (int) $preview['rule']), 404);
+            [$lines, $groups] = DB::selectResultSets('EXEC dbo.sp_PrepareCommerceOrderSimulation ?,?,?,?,?,?', [
+                $actor, $party, $brand, $items, $preview['document'], $preview['kind'],
             ]);
-
-            $discounts = $allocations = $financialLines = [];
-            $summary = null;
-            if ($complete) {
-                [$discounts, $allocations, $financialLines, $totals] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceDiscounts ?,?,?,?,?,?', [
-                    $actor, $party, $brand, $date, $payment, $this->json($discountInput),
-                ]);
-                $summary = $totals[0];
+            $results = [];
+            foreach (collect($lines)->groupBy('BrandID') as $brandId => $brandLines) {
+                $rows = $brandLines->values()->all();
+                $productIds = array_map('intval', array_column($rows, 'ProductID'));
+                $productGroups = array_values(array_filter($groups, fn ($group) => in_array((int) $group->ProductID, $productIds, true)));
+                $brandItems = array_map(fn ($line) => [
+                    'productId' => (int) $line->ProductID, 'unitId' => (int) $line->UnitID, 'quantity' => (int) $line->Quantity,
+                ], $rows);
+                $result = $this->calculateGroup($actor, $party, (int) $brandId, $date, $payment, $this->json($brandItems), $rows, $productGroups, $preview);
+                $results[] = ['group' => ['BrandID' => (int) $brandId, 'BrandName' => $rows[0]->BrandName], 'result' => $result];
             }
-
-            [$giftMetadata, $discountMetadata, $giftTotals, $combined] = DB::selectResultSets(
-                'EXEC dbo.sp_DescribeCommerceOrderSimulation ?,?,?,?,?', [
-                    $actor, $this->json($awards), $this->json($discounts),
-                    $summary->LineDiscountRial ?? null, $summary->OrderDiscountRial ?? null,
-                ]
-            );
-
-            $giftByRule = array_column($giftMetadata, null, 'RuleID');
-            $discountByRule = array_column($discountMetadata, null, 'RuleID');
-            $awards = array_map(fn ($award) => (object) ((array) $award + (array) ($giftByRule[$award->RuleID] ?? [])), $awards);
-            $discounts = array_map(fn ($discount) => (object) ((array) $discount + (array) ($discountByRule[$discount->RuleID] ?? [])), $discounts);
-
-            $financialByLine = array_column($financialLines, null, 'LineID');
-            foreach ($lines as $line) {
-                $line->Financial = $this->stringFields($financialByLine[$line->LineID] ?? null, ['Gross', 'LineDiscount', 'NetRial', 'UnitPrice', 'BaseQuantity']);
-            }
-            if ($summary !== null) {
-                $summary->TotalDiscountRial = $combined[0]->TotalDiscountRial;
-                $summary = $this->stringFields($summary, ['GrossRial', 'LineDiscountRial', 'OrderDiscountRial', 'PayableRial']);
-            }
-
-            return [
-                'complete' => $complete, 'lines' => $lines, 'summary' => $summary, 'giftTotals' => $giftTotals,
-                'awards' => array_map(fn ($row) => $this->stringFields($row, ['GiftQuantity', 'GiftBaseQuantity', 'ParticipatingBaseQuantity']), $awards),
-                'giftParticipation' => array_map(fn ($row) => $this->stringFields($row, ['PurchaseQuantity']), $giftParticipation),
-                'discounts' => array_map(fn ($row) => $this->stringFields($row, ['CalculationBase', 'DiscountRial']), $discounts),
-                'allocations' => array_map(fn ($row) => $this->stringFields($row, ['BaseQuantity', 'LineBasis', 'AllocatedRial']), $allocations),
-            ];
+            return ['previewGroups' => $results, 'document' => $header[0]];
         });
+    }
+
+    private function calculateGroup(int $actor, int $party, ?int $brand, string $date, string $payment, string $items, array $lines, array $groups, ?array $preview = null): array
+    {
+        $pricing = [];
+        $packages = [];
+        foreach ($groups as $group) {
+            [$prices, $units] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceProductPrice ?,?,?,?,?,?', [
+                $actor, $group->ProductID, $date, $group->Packages, null, $party,
+            ]);
+            $pricing[$group->ProductID] = $prices[0];
+            $packages[$group->ProductID] = array_column($units, 'PackageSaleAmount', 'Position');
+        }
+
+        $complete = true;
+        $discountInput = [];
+        foreach ($lines as $line) {
+            $line->Price = $pricing[$line->ProductID];
+            $line->UnitPrice = $packages[$line->ProductID][$line->Position] ?? null;
+            if ($line->UnitPrice === null) {
+                $complete = false;
+            }
+            $discountInput[] = ['productId' => $line->ProductID, 'unitId' => $line->UnitID,
+                'quantity' => $line->Quantity, 'unitPrice' => $line->UnitPrice];
+        }
+
+        $giftArguments = [$actor, $party, $brand, $date, $items, $payment];
+        $giftPreview = ($preview['kind'] ?? null) === 'gift';
+        $giftSets = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceGifts ?,?,?,?,?,?'.($giftPreview ? ',NULL,?' : ''),
+            $giftPreview ? [...$giftArguments, $preview['document']] : $giftArguments);
+        [$awards, $giftParticipation] = $giftSets;
+        $diagnostics = $giftPreview ? $giftSets[3] : [];
+
+        $discounts = $allocations = $financialLines = [];
+        $summary = null;
+        if ($complete) {
+            $discountArguments = [$actor, $party, $brand, $date, $payment, $this->json($discountInput)];
+            $discountPreview = ($preview['kind'] ?? null) === 'discount';
+            $discountSets = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceDiscounts ?,?,?,?,?,?'.($discountPreview ? ',NULL,?' : ''),
+                $discountPreview ? [...$discountArguments, $preview['document']] : $discountArguments);
+            [$discounts, $allocations, $financialLines, $totals] = $discountSets;
+            if ($discountPreview) {
+                $diagnostics = $discountSets[4];
+            }
+            $summary = $totals[0];
+        }
+
+        [$giftMetadata, $discountMetadata, $giftTotals, $combined] = DB::selectResultSets(
+            'EXEC dbo.sp_DescribeCommerceOrderSimulation ?,?,?,?,?', [
+                $actor, $this->json($awards), $this->json($discounts),
+                $summary->LineDiscountRial ?? null, $summary->OrderDiscountRial ?? null,
+            ]
+        );
+
+        $giftByRule = array_column($giftMetadata, null, 'RuleID');
+        $discountByRule = array_column($discountMetadata, null, 'RuleID');
+        $awards = array_map(fn ($award) => (object) ((array) $award + (array) ($giftByRule[$award->RuleID] ?? [])), $awards);
+        $discounts = array_map(fn ($discount) => (object) ((array) $discount + (array) ($discountByRule[$discount->RuleID] ?? [])), $discounts);
+
+        $financialByLine = array_column($financialLines, null, 'LineID');
+        foreach ($lines as $index => $line) {
+            $line->Financial = $this->stringFields($financialByLine[$index + 1] ?? null, ['Gross', 'LineDiscount', 'NetRial', 'UnitPrice', 'BaseQuantity']);
+        }
+        if ($summary !== null) {
+            $summary->TotalDiscountRial = $combined[0]->TotalDiscountRial;
+            $summary = $this->stringFields($summary, ['GrossRial', 'LineDiscountRial', 'OrderDiscountRial', 'PayableRial']);
+        }
+
+        if ($preview !== null) {
+            foreach ($allocations as $allocation) {
+                $allocation->LineID = $lines[$allocation->LineID - 1]->LineID;
+            }
+            foreach ($diagnostics as $rule) {
+                $rule->ProductConditions = json_decode($rule->ProductConditions ?: '[]', true, flags: JSON_THROW_ON_ERROR);
+                $rule->Evaluations = json_decode($rule->Evaluations ?: '[]', true, flags: JSON_THROW_ON_ERROR);
+                if ($giftPreview && $complete) {
+                    foreach ($rule->Evaluations as &$evaluation) {
+                        $products = array_column($evaluation['Products'] ?? [], 'ProductID');
+                        $evaluation['MatchedAmount'] = (string) array_sum(array_map(fn ($line) =>
+                            in_array((int) $line->ProductID, $products, true) ? (int) $line->Financial->Gross : 0, $lines));
+                    }
+                    unset($evaluation);
+                }
+            }
+        }
+        return [
+            ...($preview !== null ? ['diagnostics' => $diagnostics] : []),
+            'complete' => $complete, 'lines' => $lines, 'summary' => $summary, 'giftTotals' => $giftTotals,
+            'awards' => array_map(fn ($row) => $this->stringFields($row, ['GiftQuantity', 'GiftBaseQuantity', 'ParticipatingBaseQuantity']), $awards),
+            'giftParticipation' => array_map(fn ($row) => $this->stringFields($row, ['PurchaseQuantity']), $giftParticipation),
+            'discounts' => array_map(fn ($row) => $this->stringFields($row, ['CalculationBase', 'DiscountRial']), $discounts),
+            'allocations' => array_map(fn ($row) => $this->stringFields($row, ['BaseQuantity', 'LineBasis', 'AllocatedRial']), $allocations),
+        ];
     }
 
     public function conditions(Request $request, string $kind, int $document, int $rule)
@@ -161,7 +218,7 @@ class OrderSimulatorController
             $row = collect($rows)->first(fn ($item) => (int) ($kind === 'price' ? $item->ItemID : $item->RuleID) === $rule);
             abort_unless($row && isset($header[0]), 404);
 
-            foreach (['CustomerTypes', 'Types', 'Activities', 'Products', 'RuleBrands', 'RuleCategories'] as $field) {
+            foreach (['CustomerTypes', 'Types', 'Activities', 'Products', 'RuleBrands', 'RuleCategories', 'RuleSuppliers'] as $field) {
                 $row->$field = json_decode($row->$field ?? '[]', true, flags: JSON_THROW_ON_ERROR);
             }
             // Both sales lookup procedures expose the same CRM dictionaries.
@@ -186,8 +243,7 @@ class OrderSimulatorController
         $user = $request->user();
         abort_unless((bool) $user->IsActive, 403);
         $permissions = array_column(RequestPermissions::rows($user->getAuthIdentifier()), 'PermissionCode');
-        $required = ['COMMERCE_ORDER_SIMULATOR_VIEW', 'COMMERCE_PRICING_VIEW', 'COMMERCE_GIFT_VIEW', 'COMMERCE_DISCOUNT_VIEW'];
-        abort_if(array_diff($required, $permissions) !== [], 403);
+        abort_if(array_diff(self::REQUIRED_PERMISSIONS, $permissions) !== [], 403);
     }
 
     private function simulate(callable $operation)
@@ -198,6 +254,7 @@ class OrderSimulatorController
             return match ((int) ($error->errorInfo[1] ?? 0)) {
                 51210, 51270, 51280 => abort(403),
                 51295 => response()->json(['message' => $this->minimumPurchaseMessage($error)], 422),
+                51335 => response()->json(['message' => 'محدودیت خرید مشتری اجازه خرید یکی از کالاها را نمی‌دهد.'], 422),
                 51211, 51215, 51271, 51281, 51291, 8115 => response()->json([
                     'message' => 'کالا، بسته‌بندی، تعداد یا مبلغ یکی از ردیف‌ها برای محاسبه معتبر نیست.',
                 ], 422),

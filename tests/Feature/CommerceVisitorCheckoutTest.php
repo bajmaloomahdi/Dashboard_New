@@ -220,6 +220,13 @@ final class CommerceVisitorCheckoutTest extends TestCase
         };
         $setPolicy(true, false, [$brands[0]], []);
         $assertCatalog([$products[0], $products[1]]);
+        $this->actingAs($admin);
+        // Keep only the prohibited brand in CRM. The allowed brand must remain orderable even without analytical association.
+        $this->postJson($marketUrl, ['brands' => [$brands[1]], 'categories' => [$categories[1]], 'expectedBrands' => $brands, 'expectedCategories' => [$categories[1]]])->assertOk();
+        $this->getJson($marketUrl)->assertOk()->assertJsonPath('brands', [$brands[1]]);
+        $assertCatalog([$products[0], $products[1]]);
+        $this->actingAs($admin);
+        $this->postJson($marketUrl, ['brands' => $brands, 'categories' => [$categories[1]], 'expectedBrands' => [$brands[1]], 'expectedCategories' => [$categories[1]]])->assertOk();
         $setPolicy(false, true, [], [$parent]);
         $assertCatalog([$products[0], $products[2]]);
         $setPolicy(true, true, [$brands[0]], [$parent]);

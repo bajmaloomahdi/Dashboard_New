@@ -169,6 +169,45 @@ class CrmBrandTest extends TestCase
             ->assertInertia(fn ($page) => $page->component('Crm/Brands/Show')->has('parties', 2));
     }
 
+    public function test_brand_related_parties_are_grouped_by_actual_brand_relationship(): void
+    {
+        $this->as(self::USER_FULL)->getJson('/grid-column-preferences/crm.brands.parties')->assertOk()
+            ->assertJsonPath('columns.relationship', 'نوع ارتباط')->assertJsonPath('columns.linkStatus', 'وضعیت ارتباط')
+            ->assertJsonPath('columns.cooperation', 'وضعیت همکاری')->assertJsonPath('required', ['party']);
+        $name = $this->uniqueName('P252 tabs');
+        $brand = (int) $this->createBrand($name)['brandId'];
+        $supplier = (int) $this->createParty(['commercialRole' => 'SALES_AGENT'])['partyId'];
+        $agent = (int) $this->createParty(['commercialRole' => 'SUPPLIER'])['partyId'];
+        $customer = (int) $this->createParty(['commercialRole' => 'CUSTOMER'])['partyId'];
+        $purchaseOnly = (int) $this->createParty(['commercialRole' => 'CUSTOMER'])['partyId'];
+
+        foreach ([$supplier => 'SUPPLIER', $agent => 'SALES_AGENT'] as $party => $relationship) {
+            $this->postJson("/crm/parties/{$party}/commercial-brands", ['brandId' => $brand, 'relationship' => $relationship])->assertOk();
+        }
+        $this->postJson('/crm/party-brand-categories', ['partyId' => $customer, 'brandId' => $brand])->assertOk();
+        $category = (int) $this->postJson('/crm/product-categories', ['displayName' => $name])->assertOk()->json('productCategoryId');
+        $this->postJson('/crm/party-brand-categories', ['partyId' => $customer, 'brandId' => $brand, 'productCategoryId' => $category])->assertOk();
+        $this->postJson("/crm/parties/{$purchaseOnly}/purchase-policy", [
+            'restrictBrands' => true, 'restrictCategories' => false, 'brands' => [$brand], 'categories' => [], 'version' => null,
+        ])->assertOk();
+
+        $expected = [$supplier => 'SUPPLIER', $agent => 'SALES_AGENT', $customer => 'CUSTOMER'];
+        $this->get("/crm/brands/{$brand}")->assertOk()->assertInertia(fn ($page) => $page->has('parties', 3)
+            ->where('parties', function ($rows) use ($expected, $customer) {
+                $this->assertEquals($expected, collect($rows)->pluck('BrandPartyGroup', 'PartyID')->all());
+                $this->assertSame(2, (int) collect($rows)->first(fn ($row) => (int) $row['PartyID'] === $customer)['ActiveRowCount']);
+                return true;
+            }));
+        $links = $this->getJson("/crm/parties/{$agent}/commercial-brands")->assertOk();
+        $this->postJson("/crm/parties/{$agent}/commercial-brands", ['brandId' => $brand, 'relationship' => 'SALES_AGENT', 'active' => false, 'version' => $links->json('items.0.CommercialVersion')])->assertOk();
+        $this->get("/crm/brands/{$brand}")->assertOk()->assertInertia(fn ($page) => $page->has('parties', 3)
+            ->where('parties', function ($rows) use ($agent) {
+                $row = collect($rows)->first(fn ($row) => (int) $row['PartyID'] === $agent);
+                return $row['BrandPartyGroup'] === 'SALES_AGENT' && !(bool) $row['BrandLinkIsActive'];
+            }));
+        $this->assertSame(2, (int) $this->getJson('/crm/brands?search='.urlencode($name))->assertOk()->json('items.0.ActivePartyCount'));
+    }
+
     public function test_inactive_brand_cannot_be_defined_for_a_party(): void
     {
         $brand = $this->createBrand();

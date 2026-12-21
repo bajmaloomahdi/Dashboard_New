@@ -12,6 +12,79 @@ class CrmCommercialBrandApiTest extends TestCase
 {
     use CreatesPermissionlessUser, DatabaseTransactions;
 
+    public function test_brand_details_require_role_and_preserve_operational_relationships(): void
+    {
+        $this->actingAs(User::findOrFail(2));
+        $tag = 'P252 revised '.bin2hex(random_bytes(6));
+        $brand = (int) $this->postJson('/crm/brands', ['name' => $tag])->assertOk()->json('brandId');
+        $category = (int) $this->postJson('/crm/product-categories', ['displayName' => $tag])->assertOk()->json('productCategoryId');
+        foreach ([null, 'CUSTOMER', 'SUPPLIER', 'SALES_AGENT'] as $role) {
+            $party = (int) $this->postJson('/crm/parties', ['partyNature' => 'INDIVIDUAL', 'officialName' => $tag.' '.($role ?? 'CRM'), 'commercialRole' => $role])->assertOk()->json('partyId');
+            $market = "/crm/parties/{$party}/customer-market";
+            $detail = ['partyId' => $party, 'brandId' => $brand, 'productCategoryId' => $category, 'sharePercent' => 25, 'entryDate' => '2025-01-01', 'exitDate' => '2030-01-01'];
+            $marketInput = ['brands' => [], 'categories' => [$category], 'expectedBrands' => [], 'expectedCategories' => []];
+            if ($role === null) {
+                $this->getJson($market)->assertOk()->assertJsonPath('brands', []);
+                $this->postJson($market, $marketInput)->assertUnprocessable();
+                $this->postJson('/crm/party-brand-categories', $detail)->assertUnprocessable()->assertJsonPath('message', 'ابتدا نقش تجاری طرف‌حساب را مشخص کنید.');
+                $this->postJson("/crm/parties/{$party}/commercial-brands", ['brandId' => $brand, 'relationship' => 'CUSTOMER'])->assertUnprocessable();
+                $this->assertSame(0, (int) DB::selectOne('EXEC dbo.sp_Crm_SavePartyBrandCategory @PartyID=?,@BrandID=?,@ProductCategoryID=?,@UserID=2', [$party, $brand, $category])->Success);
+                $this->assertSame(0, (int) DB::scalar('SELECT COUNT(*) FROM dbo.CrmPartyBrands WHERE PartyID=?', [$party]));
+                continue;
+            }
+            if ($role === 'CUSTOMER') {
+                $this->postJson($market, $marketInput)->assertOk();
+            } else {
+                $this->postJson($market, $marketInput)->assertUnprocessable();
+                $this->postJson('/crm/party-brand-categories', $detail)->assertUnprocessable();
+                $this->postJson("/crm/parties/{$party}/commercial-brands", ['brandId' => $brand, 'relationship' => $role])->assertOk();
+            }
+            $id = (int) $this->postJson('/crm/party-brand-categories', $detail)->assertOk()->json('partyBrandCategoryId');
+            $link = DB::selectOne('SELECT * FROM dbo.CrmPartyBrands WHERE PartyID=? AND BrandID=?', [$party, $brand]);
+            $this->assertSame($role, $link->CommercialRelationship);
+            $this->assertSame(0, (int) $link->DirectSalesEnabled);
+            $this->assertSame($role, DB::scalar('SELECT CommercialRole FROM dbo.CrmParties WHERE PartyID=?', [$party]));
+            if ($role === 'CUSTOMER') {
+                $this->getJson($market)->assertOk()->assertJsonPath('brands', [$brand])->assertJsonPath('categories', [$category]);
+                $this->getJson("/crm/parties/{$party}/purchase-policy")->assertOk()->assertJsonPath('restrictBrands', false);
+            }
+            $this->postJson('/crm/party-brand-categories', array_replace($detail, ['partyBrandCategoryId' => $id, 'sharePercent' => 40]))->assertOk();
+            $this->assertSame(40.0, (float) DB::scalar('SELECT SharePercent FROM dbo.CrmPartyBrandCategories WHERE PartyBrandCategoryID=?', [$id]));
+            $this->postJson("/crm/party-brand-categories/{$id}/toggle")->assertOk();
+            $this->assertSame(0, (int) DB::scalar('SELECT IsActive FROM dbo.CrmPartyBrandCategories WHERE PartyBrandCategoryID=?', [$id]));
+            $this->postJson("/crm/party-brand-categories/{$id}/toggle")->assertOk();
+            if ($role !== 'CUSTOMER') {
+                $version = $this->getJson("/crm/parties/{$party}/commercial-brands")->assertOk()->json('items.0.CommercialVersion');
+                $this->postJson("/crm/parties/{$party}/commercial-brands", ['brandId' => $brand, 'relationship' => $role, 'version' => $version, 'active' => false])->assertOk();
+                $this->postJson('/crm/party-brand-categories', array_replace($detail, ['partyBrandCategoryId' => $id, 'sharePercent' => 50]))->assertOk();
+                $this->assertSame(0, (int) DB::scalar('SELECT IsActive FROM dbo.CrmPartyBrands WHERE PartyBrandID=?', [$link->PartyBrandID]));
+            }
+            $this->postJson("/crm/delete/party-brand-category/{$id}")->assertOk();
+            $this->assertSame(0, (int) DB::scalar('SELECT COUNT(*) FROM dbo.CrmPartyBrandCategories WHERE PartyBrandCategoryID=?', [$id]));
+            if ($role !== 'CUSTOMER') {
+                $this->assertSame($role, DB::scalar('SELECT CommercialRelationship FROM dbo.CrmPartyBrands WHERE PartyBrandID=?', [$link->PartyBrandID]));
+            }
+        }
+    }
+
+    public function test_unclassified_legacy_brand_details_are_read_only(): void
+    {
+        $this->actingAs(User::findOrFail(2));
+        $legacy = DB::selectOne('SELECT TOP(1) pb.PartyID,pb.BrandID,pb.PartyBrandID,d.PartyBrandCategoryID,d.ProductCategoryID,d.SharePercent FROM dbo.CrmParties p JOIN dbo.CrmPartyBrands pb ON pb.PartyID=p.PartyID JOIN dbo.CrmPartyBrandCategories d ON d.PartyBrandID=pb.PartyBrandID WHERE p.CommercialRole IS NULL ORDER BY d.PartyBrandCategoryID');
+        if (!$legacy) {
+            $this->markTestSkipped('No historical unclassified brand detail in the official development database.');
+        }
+        $party = (int) $legacy->PartyID;
+        $id = (int) $legacy->PartyBrandCategoryID;
+        $this->get("/crm/parties/{$party}")->assertOk();
+        $this->postJson('/crm/party-brand-categories', ['partyBrandCategoryId' => $id, 'brandId' => (int) $legacy->BrandID, 'productCategoryId' => $legacy->ProductCategoryID, 'sharePercent' => 1])->assertUnprocessable();
+        $this->postJson("/crm/party-brand-categories/{$id}/toggle")->assertUnprocessable();
+        $this->postJson("/crm/delete/party-brand-category/{$id}")->assertUnprocessable();
+        $this->assertSame(0, (int) DB::selectOne('EXEC dbo.sp_Crm_TogglePartyBrandCategoryActive ?,2', [$id])->Success);
+        $this->assertSame(0, (int) DB::selectOne("EXEC dbo.sp_Crm_DeleteRecord 'PARTY_BRAND_CATEGORY',?,2", [$id])->Success);
+        $this->assertSame((float) $legacy->SharePercent, (float) DB::scalar('SELECT SharePercent FROM dbo.CrmPartyBrandCategories WHERE PartyBrandCategoryID=?', [$id]));
+    }
+
     public function test_commercial_brand_endpoints_require_crm_permission(): void
     {
         $this->actingAs(User::findOrFail($this->permissionlessUser()));

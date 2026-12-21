@@ -3,14 +3,15 @@ import { Alert, Button, Card, Radio, Select, Space, Spin, TreeSelect, Typography
 import { crmApi } from '../../../Components/Crm/crmApi';
 import { toTreeSelectData, type ProductCategoryRow } from '../../../Components/Crm/productCategoryTree';
 import { toBool } from '../../../Utils/bool';
+import type { BrandLink } from './CommercialBrandsPanel';
 
 type Selection = { brands: number[]; categories: number[] };
 type Configuration = Selection & { restrictBrands: boolean; restrictCategories: boolean; version: string | null };
 type Brand = { BrandID: number | string; Name: string; IsActive: boolean | number | string };
 const sameIds = (left: number[], right: number[]) => left.length === right.length && left.every(id => right.includes(id));
 
-export default function CustomerProductConfiguration({ partyId, purchase, canManage, onChanged }: {
-    partyId: number; purchase: boolean; canManage: boolean; onChanged?: () => void;
+export default function CustomerProductConfiguration({ partyId, purchase, canManage, onChanged, marketLinks = [] }: {
+    partyId: number; purchase: boolean; canManage: boolean; onChanged?: () => void; marketLinks?: BrandLink[];
 }) {
     const url = `/crm/parties/${partyId}/${purchase ? 'purchase-policy' : 'customer-market'}`;
     const [saved, setSaved] = useState<Configuration | null>(null);
@@ -38,6 +39,7 @@ export default function CustomerProductConfiguration({ partyId, purchase, canMan
         setCategories(categoryOptions.items || []);
     }
 
+    const marketRevision = purchase ? '' : marketLinks.map(link => `${link.PartyBrandID}:${link.CommercialVersion}`).join(',');
     useEffect(() => {
         const controller = new AbortController();
         setLoading(true);
@@ -48,7 +50,7 @@ export default function CustomerProductConfiguration({ partyId, purchase, canMan
             if (!controller.signal.aborted) setFeedback({ type: 'error', message: error.message });
         }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
         return () => controller.abort();
-    }, [url]);
+    }, [url, marketRevision]);
 
     const change = (patch: Partial<Configuration>) => setDraft(value => value && ({ ...value, ...patch }));
     const refresh = async () => {
@@ -80,13 +82,14 @@ export default function CustomerProductConfiguration({ partyId, purchase, canMan
     const changed = !!draft && !!saved && (!sameIds(draft.brands, saved.brands) || !sameIds(draft.categories, saved.categories)
         || draft.restrictBrands !== saved.restrictBrands || draft.restrictCategories !== saved.restrictCategories);
     const valid = !!draft && (!purchase || ((!draft.restrictBrands || draft.brands.length > 0) && (!draft.restrictCategories || draft.categories.length > 0)));
-    const brandOptions = brands.filter(brand => toBool(brand.IsActive) || draft?.brands.includes(Number(brand.BrandID)))
+    const brandOptions = brands.filter(brand => (toBool(brand.IsActive) || draft?.brands.includes(Number(brand.BrandID)))
+        && (purchase || !marketLinks.some(link => Number(link.BrandID) === Number(brand.BrandID) && !toBool(link.IsMarketAssociation))))
         .map(brand => ({ value: Number(brand.BrandID), label: toBool(brand.IsActive) ? brand.Name : `${brand.Name} (غیرفعال)`, disabled: !toBool(brand.IsActive) }));
 
     return <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <Typography.Title level={5}>{purchase ? 'محدودیت‌های خرید' : 'برندها و دسته‌بندی محصولات مشتری'}</Typography.Title>
+        <Typography.Title level={5}>{purchase ? 'محدودیت‌های خرید' : 'برندها و دسته‌بندی محصولات'}</Typography.Title>
         {purchase ? <Alert type="info" showIcon message="این تنظیمات برای تمام سفارش‌گیرندگان این مشتری اعمال می‌شود. در صورت فعال بودن هر دو محدودیت، هر دو شرط باید برقرار باشند." />
-            : <Typography.Text type="secondary">این انتخاب‌ها برای اطلاعات تحلیلی CRM و شناخت بازار استفاده می‌شوند.</Typography.Text>}
+            : <Typography.Text type="secondary">این انتخاب‌ها برای اطلاعات تحلیلی CRM و شناخت بازار استفاده می‌شوند. جزئیات برندهای دارای ارتباط تجاری در گرید زیر قابل ثبت است.</Typography.Text>}
         {feedback && <Alert showIcon type={feedback.type} message={feedback.message} />}
         {loading ? <Spin /> : draft && <>
             <Card size="small" title="دسته‌بندی محصولات">

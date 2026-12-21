@@ -14,6 +14,9 @@ import { gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import BrandFormModal, { Brand } from './BrandFormModal';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
 import ImageGalleryPreview from '../../../Components/ImageGalleryPreview';
+import { FilterHeader, MultiSelectFilterInput, TextFilterInput, distinctOptions, filterHeaderCss, useColumnFilters } from '../../../Components/Crm/tableFilters';
+import { compareGridValues } from '../../../Utils/gridSorting';
+import { CooperationEndedTag } from '../../../Components/Crm/CooperationEnded';
 
 const { Link, Text } = Typography;
 
@@ -30,13 +33,20 @@ interface BrandParty {
     PartyNature: 'INDIVIDUAL' | 'LEGAL';
     PartyIsActive: boolean | number | string;
     ActiveRowCount: number | string;
+    BrandPartyGroup: BrandPartyGroup;
+    BrandLinkIsActive: boolean | number | string;
+    CooperationEndedAt: string | null;
 }
 
-/**
- * جزئیاتِ برند — فقط مدیریتِ خودِ برند و نمایشِ طرف‌حساب‌هایی که این برند برایشان تعریف شده
- * (حداقل یک ردیفِ فعال). تعریف/ویرایشِ برند برایِ طرف‌حساب (دسته/سهم/تاریخ‌ها) فقط از تبِ «برندها»ی
- * جزئیاتِ طرف‌حساب انجام می‌شود، نه از اینجا.
- */
+type BrandPartyGroup = 'SUPPLIER' | 'SALES_AGENT' | 'CUSTOMER' | 'OTHER';
+type BrandPartyTab = 'parties' | BrandPartyGroup;
+const groupLabels: Record<BrandPartyGroup, string> = {
+    SUPPLIER: 'تأمین‌کنندگان', SALES_AGENT: 'نمایندگان فروش', CUSTOMER: 'مشتریان', OTHER: 'سایر طرف‌حساب‌ها',
+};
+const natureLabel = (row: BrandParty) => row.PartyNature === 'LEGAL' ? 'حقوقی' : 'حقیقی';
+const statusLabel = (active: BrandParty['PartyIsActive']) => toBool(active) ? 'فعال' : 'غیرفعال';
+const cooperationLabel = (row: BrandParty) => row.CooperationEndedAt ? 'قطع همکاری' : 'برقرار';
+
 export default function CrmBrandShow() {
     const { brand: currentBrand, parties, canManage, canDelete = false } = usePage().props as unknown as {
         brand: BrandDetail;
@@ -47,7 +57,8 @@ export default function CrmBrandShow() {
 
     const [editOpen, setEditOpen] = useState(false);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
-    const [activeTab, setActiveTab] = useState<'parties'>('parties');
+    const [activeTab, setActiveTab] = useState<BrandPartyTab>('parties');
+    const [page, setPage] = useState({ current: 1, pageSize: 20 });
 
     const isActive = toBool(currentBrand.IsActive);
 
@@ -56,7 +67,31 @@ export default function CrmBrandShow() {
     const [logoPreview, setLogoPreview] = useState<number | null>(null);
     useEffect(() => setLogoFailed(false), [currentBrand.LogoUrl]);
 
-    const tabDefs = [{ key: 'parties' as const, label: 'مخاطبین / طرف‌حساب‌هایِ مرتبط', icon: <ApartmentOutlined />, count: (parties || []).length }];
+    const groups = Object.keys(groupLabels) as BrandPartyGroup[];
+    const allParties = parties || [];
+    const tabDefs = [
+        { key: 'parties' as const, label: 'همه طرف‌حساب‌ها', icon: <ApartmentOutlined />, count: new Set(allParties.map(row => Number(row.PartyID))).size },
+        ...groups.map(key => ({ key, label: groupLabels[key], count: new Set(allParties.filter(row => row.BrandPartyGroup === key).map(row => Number(row.PartyID))).size })),
+    ];
+    const tabRows = activeTab === 'parties' ? allParties : allParties.filter(row => row.BrandPartyGroup === activeTab);
+    const filters = useColumnFilters<BrandParty>(tabRows, {
+        party: { get: row => row.PartyDisplayName, mode: 'text' },
+        nature: { get: natureLabel, mode: 'exact' },
+        relationship: { get: row => groupLabels[row.BrandPartyGroup], mode: 'exact' },
+        partyStatus: { get: row => statusLabel(row.PartyIsActive), mode: 'exact' },
+        linkStatus: { get: row => statusLabel(row.BrandLinkIsActive), mode: 'exact' },
+        cooperation: { get: cooperationLabel, mode: 'exact' },
+        rows: { get: row => row.ActiveRowCount, mode: 'text' },
+    });
+    const setTextFilter = (key: string, value: string) => {
+        filters.setValue(key, value);
+        setPage(current => ({ ...current, current: 1 }));
+    };
+    const filterSelect = (key: string, label: string, get: (row: BrandParty) => string) => <FilterHeader label={label}>
+        <MultiSelectFilterInput label={label} value={filters.selections[key]} options={distinctOptions(allParties, get)}
+            onChange={values => { filters.setSelection(key, values); setPage(current => ({ ...current, current: 1 })); }} />
+    </FilterHeader>;
+
 
     const handleEditSuccess = (message: string) => {
         setEditOpen(false);
@@ -66,13 +101,15 @@ export default function CrmBrandShow() {
 
     const columns: ColumnsType<BrandParty> = [
         {
-            title: 'طرف‌حساب',
+            title: <FilterHeader label="طرف‌حساب"><TextFilterInput value={filters.values.party} onChange={value => setTextFilter('party', value)} /></FilterHeader>,
             key: 'party',
+            sorter: (a, b) => compareGridValues(a.PartyDisplayName, b.PartyDisplayName),
             render: (_, r) => <Link onClick={() => router.visit(`/crm/parties/${r.PartyID}`)}>{r.PartyDisplayName}</Link>,
         },
         {
-            title: 'ماهیت',
+            title: filterSelect('nature', 'ماهیت', natureLabel),
             key: 'nature',
+            sorter: (a, b) => compareGridValues(natureLabel(a), natureLabel(b)),
             width: 100,
             render: (_, r) => {
                 const isLegal = r.PartyNature === 'LEGAL';
@@ -84,15 +121,35 @@ export default function CrmBrandShow() {
             },
         },
         {
-            title: 'وضعیتِ طرف‌حساب',
+            title: filterSelect('partyStatus', 'وضعیتِ طرف‌حساب', row => statusLabel(row.PartyIsActive)),
             key: 'partyStatus',
+            sorter: (a, b) => compareGridValues(statusLabel(a.PartyIsActive), statusLabel(b.PartyIsActive)),
             width: 130,
             align: 'center',
             render: (_, r) => (toBool(r.PartyIsActive) ? <Text>فعال</Text> : <Text type="secondary">غیرفعال</Text>),
         },
         {
-            title: 'ردیف‌هایِ فعال',
+            title: filterSelect('relationship', 'نوع ارتباط', row => groupLabels[row.BrandPartyGroup]),
+            key: 'relationship',
+            sorter: (a, b) => compareGridValues(groupLabels[a.BrandPartyGroup], groupLabels[b.BrandPartyGroup]),
+            render: (_, row) => groupLabels[row.BrandPartyGroup],
+        },
+        {
+            title: filterSelect('linkStatus', 'وضعیت ارتباط', row => statusLabel(row.BrandLinkIsActive)),
+            key: 'linkStatus',
+            sorter: (a, b) => compareGridValues(statusLabel(a.BrandLinkIsActive), statusLabel(b.BrandLinkIsActive)),
+            render: (_, row) => <Tag color={toBool(row.BrandLinkIsActive) ? 'success' : 'default'}>{statusLabel(row.BrandLinkIsActive)}</Tag>,
+        },
+        {
+            title: filterSelect('cooperation', 'وضعیت همکاری', cooperationLabel),
+            key: 'cooperation',
+            sorter: (a, b) => compareGridValues(cooperationLabel(a), cooperationLabel(b)),
+            render: (_, row) => row.CooperationEndedAt ? <CooperationEndedTag at={row.CooperationEndedAt} /> : <Text>برقرار</Text>,
+        },
+        {
+            title: <FilterHeader label="ردیف‌هایِ فعال"><TextFilterInput value={filters.values.rows} onChange={value => setTextFilter('rows', value)} /></FilterHeader>,
             key: 'rows',
+            sorter: (a, b) => compareGridValues(Number(a.ActiveRowCount), Number(b.ActiveRowCount)),
             width: 120,
             align: 'center',
             render: (_, r) => <Text>{Number(r.ActiveRowCount) || 0}</Text>,
@@ -101,7 +158,7 @@ export default function CrmBrandShow() {
 
     return (
         <MainLayout>
-            <style>{`
+            <style>{`${filterHeaderCss}
                 .brand-show-logo {
                     display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
                     width: 96px; height: 44px; padding: 4px; border-radius: 8px; background: #fff; overflow: hidden;
@@ -162,20 +219,20 @@ export default function CrmBrandShow() {
                 </Descriptions>
             </Card>
 
-            <ChipTabs items={tabDefs} activeKey={activeTab} onChange={setActiveTab} />
+            <ChipTabs items={tabDefs} activeKey={activeTab} onChange={key => { setActiveTab(key); setPage(current => ({ ...current, current: 1 })); }} />
 
-            {activeTab === 'parties' && (
-                <Card style={STYLES.card}>
+            <Card style={STYLES.card}>
                     <PreferenceTable gridKey="crm.brands.parties"
                         rowKey="PartyID"
                         columns={columns}
-                        dataSource={parties || []}
-                        pagination={false}
+                        dataSource={filters.filtered}
+                        toolbar={<Button size="small" disabled={!filters.hasAny} onClick={() => { filters.clear(); setPage(current => ({ ...current, current: 1 })); }}>پاک‌کردن فیلترها</Button>}
+                        onChange={pagination => setPage(current => ({ current: pagination.current ?? 1, pageSize: pagination.pageSize ?? current.pageSize }))}
+                        pagination={{ ...page, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100], showTotal: total => `${total} طرف‌حساب` }}
                         scroll={{ x: true }}
                         locale={{ emptyText: <Empty description="این برند به هیچ طرف‌حسابی مرتبط نیست" /> }}
                     />
-                </Card>
-            )}
+            </Card>
 
             <BrandFormModal open={editOpen} onClose={() => setEditOpen(false)} editingBrand={currentBrand} onSuccess={handleEditSuccess} />
 

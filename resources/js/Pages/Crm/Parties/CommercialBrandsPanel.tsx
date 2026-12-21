@@ -14,13 +14,14 @@ import { toBool } from '../../../Utils/bool';
 type Area = { provinceId: number; countyId: number | null };
 export type BrandLink = {
     PartyBrandID: number; BrandID: number; BrandName: string; IsActive: boolean;
-    CommercialRelationship: 'SUPPLIER' | 'SALES_AGENT' | 'CUSTOMER' | null;
+    CommercialRelationship: 'SUPPLIER' | 'SALES_AGENT' | 'CUSTOMER' | 'CRM_ONLY' | null;
+    NeedsCommercialResolution?: boolean; IsMarketAssociation?: boolean;
     DirectSalesEnabled: boolean; CommercialVersion: string; SalesAreas: string;
     SalesAreaSummary: string | null;
 };
 type Option = { value: number; label: string };
 type Province = { ProvinceID: number; DisplayName: string };
-const relationshipLabel = (link: BrandLink) => link.CommercialRelationship ? commercialRoles[link.CommercialRelationship] : 'تعیین تکلیف نشده';
+const relationshipLabel = (link: BrandLink) => link.CommercialRelationship === 'CRM_ONLY' || !link.CommercialRelationship ? (toBool(link.NeedsCommercialResolution) ? 'تعیین تکلیف نشده' : 'ارتباط قبلی برند') : commercialRoles[link.CommercialRelationship];
 const statusLabel = (link: BrandLink) => toBool(link.IsActive) ? 'فعال' : 'غیرفعال';
 
 export default function CommercialBrandsPanel({ party, canManage, canDelete, provinces, links, onChanged }: {
@@ -42,7 +43,8 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const selectedProvinces = [...new Set(areas.map((area) => area.provinceId))];
-    const filters = useColumnFilters(links, {
+    const operationalLinks = links;
+    const filters = useColumnFilters(operationalLinks, {
         brand: { get: (link) => link.BrandName, mode: 'text' },
         relationship: { get: relationshipLabel, mode: 'text' },
         status: { get: statusLabel, mode: 'text' },
@@ -52,7 +54,7 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
         setError('');
         setEditing(link);
         setBrandId(link ? Number(link.BrandID) : undefined);
-        setRelationship(link?.CommercialRelationship ?? role ?? null);
+        setRelationship(link?.CommercialRelationship && link.CommercialRelationship !== 'CRM_ONLY' ? link.CommercialRelationship : role ?? null);
         setDirectSales(toBool(link?.DirectSalesEnabled));
         const savedAreas: Area[] = isCustomer ? [] : JSON.parse(link?.SalesAreas || '[]');
         setAreas(savedAreas);
@@ -89,7 +91,7 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
         setBusy(true);
         setError('');
         try {
-            const response = await crmApi(url, 'POST', { brandId, relationship, areas: relationship === 'CUSTOMER' ? [] : areas, directSales: relationship === 'SUPPLIER' && directSales, version: editing?.CommercialVersion });
+            const response = await crmApi(url, 'POST', { brandId, relationship, areas: relationship === 'CUSTOMER' ? [] : areas, directSales: relationship === 'SUPPLIER' && directSales, version: editing?.CommercialVersion ?? links.find(link => Number(link.BrandID) === Number(brandId))?.CommercialVersion });
             if (!response.ok || !response.success) { setError(response.message); return; }
             setEditing(undefined);
             onChanged();
@@ -123,7 +125,7 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
                     {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => void open(null)} disabled={!relationshipOptions.length || busy}>{isCustomer ? 'افزودن برند' : 'افزودن ارتباط تجاری'}</Button>}
                 </Space>
             </div>
-            <LegacyBrandResolutionActions partyId={party.PartyID} links={links} canManage={canManage} onResolved={onChanged} />
+            <LegacyBrandResolutionActions partyId={party.PartyID} links={operationalLinks.filter(link => toBool(link.NeedsCommercialResolution))} canManage={canManage} onResolved={onChanged} />
             {legacyPreview && <LegacyBrandResolutionModal partyId={party.PartyID} selection={legacyPreview} onClose={() => setLegacyPreview(undefined)} onResolved={onChanged} />}
             {editing === undefined && error && <Alert type="error" showIcon message={error} />}
             {canManage && !relationshipOptions.length && <Typography.Text type="secondary">برای مدیریت ارتباط تجاری، نقش تجاری طرف‌حساب را مشخص کنید.</Typography.Text>}
@@ -135,7 +137,7 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
                 {
                     title: <FilterHeader label="نوع رابطه"><MultiSelectFilterInput label="نوع رابطه" value={filters.selections.relationship}
                         onChange={(values) => filters.setSelection('relationship', values)}
-                        options={['تأمین‌کننده', 'نماینده فروش', 'مشتری', 'تعیین تکلیف نشده'].map((label) => ({ value: label, label }))} /></FilterHeader>,
+                        options={['تأمین‌کننده', 'نماینده فروش', 'مشتری', 'ارتباط قبلی برند', 'تعیین تکلیف نشده'].map((label) => ({ value: label, label }))} /></FilterHeader>,
                     render: (_, link) => relationshipLabel(link),
                 },
                 {
@@ -150,9 +152,9 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
                 ] : []),
                 { title: 'عملیات', render: (_, link) => {
                     const active = toBool(link.IsActive);
-                    const canChangeStatus = canManage && !!link.CommercialRelationship && relationshipOptions.includes(link.CommercialRelationship);
+                    const canChangeStatus = canManage && !!link.CommercialRelationship && link.CommercialRelationship !== 'CRM_ONLY' && relationshipOptions.includes(link.CommercialRelationship);
                     return <Space size={4} wrap>
-                        {canManage && <Button size="small" type="link" icon={<EditOutlined />} disabled={!relationshipOptions.length || busy} onClick={() => link.CommercialRelationship ? void open(link) : setLegacyPreview([{ partyBrandId: Number(link.PartyBrandID), version: link.CommercialVersion }])}>{link.CommercialRelationship ? 'ویرایش' : 'تعیین تکلیف'}</Button>}
+                        {canManage && <Button size="small" type="link" icon={<EditOutlined />} disabled={!relationshipOptions.length || busy} onClick={() => !link.CommercialRelationship && toBool(link.NeedsCommercialResolution) ? setLegacyPreview([{ partyBrandId: Number(link.PartyBrandID), version: link.CommercialVersion }]) : void open(link)}>{toBool(link.NeedsCommercialResolution) ? 'تعیین تکلیف' : 'ویرایش'}</Button>}
                         {canChangeStatus && <Confirmation
                             title={`${active ? 'غیرفعال‌سازی' : 'فعال‌سازی مجدد'} ارتباط «${link.BrandName}»؟`}
                             description={active && !isCustomer ? 'دسترسی سفارش‌گیری مربوط به همین ارتباط متوقف می‌شود. سوابق و اطلاعات تحلیلی محفوظ می‌مانند.' : 'وضعیت این ارتباط تغییر می‌کند.'}
@@ -174,7 +176,7 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
                 <Form layout="vertical">
                     <Form.Item label="برند" required>
                         <Select showSearch optionFilterProp="label" disabled={!!editing || busy} value={brandId} onChange={setBrandId}
-                            options={editing ? [{ value: Number(editing.BrandID), label: editing.BrandName }] : brands.filter((brand) => !links.some((link) => Number(link.BrandID) === Number(brand.value)))} />
+                            options={editing ? [{ value: Number(editing.BrandID), label: editing.BrandName }] : brands.filter((brand) => !operationalLinks.some((link) => Number(link.BrandID) === Number(brand.value)))} />
                     </Form.Item>
                     <Form.Item label="نوع ارتباط" required>
                         <Select aria-label="نوع ارتباط" value={relationship ?? undefined} disabled={busy}
@@ -185,11 +187,11 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
                     {relationship === 'SUPPLIER' && <Form.Item>
                         <Checkbox checked={directSales} disabled={busy} onChange={(event) => setDirectSales(event.target.checked)}>فروش مستقیم به مشتری</Checkbox>
                     </Form.Item>}
-                    {!isCustomer && <Form.Item label="استان‌های محدوده فروش">
+                    {(relationship === 'SALES_AGENT' || (relationship === 'SUPPLIER' && (directSales || areas.length > 0))) && <Form.Item label={relationship === 'SUPPLIER' ? 'استان‌های محدوده فروش مستقیم' : 'استان‌های محدوده فروش'}>
                         <Select mode="multiple" showSearch optionFilterProp="label" disabled={busy} value={selectedProvinces} onChange={selectProvinces}
                             options={provinces.map((province) => ({ value: Number(province.ProvinceID), label: province.DisplayName }))} />
                     </Form.Item>}
-                    {!isCustomer && selectedProvinces.map((id) => {
+                    {(relationship === 'SALES_AGENT' || (relationship === 'SUPPLIER' && (directSales || areas.length > 0))) && selectedProvinces.map((id) => {
                         const selected = areas.filter((area) => area.provinceId === id).flatMap((area) => area.countyId === null ? [] : [area.countyId]);
                         return <Form.Item key={id} label={provinces.find((province) => Number(province.ProvinceID) === id)?.DisplayName ?? id}>
                             <Select mode="multiple" showSearch optionFilterProp="label" disabled={busy} loading={!counties[id]}

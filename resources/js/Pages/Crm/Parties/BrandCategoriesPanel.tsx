@@ -36,6 +36,7 @@ export interface BrandCategoryRow {
 
 interface BrandCategoriesPanelProps {
     commercialBrands: BrandLink[];
+    existingBrandsOnly?: boolean;
     partyId: number;
     items: BrandCategoryRow[];
     canManage: boolean;
@@ -67,14 +68,14 @@ const coversToday = (r: BrandCategoryRow, today: string) =>
  * برند اجباری؛ دسته و تاریخ‌ها اختیاری؛ درصد پیش‌فرض ۰. هر ردیفِ گرید کامل قابلِ ویرایش است.
  * یکتاییِ فعال (Party+Brand+Category) و سقفِ ۱۰۰٪ (فقط ردیف‌هایِ دارایِ دسته) مرجعشان SP است؛ پیامِ آن نمایش داده می‌شود.
  */
-export default function BrandCategoriesPanel({ partyId, items, canManage, canDelete = false, onChanged, commercialBrands }: BrandCategoriesPanelProps) {
+export default function BrandCategoriesPanel({ partyId, items, canManage, canDelete = false, onChanged, commercialBrands, existingBrandsOnly = false }: BrandCategoriesPanelProps) {
     const [creating, setCreating] = useState(false);
     const [draft, setDraft] = useState<Draft>(emptyDraft());
     const [editingId, setEditingId] = useState<number | null>(null);
     const [editDraft, setEditDraft] = useState<Draft>(emptyDraft());
     const [categories, setCategories] = useState<ProductCategoryRow[]>([]);
-    const activeBrands = commercialBrands.filter((brand) => brand.CommercialRelationship !== 'CUSTOMER' || toBool(brand.IsActive))
-        .map((brand) => ({ value: Number(brand.BrandID), label: brand.BrandName }));
+    const [allActiveBrands, setActiveBrands] = useState<{ value: number; label: string }[]>([]);
+    const activeBrands = existingBrandsOnly ? allActiveBrands.filter(brand => commercialBrands.some(link => Number(link.BrandID) === brand.value)) : allActiveBrands;
     const [saving, setSaving] = useState(false);
     const [togglingId, setTogglingId] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -87,8 +88,9 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
     useEffect(() => {
         if (!canManage) return;
         (async () => {
-            const cats = await crmApi('/crm/product-categories-list');
+            const [cats, brands] = await Promise.all([crmApi('/crm/product-categories-list'), crmApi('/crm/brands?isActive=1')]);
             if (cats.ok && cats.success) setCategories(cats.items || []);
+            if (brands.ok && brands.success) setActiveBrands(brands.items.map((brand: { BrandID: number; Name: string }) => ({ value: Number(brand.BrandID), label: brand.Name })));
         })();
     }, [canManage, partyId]);
 
@@ -263,8 +265,7 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
             render: (_, r) => {
                 if (!canManage) return canDelete ? <CrmDeleteButton entity="party-brand-category" id={r.PartyBrandCategoryID} label="ردیفِ برند" onDone={(ok, msg) => { notify(ok ? 'success' : 'error', msg); if (ok) onChanged(); }} /> : null;
                 const active = toBool(r.IsActive);
-                const inactiveCustomerBrand = commercialBrands.some((brand) => Number(brand.PartyBrandID) === Number(r.PartyBrandID)
-                    && brand.CommercialRelationship === 'CUSTOMER' && !toBool(brand.IsActive));
+                const inactiveCustomerBrand = commercialBrands.some(brand => Number(brand.PartyBrandID) === Number(r.PartyBrandID) && brand.CommercialRelationship === 'CUSTOMER' && !toBool(brand.IsActive));
                 return (
                     <Space size={0}>
                         <Tooltip title="ویرایش">
@@ -294,13 +295,13 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
                     <TagsOutlined style={{ color: THEME.primary }} />
                     <Text strong>اطلاعات تحلیلی برندها</Text>
                 </Space>
-                {canManage && <Button type="primary" icon={<PlusOutlined />} disabled={formOpen} onClick={() => {
+                {canManage && <Button type="primary" icon={<PlusOutlined />} disabled={formOpen || (existingBrandsOnly && !activeBrands.length)} onClick={() => {
                     setDraft(emptyDraft());
                     setError(null);
                     setCreating(true);
                 }}>افزودن اطلاعات تحلیلی</Button>}
             </div>
-            <Text type="secondary" style={{ display: 'block', marginBottom: 10 }}>دسته‌بندی، سهم بازار و سوابق همکاری برند</Text>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 10 }}>دسته‌بندی، سهم بازار و سوابق همکاری برند{existingBrandsOnly && !activeBrands.length ? " — ابتدا ارتباط برند را در بخش بالا ثبت کنید." : ""}</Text>
 
             {summary.length ? (
                 <Space wrap size={[8, 8]} style={{ marginBottom: 12 }}>

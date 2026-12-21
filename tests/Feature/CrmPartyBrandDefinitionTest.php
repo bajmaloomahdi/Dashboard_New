@@ -417,7 +417,7 @@ class CrmPartyBrandDefinitionTest extends TestCase
 
         $this->as(self::USER_FULL)->get("/crm/brands/{$b1}")->assertOk()
             ->assertInertia(fn ($page) => $page->has('parties', 1)->where('parties.0.ActiveRowCount', '2'));
-        $this->as(self::USER_FULL)->get("/crm/brands/{$b2}")->assertOk()->assertInertia(fn ($page) => $page->has('parties', 0));
+        $this->as(self::USER_FULL)->get("/crm/brands/{$b2}")->assertOk()->assertInertia(fn ($page) => $page->has('parties', 1)->where('parties.0.BrandPartyGroup', 'SALES_AGENT')->where('parties.0.ActiveRowCount', '0'));
         $brandRow = collect($this->as(self::USER_FULL)->getJson('/crm/brands?isActive=1')->json('items'))->firstWhere('BrandID', (string) $b1);
         $this->assertSame(1, (int) $brandRow['ActivePartyCount']);
     }

@@ -173,7 +173,8 @@ class GridColumnPreferenceController extends CrmApiController
         ],
         'crm.brands.parties' => [
             'permission' => 'CRM_VIEW', 'required' => ['party'],
-            'columns' => ['party' => 'طرف‌حساب', 'nature' => 'ماهیت', 'partyStatus' => 'وضعیت', 'rows' => 'دسته‌ها'],
+            'columns' => ['party' => 'طرف‌حساب', 'nature' => 'ماهیت', 'partyStatus' => 'وضعیت طرف‌حساب',
+                'relationship' => 'نوع ارتباط', 'linkStatus' => 'وضعیت ارتباط', 'cooperation' => 'وضعیت همکاری', 'rows' => 'ردیف‌های فعال'],
         ],
         'crm.parties.addresses' => [
             'permission' => 'CRM_VIEW', 'required' => ['text'],

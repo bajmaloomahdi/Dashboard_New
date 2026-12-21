@@ -302,6 +302,15 @@ class CrmPartyController extends CrmApiController
         return $this->customerConfigurationWrite(fn () => $this->parties->saveCommercialAgentCategoryPolicy($partyId, $input, $this->actorId()));
     }
 
+    private function requireBrandCommercialRole(int $partyId): void
+    {
+        $party = $this->parties->getParty($partyId);
+        abort_if(! $party, 404);
+        if (! $party->CommercialRole) {
+            throw new CrmValidationException('ابتدا نقش تجاری طرف‌حساب را مشخص کنید.');
+        }
+    }
+
     public function saveCustomerMarketAssociations(Request $request, int $partyId)
     {
         $this->authorizeCrm(self::PERM_MANAGE);
@@ -312,7 +321,11 @@ class CrmPartyController extends CrmApiController
             'expectedCategories' => 'present|array|list|max:500', 'expectedCategories.*' => 'integer|min:1|max:2147483647|distinct',
         ]);
 
-        return $this->customerConfigurationWrite(fn () => $this->parties->saveCustomerMarketAssociations($partyId, $input, $this->actorId()));
+        return $this->customerConfigurationWrite(function () use ($partyId, $input) {
+            $this->requireBrandCommercialRole($partyId);
+
+            return $this->parties->saveCustomerMarketAssociations($partyId, $input, $this->actorId());
+        });
     }
 
     public function customerPurchasePolicy(int $partyId)
@@ -388,6 +401,7 @@ class CrmPartyController extends CrmApiController
         }
         try {
             return $this->runCrm(function () use ($partyId, $input) {
+                $this->requireBrandCommercialRole($partyId);
                 $row = $this->parties->saveCommercialBrand($partyId, $input, $this->actorId());
                 return ['partyBrandId' => (int) $row->PartyBrandID, 'version' => $row->CommercialVersion];
             });
@@ -409,7 +423,11 @@ class CrmPartyController extends CrmApiController
             'selection.*.relationship' => 'sometimes|required|in:SUPPLIER,SALES_AGENT,CUSTOMER',
         ]);
         try {
-            return $this->runCrm(fn () => ['items' => $this->parties->resolveLegacyCommercialBrands($partyId, $input, $this->actorId())]);
+            return $this->runCrm(function () use ($partyId, $input) {
+                $this->requireBrandCommercialRole($partyId);
+
+                return ['items' => $this->parties->resolveLegacyCommercialBrands($partyId, $input, $this->actorId())];
+            });
         } catch (\Illuminate\Database\QueryException $error) {
             return $this->commercialBrandError($error);
         }
@@ -421,7 +439,11 @@ class CrmPartyController extends CrmApiController
         $input = $request->validate(['version' => ['required', 'regex:/^0x[0-9a-fA-F]{16}$/D']]);
 
         try {
-            return $this->runCrm(fn () => ['message' => $this->parties->deleteCommercialBrand($partyId, $partyBrandId, $input['version'], $this->actorId())->Message]);
+            return $this->runCrm(function () use ($partyId, $partyBrandId, $input) {
+                $this->requireBrandCommercialRole($partyId);
+
+                return ['message' => $this->parties->deleteCommercialBrand($partyId, $partyBrandId, $input['version'], $this->actorId())->Message];
+            });
         } catch (\Illuminate\Database\QueryException $e) {
             return $this->commercialBrandError($e);
         }
@@ -475,6 +497,9 @@ class CrmPartyController extends CrmApiController
         ]);
 
         return $this->runCrm(function () use ($validated) {
+            if (empty($validated['partyBrandCategoryId']) && ! empty($validated['partyId'])) {
+                $this->requireBrandCommercialRole((int) $validated['partyId']);
+            }
             $res = $this->parties->savePartyBrandCategory($validated, $this->actorId());
 
             return ['message' => $res->Message ?? 'ذخیره شد.', 'partyBrandCategoryId' => (int) $res->PartyBrandCategoryID];

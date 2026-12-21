@@ -130,7 +130,7 @@
     "src": "resources/images/raga360-logo.webp"
   },
   "resources/js/Components/GeoMap/RegionMap.tsx": {
-    "file": "assets/RegionMap-BeP6IOhC.js",
+    "file": "assets/RegionMap-C3vTmAgM.js",
     "name": "RegionMap",
     "src": "resources/js/Components/GeoMap/RegionMap.tsx",
     "isDynamicEntry": true,
@@ -156,7 +156,7 @@
     ]
   },
   "resources/js/app.tsx": {
-    "file": "assets/app-C_2n5utG.js",
+    "file": "assets/app-CeQvpsnU.js",
     "name": "app",
     "src": "resources/js/app.tsx",
     "isEntry": true,

@@ -1,8 +1,7 @@
-import LegacyBrandResolutionActions from './LegacyBrandResolutionModal';
 import ProjectEventsTab from '../../Projects/ProjectEventsTab';
 import RecordHistoryPanel from '../../../Components/Crm/RecordHistoryPanel';
 import { useState } from 'react';
-import { Card, Typography, Button, Descriptions, Tag, Space } from 'antd';
+import { Card, Typography, Button, Descriptions, Tag, Space, Alert } from 'antd';
 import { router, usePage } from '@inertiajs/react';
 import { UserOutlined, BankOutlined, EditOutlined, TagOutlined, EnvironmentOutlined, PhoneOutlined, TeamOutlined, ApartmentOutlined, CommentOutlined, PaperClipOutlined, ProjectOutlined, IdcardOutlined } from '@ant-design/icons';
 import MainLayout from '../../../Layouts/MainLayout';
@@ -95,6 +94,8 @@ export default function CrmPartyShow() {
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
     const [activeTab, setActiveTab] = useState<'profile' | 'history' | 'classifications' | 'interactions' | 'brands' | 'purchase-policy' | 'addresses' | 'contacts' | 'relations' | 'attachments' | 'projects' | 'events'>(() => new URLSearchParams(page.url.split('?')[1] ?? '').get('tab') === 'interactions' ? 'interactions' : 'profile');
     const isCustomer = currentParty.CommercialRole === 'CUSTOMER';
+    const hasCommercialRole = Boolean(currentParty.CommercialRole);
+    const hasCommercialSales = currentParty.CommercialRole === 'SUPPLIER' || currentParty.CommercialRole === 'SALES_AGENT';
 
     const isActive = toBool(currentParty.IsActive);
 
@@ -113,8 +114,11 @@ export default function CrmPartyShow() {
         { key: 'projects' as const, label: 'پروژه‌ها', icon: <ProjectOutlined />, count: (partyProjects?.items || []).length },
         { key: 'contacts' as const, label: 'اطلاعاتِ تماس', icon: <PhoneOutlined />, count: (contacts || []).length },
         { key: 'addresses' as const, label: 'آدرس‌ها', icon: <EnvironmentOutlined />, count: (addresses || []).length },
-        { key: 'brands' as const, label: 'برندها', icon: <TagOutlined />, count: new Set(commercialBrands.filter((r) => toBool(r.IsActive)).map((r) => Number(r.BrandID))).size },
-        ...(isCustomer ? [{ key: 'purchase-policy' as const, label: 'محدودیت‌های خرید' }] : []),
+        { key: 'brands' as const, label: 'برندها', icon: <TagOutlined />, count: new Set([
+            ...commercialBrands.filter(r => toBool(r.IsActive)).map(r => Number(r.BrandID)),
+            ...(brandCategories || []).filter(r => toBool(r.IsActive)).map(r => Number(r.BrandID)),
+        ]).size },
+        ...(isCustomer ? [{ key: 'purchase-policy' as const, label: 'محدودیت‌های سفارش‌گیری' }] : []),
         { key: 'attachments' as const, label: 'ضمائم و سایر ویژگی‌ها', icon: <PaperClipOutlined />, count: (partyImages || []).length + (partyAttachments || []).length },
     ];
 
@@ -149,7 +153,7 @@ export default function CrmPartyShow() {
                 backLabel="بازگشت به مخاطبین / طرف‌حساب‌ها"
                 tags={[
                     { label: isActive ? 'فعال' : 'غیرفعال' },
-                    { label: `نقش تجاری: ${currentParty.CommercialRole ? commercialRoles[currentParty.CommercialRole] : 'تعیین نشده'}` },
+                    { label: `نقش تجاری: ${currentParty.CommercialRole ? commercialRoles[currentParty.CommercialRole] : 'بدون نقش تجاری'}` },
                     ...(Number(currentParty.ClassificationCount) > 0 ? [{ label: `${currentParty.ClassificationCount} دسته‌بندی` }] : []),
                 ]}
                 actions={
@@ -320,26 +324,25 @@ export default function CrmPartyShow() {
 
             {activeTab === 'brands' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    {isCustomer ? <>
-                        <LegacyBrandResolutionActions partyId={currentParty.PartyID} links={commercialBrands} canManage={canManage} onResolved={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
-                        <Card style={STYLES.card} size="small">
-                            <CustomerProductConfiguration key={`market-${currentParty.PartyID}`} partyId={currentParty.PartyID} purchase={false} canManage={canManage}
-                                onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
-                        </Card>
-                        {!!brandCategories.length && <Card size="small" style={STYLES.card} title="سوابق قبلی برند و دسته‌بندی">
-                            <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories} canManage={false} onChanged={() => {}} />
-                        </Card>}
-                    </> : <>
+                    {!hasCommercialRole && <Alert type="info" showIcon message="ابتدا نقش تجاری طرف‌حساب را مشخص کنید" description="برندهای قبلی قابل مشاهده هستند." />}
+                    {hasCommercialSales ? <>
                         <Card size="small" style={STYLES.card}>
                             <CommercialBrandsPanel key={currentParty.PartyID} party={currentParty} canManage={canManage} canDelete={canDelete}
                                 links={commercialBrands} provinces={provinces || []} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
                         </Card>
-                        {(currentParty.CommercialRole === 'SALES_AGENT' || (currentParty.CommercialRole === 'SUPPLIER' && commercialBrands.some(link => link.CommercialRelationship === 'SALES_AGENT'))) && <CommercialAgentCategoryPolicy key={`agent-${currentParty.PartyID}`} partyId={currentParty.PartyID} canManage={canManage} />}
-                        <Card size="small" style={STYLES.card}>
-                            <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories || []}
-                                canManage={canManage} canDelete={canDelete} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
-                        </Card>
-                    </>}
+                        {(currentParty.CommercialRole === 'SALES_AGENT' || commercialBrands.some(link => link.CommercialRelationship === 'SALES_AGENT')) && <CommercialAgentCategoryPolicy key={`agent-${currentParty.PartyID}`} partyId={currentParty.PartyID} canManage={canManage} />}
+                    </> : <Card size="small" style={STYLES.card}>
+                        <CustomerProductConfiguration key={`market-${currentParty.PartyID}`} partyId={currentParty.PartyID} purchase={false} canManage={canManage && hasCommercialRole}
+                            marketLinks={commercialBrands} onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                        {!hasCommercialRole && commercialBrands.some(link => !toBool(link.IsMarketAssociation)) && <Space wrap>
+                            {commercialBrands.filter(link => !toBool(link.IsMarketAssociation)).map(link => <Tag key={link.PartyBrandID}>{link.BrandName}</Tag>)}
+                        </Space>}
+                    </Card>}
+                    <Card size="small" style={STYLES.card}>
+                        <BrandCategoriesPanel partyId={currentParty.PartyID} commercialBrands={commercialBrands} items={brandCategories || []}
+                            existingBrandsOnly={hasCommercialSales} canManage={canManage && hasCommercialRole} canDelete={canDelete && hasCommercialRole}
+                            onChanged={() => router.reload({ only: ['commercialBrands', 'brandCategories'] })} />
+                    </Card>
                 </div>
             )}
 

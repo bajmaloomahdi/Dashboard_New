@@ -19,6 +19,78 @@ final class CommerceVisitorCheckoutTest extends TestCase
     use CreatesPermissionlessUser;
     use DatabaseTransactions;
 
+    public function test_customer_picker_limits_initial_rows_but_searches_the_entire_authorized_scope(): void
+    {
+        $this->actingAs(User::findOrFail(2));
+        $tag = 'P253 '.bin2hex(random_bytes(5));
+        $party = fn ($role, $name) => (int) $this->postJson('/crm/parties', [
+            'partyNature' => 'INDIVIDUAL', 'officialName' => $tag.' '.$name, 'commercialRole' => $role,
+        ])->assertOk()->json('partyId');
+        $seller = $party('SUPPLIER', 'seller');
+        $customers = [];
+        for ($i = 1; $i <= 8; $i++) {
+            $customers[] = $party('CUSTOMER', 'customer '.$i);
+        }
+        $outside = $party('CUSTOMER', 'customer 9');
+        $place = DB::selectOne('SELECT TOP(1) p.ProvinceID,co.CountyID,c.CityID FROM dbo.CrmProvinces p JOIN dbo.CrmCounties co ON co.ProvinceID=p.ProvinceID AND co.IsActive=1 JOIN dbo.CrmCities c ON c.CountyID=co.CountyID AND c.IsActive=1 WHERE p.IsActive=1 ORDER BY p.ProvinceID,co.CountyID,c.CityID');
+        $addressTitle = (int) DB::scalar('SELECT MIN(AddressTitleID) FROM dbo.CrmAddressTitles WHERE IsActive=1');
+        foreach ([...$customers, $outside] as $customer) {
+            $this->postJson('/crm/addresses', [
+                'partyId' => $customer, 'addressTitleId' => $addressTitle, 'provinceId' => (int) $place->ProvinceID,
+                'countyId' => (int) $place->CountyID, 'cityId' => (int) $place->CityID, 'addressText' => $tag,
+            ])->assertOk();
+        }
+        $brand = (int) $this->postJson('/crm/brands', ['name' => $tag.' brand'])->assertOk()->json('brandId');
+        $this->postJson("/crm/parties/{$seller}/commercial-brands", [
+            'brandId' => $brand, 'relationship' => 'SUPPLIER', 'directSales' => true,
+            'areas' => [['provinceId' => (int) $place->ProvinceID, 'countyId' => null]],
+        ])->assertOk();
+        $person = (int) $this->postJson('/crm/persons', [
+            'titleId' => (int) DB::scalar('SELECT MIN(TitleID) FROM dbo.CrmTitles WHERE IsActive=1'),
+            'firstName' => 'Marketer', 'lastName' => $tag,
+        ])->assertOk()->json('personId');
+        $relation = (int) $this->postJson('/crm/relations', ['partyId' => $seller, 'personId' => $person, 'roleIds' => []])->assertOk()->json('relationId');
+        $roles = array_map('intval', array_column(DB::select("SELECT ContactRoleID FROM dbo.CrmContactRoles WHERE Code='MARKETER'"), 'ContactRoleID'));
+        $username = 'p253-'.bin2hex(random_bytes(6));
+        $password = bin2hex(random_bytes(16));
+        $account = $this->postJson("/crm/relations/{$relation}/commercial-account", [
+            'active' => true, 'allBrands' => true, 'roleIds' => $roles, 'partyBrandIds' => [],
+            'username' => $username, 'password' => $password,
+            'customerRule' => ['mode' => 'SELECTED', 'brands' => [], 'customers' => $customers],
+        ])->assertOk()->json();
+        $actor = (int) $account['account']['UserID'];
+
+        // The default is the legacy 50-row limit, so compare it to the new five-row path on identical data.
+        $measure = function (?int $size) use ($actor) {
+            $times = [];
+            for ($i = 0; $i < 10; $i++) {
+                $start = hrtime(true);
+                $rows = $size === null
+                    ? DB::select('EXEC dbo.sp_GetVisitorAuthorizedCustomers ?,?,?', [$actor, null, null])
+                    : DB::select('EXEC dbo.sp_GetVisitorAuthorizedCustomers ?,?,?,NULL,?', [$actor, null, null, $size]);
+                $times[] = (hrtime(true) - $start) / 1e6;
+            }
+            sort($times);
+            return [$rows, round(($times[4] + $times[5]) / 2, 2), strlen(json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR))];
+        };
+        [$legacy, $legacyMs, $legacyBytes] = $measure(null);
+        [$initial, $initialMs, $initialBytes] = $measure(5);
+        $this->assertSame($customers, array_map('intval', array_column($legacy, 'PartyID')));
+        $this->assertSame(array_slice($customers, 0, 5), array_map('intval', array_column($initial, 'PartyID')));
+        fwrite(STDOUT, "\nP253 legacy: ".count($legacy)." rows, {$legacyBytes} bytes, {$legacyMs} ms median; initial: ".count($initial)." rows, {$initialBytes} bytes, {$initialMs} ms median\n");
+
+        auth()->logout();
+        $this->post('/visitor/login', ['UserName' => $username, 'Password' => $password])->assertRedirect('/visitor/app');
+        $first = $this->getJson('/visitor/customers')->assertOk()->assertJsonCount(5)->json();
+        $this->assertSame(array_slice($customers, 0, 5), array_map('intval', array_column($first, 'PartyID')));
+        $match = $this->getJson('/visitor/customers?'.http_build_query(['search' => $tag.' customer 8']))
+            ->assertOk()->assertJsonCount(1)->json('0.PartyID');
+        $this->assertSame($customers[7], (int) $match);
+        $this->getJson('/visitor/customers?'.http_build_query(['search' => (string) $outside]))->assertOk()->assertExactJson([]);
+        $this->getJson('/visitor/customers?'.http_build_query(['search' => '   ']))->assertOk()->assertExactJson($first);
+        $this->getJson('/visitor/customers?'.http_build_query(['search' => $tag]))->assertOk()->assertJsonCount(8);
+    }
+
     public function test_mixed_commercial_relationships_preserve_supplier_identity_and_category_scope(): void
     {
         $admin = User::findOrFail(2);

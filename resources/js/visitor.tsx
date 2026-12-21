@@ -337,8 +337,7 @@ function HomeCategories({ categories, select }: { categories: Category[]; select
 }
 
 const navigation = [
-    { id: 'home', title: 'خانه', Icon: HomeOutlined }, { id: 'products', title: 'کالاها', Icon: AppstoreOutlined },
-    { id: 'cart', title: 'سبد خرید', Icon: ShoppingCartOutlined },
+    { id: 'home', title: 'خانه', Icon: HomeOutlined }, { id: 'products', title: 'کاتالوگ کالا', Icon: AppstoreOutlined },
     { id: 'profile', title: 'حساب من', Icon: UserOutlined },
 ] as const;
 
@@ -367,7 +366,7 @@ function salesCart(preferences: string, party: number, brands: Brand[]) {
 
 function Visitor({ operation, changeOperation }: { operation: Operation; changeOperation?: (value: Operation) => void }) {
     const push = useVisitorNotifications(boot.account, boot.pushSession, boot.mode !== 'blocked');
-    const tabs = [...navigation.map(entry => entry.id), 'orders'] as string[];
+    const tabs = [...navigation.map(entry => entry.id), 'cart', 'orders'] as string[];
     const hashTab = window.location.hash.slice(1).split('?', 1)[0];
     const [tab, setTab] = useState<Tab>(tabs.includes(hashTab) ? hashTab as Tab : 'home');
     const operator = boot.mode === 'operator';
@@ -415,13 +414,27 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
     const customers = useRead<Customer[]>(picker && marketer && online
         ? (showRecentCustomers ? 'customers/recent' : 'customers') : null, {
         ...(showRecentCustomers ? {} : { search: customerSearch }),
-    }, showRecentCustomers ? 0 : 240);
+    }, showRecentCustomers || !customerSearch.trim() ? 0 : 300);
     const browseCatalog = tab === 'products';
-    const catalog = useRead<Catalog>(boot.mode !== 'blocked' && (!operator || (tab === 'products' && scope))
-        && browseCatalog ? 'catalog' : null, operator
-        ? { ...scope, search, page, size: 24, offer: offer || undefined,
+    const catalogParams = operator
+        ? { ...scope, search, size: 24, offer: offer || undefined,
             ...(buying ? { category: category || undefined } : { ...filters, allBrands: filters.brands.length ? undefined : 1 }) }
-        : { ...filters, search, page, size: 24, section }, 220, !online, !operator);
+        : { ...filters, search, size: 24, section };
+    const catalogKey = JSON.stringify(catalogParams);
+    const catalog = useRead<Catalog>(boot.mode !== 'blocked' && (!operator || scope)
+        && browseCatalog ? 'catalog' : null, { ...catalogParams, page }, 220, !online, !operator);
+    const [catalogPages, setCatalogPages] = useState<{ key: string; pages: Record<number, Product[]>; total: number }>();
+    useEffect(() => {
+        if (!catalog.data) return;
+        const { items, total } = catalog.data;
+        setCatalogPages(previous => ({ key: catalogKey, total, pages: {
+            ...(page > 1 && previous?.key === catalogKey ? previous.pages : {}), [page]: items,
+        } }));
+    }, [catalog.data, catalogKey, page]);
+    const visibleCatalog = catalogPages?.key === catalogKey && online && browseCatalog && !catalog.error ? catalogPages : undefined;
+    const catalogItems = page === 1 ? catalog.data?.items ?? []
+        : [...new Map(Object.values(visibleCatalog?.pages ?? {}).flat().map(product => [product.ProductID, product])).values()];
+    const catalogTotal = catalog.data?.total ?? (page > 1 ? visibleCatalog?.total : undefined);
     const showHome = boot.mode === 'customer' && tab === 'home' && !receipt.length;
     const homeCatalog = useRead<HomeCatalog>(showHome ? 'home-catalog' : null, {}, 0, !online, true);
     const marketerHistory = marketer;
@@ -445,9 +458,9 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
     const categoryTitle = filters.categories.length === 1 && !filters.brands.length
         ? facets.categories.find(entry => entry.ProductCategoryID === filters.categories[0])?.DisplayName : undefined;
     const listingTitle = search.trim() ? 'نتایج جست‌وجو' : section ? sectionTitles[section]
-        : brandTitle ?? categoryTitle ?? 'کالاها';
+        : brandTitle ?? categoryTitle ?? 'کاتالوگ کالا';
     const pageTitle = tab === 'home' ? appName : tab === 'orders' ? orderTitle
-        : tab === 'products' ? listingTitle : navigation.find(entry => entry.id === tab)?.title ?? appName;
+        : tab === 'products' ? listingTitle : tab === 'cart' ? 'سبد خرید' : navigation.find(entry => entry.id === tab)?.title ?? appName;
     useEffect(() => { document.title = pageTitle === appName ? appName : pageTitle + ' | ' + appName; }, [pageTitle]);
     useEffect(() => {
         if (catalog.data) {
@@ -479,6 +492,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
             const hash = window.location.hash;
             const name = hash.slice(1).split('?', 1)[0];
             setTab(tabs.includes(name) ? name as Tab : 'home');
+            setProductDetail(null);
             setReceiptOrderIds(orderIdsFromHash(hash));
             if (name !== 'home') setReceipt([]);
         }
@@ -497,10 +511,12 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
 
     function go(next: Tab, ids: string[] = []) {
         if (tab !== next) lists.current[tab] = window.scrollY;
+        if (tab !== next) setProductDetail(null);
         const hash = next === 'orders' ? receiptOrdersHash(ids) : '#' + next;
         if (window.location.hash !== hash) window.history.pushState(null, '', hash);
         setReceiptOrderIds(orderIdsFromHash(hash));
         if (next === 'orders') setOrderPage(1);
+        if (next === 'products' && tab !== 'products') setPage(1);
         setTab(next);
     }
     function selectBrand(id: number) {
@@ -525,9 +541,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
         go('products');
     }
     function openAllProducts() {
-        setCategory(0);
-        setOffer('');
-        openCatalog();
+        if (tab !== 'products') go('products');
     }
     function applyFilters(next: Filters) {
         setFilters(next);
@@ -548,6 +562,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
     }
     function changeCustomer() {
         setCustomer(null);
+        setProductDetail(null);
         save(preferences + ':customer', null);
         if (brand) clear(preferences + ':customer:' + brand);
         setCustomerSearch('');
@@ -649,11 +664,11 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                     {buying && brand > 0 && <button className="v-outline" onClick={() => go('products')}>مشاهدهٔ کالاها</button>}
                     {marketer && <>
                         <div className="v-chips" aria-label="فهرست مشتریان">
-                            <button type="button" aria-pressed={!showRecentCustomers} onClick={() => setShowRecentCustomers(false)}>همه مشتریان مجاز</button>
+                        <button type="button" aria-pressed={!showRecentCustomers} onClick={() => setShowRecentCustomers(false)}>جست‌وجوی مشتریان مجاز</button>
                             <button type="button" aria-pressed={showRecentCustomers} onClick={() => setShowRecentCustomers(true)}>مشتریان اخیر</button>
                         </div>
                         {!showRecentCustomers && <label>جست‌وجوی مشتری<input placeholder="نام یا کد طرف‌حساب" value={customerSearch} onChange={event => setCustomerSearch(event.target.value)} /></label>}
-                        {customers.loading && <p role="status">در حال دریافت مشتریان…</p>}
+                        {customers.loading && <p role="status">{customerSearch.trim() && !showRecentCustomers ? 'در حال جست‌وجوی مشتریان…' : 'در حال دریافت مشتریان…'}</p>}
                         {customers.error && <p role="alert">{customers.error} <button onClick={customers.retry}>تلاش مجدد</button></p>}
                         {customers.data?.map(entry => <button key={entry.PartyID} className="v-customer" onClick={() => selectCustomer(entry)}>
                             <span>{entry.DisplayName}{entry.CustomerCode && <small>کد {digits.format(Number(entry.CustomerCode))}</small>}
@@ -662,7 +677,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                         </button>)}
                         {customers.data?.length === 0 && <p>{showRecentCustomers
                             ? 'مشتری اخیر در محدودهٔ فعلی پیدا نشد.'
-                            : 'مشتری مجازی در محدودهٔ فروش شما پیدا نشد.'}</p>}
+                            : customerSearch.trim() ? 'مشتری مطابق جست‌وجوی شما پیدا نشد.' : 'مشتری مجازی در محدودهٔ فروش شما پیدا نشد.'}</p>}
                     </>}
                 </section>}
                 {tab === 'products' && (!operator || scope) && <section className="v-list">
@@ -677,7 +692,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                         <button className="v-outline" type="button" aria-label={'فیلتر کالاها' + (filterCount ? '، ' + digits.format(filterCount) + ' فیلتر فعال' : '')}
                             onClick={() => setFilterOpen(true)}><FilterOutlined aria-hidden="true" /> فیلتر کالاها
                             {filterCount > 0 && <b>{digits.format(filterCount)}</b>}</button>
-                        {catalog.data && <span>{digits.format(catalog.data.total)} کالا</span>}
+                        {catalogTotal !== undefined && <span>{digits.format(catalogTotal)} کالا</span>}
                     </div>
                         {filterCount > 0 && <div className="v-chips v-active-filters" aria-label="فیلترهای فعال">
                             {(['brands', 'categories'] as const).flatMap(key => filters[key].map(id => {
@@ -688,7 +703,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                             }))}
                             <button type="button" onClick={() => applyFilters(emptyFilters)}>پاک کردن همه</button>
                         </div>}
-                        {filterOpen && <CatalogFilters value={filters} {...facets} flatCategories={marketer} total={catalog.data?.total}
+                        {filterOpen && <CatalogFilters value={filters} {...facets} flatCategories={marketer} total={catalogTotal}
                             onClose={() => setFilterOpen(false)} onApply={applyFilters} />}
                     </>}
                     {buying && <div className="v-chips"><button aria-pressed={!category} onClick={() => { setPage(1); setCategory(0); }}>همه دسته‌ها</button>
@@ -698,16 +713,15 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                         {([['', 'همه کالاها'], ['gift', 'دارای شرایط جایزه'], ['discount', 'دارای شرایط تخفیف']] as const).map(([id, label]) =>
                             <button key={id} type="button" aria-pressed={offer === id} onClick={() => { setOffer(id); setPage(1); }}>{label}</button>)}
                     </div>}
-                    {catalog.loading && <p role="status" className="v-empty">در حال دریافت کالاها…</p>}
-                    {catalog.error && <p className="v-error" role="alert">{catalog.error}<button onClick={catalog.retry}>تلاش دوباره</button></p>}
-                    {catalog.data?.items.map(product => <CatalogRow key={product.ProductID} product={product} lines={lines} onChange={put}
+                    {catalogItems.map(product => <CatalogRow key={product.ProductID} product={product} lines={lines} onChange={put}
                         locked={locked}
                         online={online} scope={scope && { ...scope, brand: product.BrandID ?? scope.brand }}
-                        onDetail={operator ? undefined : () => setProductDetail(product)} />)}
-                    {catalog.data?.items.length === 0 && <p className="v-empty">کالایی پیدا نشد.</p>}
-                    {(page > 1 || (catalog.data?.total ?? 0) > page * 24) && <div className="v-pagination">
-                        <button disabled={page === 1} onClick={() => setPage(page - 1)}>قبلی</button><span>صفحه {digits.format(page)}</span>
-                        <button disabled={(catalog.data?.total ?? 0) <= page * 24} onClick={() => setPage(page + 1)}>بعدی</button>
+                        onDetail={() => setProductDetail(product)} />)}
+                    {catalog.loading && <p role="status" className="v-empty">در حال دریافت کالاها…</p>}
+                    {catalog.error && <p className="v-error" role="alert">{catalog.error}<button onClick={catalog.retry}>تلاش دوباره</button></p>}
+                    {page === 1 && catalog.data?.items.length === 0 && <p className="v-empty">کالایی پیدا نشد.</p>}
+                    {!catalog.loading && !catalog.error && (catalogTotal ?? 0) > page * 24 && <div className="v-pagination">
+                        <button className="v-outline" type="button" onClick={() => setPage(previous => previous + 1)}>نمایش کالاهای بیشتر</button>
                     </div>}
                 </section>}
                 {tab === 'orders' && online && <Suspense fallback={<p className="v-empty" role="status">در حال باز کردن سوابق…</p>}>
@@ -736,7 +750,8 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                         <input type="hidden" name="_token" value={csrf} /><button className="v-outline">خروج از حساب</button>
                     </form></section>}
                 {(tab === 'home' || tab === 'products') && productDetail && <Sheet title="جزئیات کالا" onClose={() => setProductDetail(null)}>
-                    <CatalogRow product={productDetail} lines={lines} onChange={put} locked={locked} online={online} />
+                    <CatalogRow product={productDetail} lines={lines} onChange={put} locked={locked} online={online}
+                        scope={scope && { ...scope, brand: productDetail.BrandID ?? scope.brand }} />
                 </Sheet>}
             </>} />}
         {push.prompt}
@@ -1011,8 +1026,13 @@ function CartSession({ storageKey, customer, scope, online, tab, go, openAllProd
             </button>}
             {navigation.map(({ id, title, Icon }) => <button key={id} onClick={id === 'products' ? openAllProducts : () => go(id)}
                 aria-current={tab === id || (id === 'profile' && tab === 'orders') ? 'page' : undefined}>
-                <span><Icon />{id === 'cart' && draft.lines.length > 0 && <b>{digits.format(draft.lines.length)}</b>}</span><small>{title}</small>
-            </button>)}</nav>}
+                <span><Icon /></span><small>{title}</small>
+            </button>)}
+            <button type="button" className="v-cart-entry" aria-label={'سبد خرید، ' + digits.format(draft.lines.length) + ' قلم'}
+                aria-current={tab === 'cart' ? 'page' : undefined} onClick={() => go('cart')}>
+                <span><ShoppingCartOutlined /><b>{digits.format(draft.lines.length)}</b></span><small>سبد خرید</small>
+            </button>
+        </nav>}
     </>;
 }
 

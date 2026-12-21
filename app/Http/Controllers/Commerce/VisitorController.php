@@ -189,8 +189,10 @@ final class VisitorController extends ShopController
         $brand = isset($input['brand']) ? (int) $input['brand'] : null;
         $actor = $this->customerPickerActor($request, $brand);
 
-        return $this->json(DB::select('EXEC dbo.sp_GetVisitorAuthorizedCustomers ?,?,?', [
-            $actor, $brand, $input['search'] ?? null,
+        $search = trim($input['search'] ?? '');
+
+        return $this->json(DB::select('EXEC dbo.sp_GetVisitorAuthorizedCustomers ?,?,?,NULL,?', [
+            $actor, $brand, $search === '' ? null : $search, $search === '' ? 5 : 50,
         ]));
     }
 

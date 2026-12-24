@@ -3,15 +3,18 @@
 namespace App\Http\Controllers\Crm;
 
 use App\Services\AttachmentDownload;
+use App\Services\AttachmentBatch;
 
 use App\Services\Crm\CrmPartyService;
+use App\Services\Crm\CrmPersonLabel;
 use App\Services\Crm\Exceptions\CrmValidationException;
 use App\Services\Crm\Support\CrmInteractionAttachmentFiles;
+use App\Services\GlobalSearch\PersianNormalizer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 /**
- * تعاملاتِ یک طرف‌حساب یا مستقیماً یک مخاطب (CrmInteractions؛ PartyID یا PersonID): تماس/جلسه/یادداشت/پیگیری + پیوست‌هایِ هر تعامل
+ * ثبت و ویرایش تعامل برای طرف‌حساب و فرد مرتبط؛ سوابق قدیمی در هر دو صفحه قابل مشاهده‌اند.
  * (CrmInteractionAttachments؛ مشاهده/دانلود با CRM_VIEW، افزودن/حذف با CRM_MANAGE_PARTIES).
  */
 class CrmInteractionController extends CrmApiController
@@ -45,8 +48,12 @@ class CrmInteractionController extends CrmApiController
             'personId' => 'nullable|integer',
             'interactionTypeId' => 'nullable|integer',
             'status' => 'nullable|string|max:20',
-            'projectId' => 'nullable|integer',
+            'projectId' => 'nullable|integer|min:1',
         ]);
+        if (isset($validated['projectId'])) {
+            $projects = DB::select('EXEC dbo.sp_GetProjects @UserID = ?', [$this->actorId()]);
+            abort_unless(collect($projects)->contains(fn ($project) => (int) $project->ProjectID === (int) $validated['projectId']), 403);
+        }
 
         return $this->runCrm(fn () => ['items' => $this->parties->listInteractions(
             $validated['partyId'] ?? null,
@@ -61,12 +68,32 @@ class CrmInteractionController extends CrmApiController
     {
         $this->authorizeCrm(self::PERM_MANAGE);
 
+        $multipart = null;
+        if ($request->has('interaction')) {
+            $multipart = $request->validate([
+                'interaction' => 'required|json',
+                'attachments' => 'sometimes|array|max:10',
+                'attachments.*' => 'required|file',
+                'descriptions' => 'sometimes|array|max:10',
+                'descriptions.*' => 'nullable|string|max:1000',
+                'removedAttachmentIds' => 'sometimes|array|max:100',
+                'removedAttachmentIds.*' => 'required|integer|min:1|distinct',
+                'editedAttachments' => 'sometimes|array|max:100',
+                'editedAttachments.*' => 'required|array:id,description,expected',
+                'editedAttachments.*.id' => 'required|integer|min:1|distinct',
+                'editedAttachments.*.description' => 'present|nullable|string|max:1000',
+                'editedAttachments.*.expected' => 'present|nullable|string|max:1000',
+            ]);
+            $payload = json_decode($multipart['interaction'], true, flags: JSON_THROW_ON_ERROR);
+            abort_unless(is_array($payload) && !array_is_list($payload), 422, 'اطلاعات تعامل معتبر نیست.');
+            $request->merge($payload);
+        }
+
         $validated = $request->validate([
             'interactionId' => 'nullable|integer|exists:CrmInteractions,InteractionID',
             'interactionTypeId' => 'required|integer|exists:CrmInteractionTypes,InteractionTypeID',
-            // تعاملِ طرف‌حساب (مخاطب اختیاری) یا تعاملِ مستقیمِ مخاطب (بدونِ طرف‌حساب)
-            'partyId' => 'nullable|integer|exists:CrmParties,PartyID|required_without:personId',
-            'personId' => 'nullable|integer|exists:CrmPersons,PersonID|required_without:partyId',
+            'partyId' => 'required|integer|min:1',
+            'personId' => 'required|integer|min:1',
             'projectId' => 'nullable|integer|exists:Projects,ProjectID',
             'subject' => 'nullable|string|max:200',
             'description' => 'nullable|string',
@@ -84,37 +111,106 @@ class CrmInteractionController extends CrmApiController
             'followUp.interactionDate' => 'required_with:followUp|date',
             'followUp.requestId' => 'required_with:followUp|uuid|different:requestId',
         ], [
-            'partyId.required_without' => 'طرف‌حساب یا فردِ مرتبطِ تعامل باید مشخص باشد.',
-            'personId.required_without' => 'طرف‌حساب یا فردِ مرتبطِ تعامل باید مشخص باشد.',
+            'partyId.required' => 'انتخاب طرف‌حساب الزامی است.',
+            'personId.required' => 'انتخاب فرد مرتبط الزامی است.',
+            'partyId.integer' => 'طرف‌حساب انتخاب‌شده معتبر نیست.',
+            'partyId.min' => 'طرف‌حساب انتخاب‌شده معتبر نیست.',
+            'personId.integer' => 'فرد مرتبط انتخاب‌شده معتبر نیست.',
+            'personId.min' => 'فرد مرتبط انتخاب‌شده معتبر نیست.',
         ]);
 
-        return $this->runCrm(function () use ($validated) {
+        return $this->runCrm(function () use ($validated, $multipart) {
             $actor = $this->actorId();
-            if (! isset($validated['followUp'])) {
+            $partyId = (int) $validated['partyId'];
+            $personId = (int) $validated['personId'];
+            $related = collect($this->parties->listRelations($partyId))->contains(
+                fn ($relation) => (int) $relation->IsActive === 1 && (int) $relation->PersonID === $personId
+            );
+            if (!$related) {
+                throw new CrmValidationException('فرد انتخاب‌شده با این طرف‌حساب ارتباط معتبر ندارد.');
+            }
+            if (!isset($validated['followUp']) && $multipart === null) {
                 $res = $this->parties->saveInteraction($validated, $actor);
 
                 return ['message' => $res->Message ?? 'تعامل ذخیره شد.', 'interactionId' => (int) $res->InteractionID];
             }
-            if (isset($validated['interactionId']) || ! isset($validated['requestId'])) {
+            if (isset($validated['followUp']) && (isset($validated['interactionId']) || !isset($validated['requestId']))) {
                 throw new CrmValidationException('پیگیری همراه باید در درخواست ثبت تعامل جدید ارسال شود.');
             }
-            $res = DB::transaction(function () use ($validated, $actor) {
-                $interaction = $this->parties->saveInteraction($validated, $actor);
-                $this->parties->saveInteraction($validated['followUp'] + [
-                    ...array_intersect_key($validated, array_flip(['partyId', 'personId', 'projectId', 'ownerUserId'])),
-                    'followUpOfId' => (int) $interaction->InteractionID,
-                ], $actor);
+            $files = $multipart['attachments'] ?? [];
+            $descriptions = AttachmentBatch::descriptionsFor($files, $multipart['descriptions'] ?? []);
+            $removed = array_map('intval', $multipart['removedAttachmentIds'] ?? []);
+            $edited = $multipart['editedAttachments'] ?? [];
+            if (($removed || $edited) && empty($validated['interactionId'])) {
+                throw new CrmValidationException('تغییر پیوست قبلی فقط هنگام ویرایش تعامل مجاز است.');
+            }
+            if ($files && empty($validated['interactionId']) && empty($validated['requestId'])) {
+                throw new CrmValidationException('شناسهٔ درخواست برای ثبت تعامل همراه پیوست لازم است.');
+            }
+            $prepared = $files ? $this->parties->prepareInteractionAttachments($files, $descriptions) : [];
+            try {
+                $res = DB::transaction(function () use ($validated, $actor, $prepared, $removed, $edited) {
+                    $interaction = $this->parties->saveInteraction($validated, $actor);
+                    $interactionId = (int) $interaction->InteractionID;
+                    if (isset($validated['followUp'])) {
+                        $this->parties->saveInteraction($validated['followUp'] + [
+                            ...array_intersect_key($validated, array_flip(['partyId', 'personId', 'projectId', 'ownerUserId'])),
+                            'followUpOfId' => $interactionId,
+                        ], $actor);
+                    }
+                    // The save procedure identifies a replay by its existing success message.
+                    if ($prepared && ($interaction->Message ?? '') === 'تعامل قبلاً ثبت شده است.') {
+                        AttachmentBatch::scheduleDiscard($prepared);
+                        DB::afterCommit(fn () => AttachmentBatch::discard($prepared, alreadyScheduled: true));
+                    } else {
+                        $this->parties->savePreparedInteractionAttachments($interactionId, $prepared, $actor);
+                    }
+                    if ($removed || $edited) {
+                        $this->parties->applyInteractionAttachmentChanges($interactionId, $actor, $removed, $edited);
+                    }
 
-                return $interaction;
-            });
+                    return $interaction;
+                });
+            } catch (\Throwable $error) {
+                AttachmentBatch::discard($prepared);
+                throw $error;
+            }
 
             return ['message' => $res->Message ?? 'تعامل ذخیره شد.', 'interactionId' => (int) $res->InteractionID];
         });
     }
 
+    public function relatedPersonOptions(Request $request, int $partyId, PersianNormalizer $normalizer)
+    {
+        $this->authorizeCrm('CRM_VIEW');
+        $input = $request->validate(['search' => 'nullable|string|max:200']);
+        $search = $normalizer->normalize($input['search'] ?? '');
+
+        return $this->runCrm(function () use ($partyId, $normalizer, $search) {
+            $items = [];
+            $limit = $search === '' ? 5 : 50;
+            foreach ($this->parties->listRelations($partyId) as $relation) {
+                if ((int) $relation->IsActive !== 1 || isset($items[$relation->PersonID])) {
+                    continue;
+                }
+                $label = CrmPersonLabel::format($relation->PersonName, $relation->PersonTitleName ?? null);
+                if ($search !== '' && !str_contains($normalizer->normalize($label), $search)
+                    && !str_contains($normalizer->normalize($relation->PersonName), $search)
+                    && !str_contains((string) $relation->PersonID, $search)) {
+                    continue;
+                }
+                $items[$relation->PersonID] = ['value' => (int) $relation->PersonID, 'label' => $label];
+                if (count($items) >= $limit) {
+                    break;
+                }
+            }
+
+            return ['items' => array_values($items)];
+        });
+    }
+
     /**
-     * GET crm/parties/{partyId}/projects — پروژه‌هایی که این Party پیمانکارِ فعالِ آن‌هاست؛
-     * برایِ Selectorِ «مرتبط با پروژه» در فرمِ ثبتِ تعامل (نه فهرستِ کاملِ Projectهایِ سیستم).
+     * GET crm/parties/{partyId}/projects — پروژه‌های قابل انتخاب برای تعامل، بر اساس پیمانکاری فعال طرف‌حساب.
      */
     public function projectsForParty(int $partyId)
     {

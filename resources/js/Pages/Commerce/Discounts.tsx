@@ -1,3 +1,6 @@
+import type { TableProps } from 'antd';
+import PreferenceTable from '../../Components/PreferenceTable';
+import { CreationDateFilter, CreationTimeFilter, creationDate, creationTime, emptyCreationFilters, provinceLabels, type RuleProvince } from './RuleDocumentCreation';
 import OrderSimulator, { type RulePreview } from './OrderSimulator';
 import { DocumentFilterHeader, emptyDocumentFilters, type DocumentFilterOptions } from './DocumentFilterHeader';
 import { Head } from '@inertiajs/react';
@@ -13,10 +16,11 @@ import persianFa from 'react-date-object/locales/persian_fa';
 import MainLayout from '../../Layouts/MainLayout';
 import PageHeader from '../../Components/PageHeader';
 import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali';
-import { FilterHeader, MultiSelectFilterInput, TextFilterInput } from '../../Components/Crm/tableFilters';
+import { FilterHeader, MultiSelectFilterInput, TextFilterInput, filterHeaderCss } from '../../Components/Crm/tableFilters';
 import { toBool } from '../../Utils/bool';
 import { useRuleEditorGuard } from './useRuleEditorGuard';
-import SupplierRuleSelect, { type RuleSupplier } from './SupplierRuleSelect';
+import SupplierRuleSelect, { supplierSelectionForSave, type RuleSupplier } from './SupplierRuleSelect';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 
 const api = axios.create({ baseURL: '/commerce/discounts', headers: { Accept: 'application/json' } });
 registerIdleHttpClient(api);
@@ -39,13 +43,12 @@ function PersianDate({ value, onChange }: { value?: string; onChange?: (date: st
             suffix={value ? <Button type="text" size="small" aria-label="پاک‌کردن تاریخ"
                 onClick={(event) => { event.stopPropagation(); onChange?.(''); }}>×</Button> : undefined} />} />;
 }
-
 type Choice = { value: number; label: string };
 type Model = { ModelID: number; ModelVersionID: number; Title: string; VersionNumber: number; Method: keyof typeof methods;
     Kind: keyof typeof kinds; Basis: string; IsActive: boolean; Tiers: { Threshold: number; DiscountValue: number }[] };
-type Document = { DocumentID: number; Description: string; StartsOn: string; EndsOn?: string; Notes?: string; Status: keyof typeof statuses; Priorities?: string | null };
+type Document = { DocumentID: number; Description: string; StartsOn: string; EndsOn?: string; Notes?: string; Status: keyof typeof statuses; Priorities?: string | null; CreatedAt?: string | null };
 type Rule = { RuleID: number; ModelVersionID: number; ModelTitle: string; VersionNumber: number; AppliesTo: keyof typeof places;
-    RuleSuppliers?: RuleSupplier[]; RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
+    RuleSuppliers?: RuleSupplier[]; RuleProvinces?: RuleProvince[]; RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
     BrandID?: number; PaymentMethod?: keyof typeof payments; MinQuantity?: number; MinAmount?: string | number; Priority: number; IsActive: boolean;
     Products: { ProductID: number; Name: string }[]; Types: { PartyTypeID: number }[]; Activities: { ActivityID: number }[] };
 type Detail = { document: Document; rules: Rule[] };
@@ -60,7 +63,7 @@ type Preview = { discounts: { RuleID: number; DocumentID: number; ModelVersionID
     summary: { GrossRial: string; LineDiscountRial: string; OrderDiscountRial: string; PayableRial: string }[] };
 const empty: Lookup = { products: [], categories: [], brands: [], types: [], activities: [], units: [] };
 
-export default function Discounts({ permissions, canSimulate = false }: { permissions: string[]; canSimulate?: boolean }) {
+export default function Discounts({ permissions, canSimulate = false, canSearchParties = false, provinces = [] }: { permissions: string[]; canSimulate?: boolean; canSearchParties?: boolean; provinces?: RuleProvince[] }) {
     const can = (permission: string) => permissions.includes('COMMERCE_DISCOUNT_' + permission);
     const [form] = Form.useForm();
     const [preview] = Form.useForm();
@@ -75,7 +78,7 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
     const [tab, setTab] = useState('documents');
     const [lookup, setLookup] = useState(empty);
     const [productSearch, setProductSearch] = useState('');
-    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], ...emptyDocumentFilters });
+    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], ...emptyDocumentFilters, ...emptyCreationFilters, sort: 'id', direction: 'descend' });
     const [filterOptions, setFilterOptions] = useState<DocumentFilterOptions>(emptyDocumentFilters);
     const [rulePriorities, setRulePriorities] = useState<string[]>([]);
     const [total, setTotal] = useState(0);
@@ -137,7 +140,6 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
             if (chosen) chosen.split(',').forEach((id) => params.append('selected[]', id));
             if (ruleOpen) {
                 params.set('includeSelected', '1');
-                params.set('includeSuppliers', '1');
                 brandIds.split(',').filter(Boolean).forEach((id) => params.append('brands[]', id));
                 categoryIds.split(',').filter(Boolean).forEach((id) => params.append('categories[]', id));
                 supplierIds.split(',').filter(Boolean).forEach((id) => params.append('suppliers[]', id));
@@ -194,6 +196,7 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
             ['وضعیت', toBool(row.IsActive) ? 'فعال' : 'غیرفعال'],
             ['اولویت', identifier(row.Priority)],
             ['تأمین‌کنندگان', row.RuleSuppliers?.map((item) => item.Name).join('، ') || 'همه تأمین‌کنندگان'],
+            ['استان‌ها', row.RuleProvinces?.map((item) => item.DisplayName).join('، ') || 'همه استان‌ها'],
             ['برند', row.RuleBrands?.length ? row.RuleBrands.map((item) => item.Name).join('، ') : row.BrandID == null ? 'همه برندها' : data.brands.find((item: { BrandID: number }) => Number(item.BrandID) === Number(row.BrandID))?.Name ?? identifier(row.BrandID)],
             ['نحوه پرداخت', row.PaymentMethod === 'CASH' ? 'نقدی' : row.PaymentMethod === 'NON_CASH' ? 'غیرنقدی' : 'همه روش‌ها'],
             ['کالاهای مشمول', row.Products.map((item) => item.Name).join('، ') || 'همه اقلام سفارش'],
@@ -222,7 +225,7 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
             scope: row?.Products.length === 1 ? 'SINGLE' : 'BASKET', priority: row?.Priority ?? 1,
             active: row ? toBool(row.IsActive) : true,
             brands: row?.RuleBrands?.length ? row.RuleBrands.map((item) => Number(item.BrandID)) : row?.BrandID ? [Number(row.BrandID)] : [],
-            categories: row?.RuleCategories?.map((item) => Number(item.ProductCategoryID)) ?? [], suppliers: row?.RuleSuppliers?.map((item) => Number(item.SupplierPartyID)) ?? [], payment: row?.PaymentMethod,
+            categories: row?.RuleCategories?.map((item) => Number(item.ProductCategoryID)) ?? [], suppliers: row?.RuleSuppliers?.map((item) => Number(item.SupplierPartyID)) ?? [], provinces: row?.RuleProvinces?.map((item) => Number(item.ProvinceID)) ?? [], payment: row?.PaymentMethod,
             minQuantity: row?.MinQuantity, minAmount: row?.MinAmount == null ? undefined : String(row.MinAmount),
             products: row?.Products.map((item) => ({ value: item.ProductID, label: item.Name })) ?? [],
             types: row?.Types.map((item) => item.PartyTypeID) ?? [], activities: row?.Activities.map((item) => item.ActivityID) ?? [] });
@@ -233,12 +236,19 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
         centered: true, title, okText: 'تأیید', cancelText: 'انصراف', onOk: () => run(action),
     });
 
+    const onGridChange: TableProps<Document>['onChange'] = (page, _, sort) => {
+        const field = Array.isArray(sort) ? sort[0] : sort;
+        setQuery(old => ({ ...old, page: page.current ?? 1, size: page.pageSize ?? 20,
+            sort: field?.order ? String(field.columnKey) : 'id', direction: field?.order ?? 'descend' }));
+    };
+
     const documentFilter = (kind: keyof DocumentFilterOptions, label: string) =>
         <DocumentFilterHeader kind={kind} label={label} value={query[kind]} values={filterOptions[kind]}
             onChange={(values) => setQuery((old) => ({ ...old, page: 1, [kind]: values }))} />;
 
     return <MainLayout>
         <Head title="تخفیفات فروش" />
+        <style>{filterHeaderCss}</style>
         <section dir="rtl">
             {holder}
             <PageHeader title="تخفیفات فروش" icon={<PercentageOutlined />} />
@@ -250,6 +260,7 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
                 <Space wrap style={{ marginBottom: 16 }}>
                     <Tag>{statuses[detail.document.Status]}</Tag>
                     {jalali(detail.document.StartsOn)} تا {jalali(detail.document.EndsOn)}
+                    <span>تاریخ ایجاد <bdi>{creationDate(detail.document.CreatedAt)}</bdi> · ساعت ایجاد <bdi>{creationTime(detail.document.CreatedAt)}</bdi></span>
                     {detail.document.Notes}
                     {canSimulate && detail.document.Status === 'DRAFT' && <Button onClick={() => setRulePreview({ kind: 'discount', document: detail.document.DocumentID })}>تست تمام قوانین برگه</Button>}
                     {draft && <><Button onClick={openHeader}>ویرایش سربرگ</Button><Button type="primary" onClick={() => openRule()}>افزودن قانون</Button></>}
@@ -280,19 +291,29 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
             </Card> : <Tabs activeKey={tab} onChange={(key) => { setTab(key); setProductSearch(''); }} items={[
                 { key: 'documents', label: 'بخشنامه‌ها', children: <Card>
                     <Space wrap>{can('EDIT') && <Button type="primary" onClick={openHeader}>بخشنامه جدید</Button>}
-                        <Button onClick={() => setQuery((old) => ({ ...old, page: 1, search: '', statuses: [], ...emptyDocumentFilters }))}>پاک‌کردن فیلترها</Button></Space>
-                    <Table rowKey="DocumentID" size="small" dataSource={documents}
-                        pagination={{ current: query.page, pageSize: query.size, total, onChange: (page, size) => setQuery((old) => ({ ...old, page, size })) }}
+                        <Button onClick={() => setQuery((old) => ({ ...old, page: 1, search: '', statuses: [], ...emptyDocumentFilters, ...emptyCreationFilters }))}>پاک‌کردن فیلترها</Button></Space>
+                    <PreferenceTable<Document> gridKey="commerce.discounts.documents" rowKey="DocumentID" size="small" dataSource={documents} scroll={{ x: 1030 }} onChange={onGridChange}
+                        pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true }}
                         columns={[
-                            { title: 'شماره بخشنامه', dataIndex: 'DocumentID', width: 110 },
-                            { title: <FilterHeader label="شرح"><TextFilterInput value={query.search} onChange={(search) => setQuery((old) => ({ ...old, page: 1, search }))} /></FilterHeader>, dataIndex: 'Description' },
-                            { title: documentFilter('startDates', 'تاریخ شروع'), dataIndex: 'StartsOn', render: jalali },
-                            { title: documentFilter('endDates', 'تاریخ پایان'), dataIndex: 'EndsOn', render: jalali },
-                            { title: documentFilter('priorities', 'اولویت قوانین'), dataIndex: 'Priorities',
+                            { key: 'id', sorter: true, title: 'شماره بخشنامه', dataIndex: 'DocumentID', width: 110 },
+                            { key: 'description', sorter: true, title: <FilterHeader label="شرح"><TextFilterInput value={query.search} onChange={(search) => setQuery((old) => ({ ...old, page: 1, search }))} /></FilterHeader>, dataIndex: 'Description' },
+                            { key: 'date', sorter: true, title: documentFilter('startDates', 'تاریخ شروع'), dataIndex: 'StartsOn', render: jalali },
+                            {
+                            key: 'created', dataIndex: 'CreatedAt', width: 144, sorter: true,
+                            title: <CreationDateFilter value={query} onChange={value => setQuery(old => ({ ...old, ...value, page: 1 }))} />,
+                            render: value => <bdi>{creationDate(value)}</bdi>,
+                        },
+                        {
+                            key: 'createdTime', dataIndex: 'CreatedAt', width: 146, sorter: true,
+                            title: <CreationTimeFilter value={query.createdTime} onChange={createdTime => setQuery(old => ({ ...old, createdTime, page: 1 }))} />,
+                            render: value => <bdi>{creationTime(value)}</bdi>,
+                        },
+                        { key: 'EndsOn', sorter: false, title: documentFilter('endDates', 'تاریخ پایان'), dataIndex: 'EndsOn', render: jalali },
+                            { key: 'Priorities', sorter: false, title: documentFilter('priorities', 'اولویت قوانین'), dataIndex: 'Priorities',
                                 render: (value: string | null) => value ? value.split(',').map((item) => money(item)).join('، ') : '—' },
-                            { title: <FilterHeader label="وضعیت"><MultiSelectFilterInput label="وضعیت" value={query.statuses} options={options(statuses)} onChange={(statuses) => setQuery((old) => ({ ...old, page: 1, statuses }))} /></FilterHeader>,
+                            { key: 'Status', sorter: false, title: <FilterHeader label="وضعیت"><MultiSelectFilterInput label="وضعیت" value={query.statuses} options={options(statuses)} onChange={(statuses) => setQuery((old) => ({ ...old, page: 1, statuses }))} /></FilterHeader>,
                                 render: (_, row) => statuses[row.Status] },
-                            { title: 'عملیات', render: (_, row) => <Button size="small" onClick={() => void run(() => loadDocument(row.DocumentID))}>باز کردن</Button> },
+                            { key: 'actions', title: 'عملیات', render: (_, row) => <Button size="small" onClick={() => void run(() => loadDocument(row.DocumentID))}>باز کردن</Button> },
                         ]} />
                 </Card> },
                 { key: 'models', label: 'مدل‌های تخفیف', children: <Card>
@@ -318,7 +339,11 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
                             setResult((await api.post('/preview', { ...values, items })).data);
                         })}>
                         <Space wrap align="baseline">
-                            <Form.Item name="party" label="طرف‌حساب" rules={required}><PartySelector /></Form.Item>
+                            <Form.Item name="party" label={canSearchParties ? 'طرف‌حساب' : 'کد طرف‌حساب'} rules={required}>
+                                {canSearchParties
+                                    ? <PartyAutocomplete<number> searchUrl="/crm/party-options?ongoing=1" style={{ width: 230 }} />
+                                    : <InputNumber min={1} precision={0} placeholder="کد طرف‌حساب" />}
+                            </Form.Item>
                             <Form.Item name="date" label="تاریخ محاسبه" rules={required}><PersianDate /></Form.Item>
                             <Form.Item name="brand" label="برند"><Select allowClear showSearch optionFilterProp="label" style={{ width: 150 }}
                                 options={lookup.brands.map((row) => ({ value: row.BrandID, label: row.Name }))} /></Form.Item>
@@ -375,7 +400,10 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
                         await api.post('/models', { ...values, basis: simple ? 'QUANTITY' : values.basis, tiers });
                     } else {
                         const payload = { ...values, products: (values.products ?? []).map((item: Choice) => item.value),
-                            brands: values.brands ?? [], categories: values.categories ?? [], suppliers: values.suppliers ?? [], types: values.types ?? [], activities: values.activities ?? [] };
+                            brands: values.brands ?? [], categories: values.categories ?? [],
+                            suppliers: supplierSelectionForSave(values.suppliers ?? [], savedSuppliers, !!ruleId),
+                            provinces: values.provinces ?? [],
+                            types: values.types ?? [], activities: values.activities ?? [] };
                         if (ruleId) await api.put(path + '/rules/' + ruleId, payload);
                         else await api.post(path + '/rules', payload);
                         await loadDocument(detail!.document.DocumentID);
@@ -417,7 +445,11 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
                             <Select options={[{ value: 'SINGLE', label: 'تک‌کالایی' }, { value: 'BASKET', label: 'سبد کالا' }]}
                                 onChange={() => form.setFieldValue('products', [])} />
                         </Form.Item>
-                        <Form.Item name="suppliers" label="تأمین‌کنندگان"><SupplierRuleSelect suppliers={lookup.suppliers ?? []} saved={savedSuppliers} /></Form.Item>
+                        <Form.Item name="suppliers" label="تأمین‌کنندگان"><SupplierRuleSelect searchUrl="/commerce/discounts/lookups?suppliersOnly=1" saved={savedSuppliers} /></Form.Item>
+                        <Form.Item name="provinces" label="استان‌های مشتری">
+                            <Select mode="multiple" allowClear showSearch={{ optionFilterProp: 'label' }}
+                                placeholder="همه استان‌ها" options={provinceLabels(provinces)} />
+                        </Form.Item>
                         <Form.Item name="brands" label="برند"><Select mode="multiple" placeholder="همه برندها" allowClear showSearch optionFilterProp="label"
                             options={lookup.brands.map((row) => ({ value: row.BrandID, label: row.Name }))} /></Form.Item>
                         <Form.Item name="categories" label="گروه یا زیرگروه مشمول">
@@ -454,27 +486,4 @@ export default function Discounts({ permissions, canSimulate = false }: { permis
             </Modal>
         </section>
     </MainLayout>;
-}
-
-function PartySelector({ value, onChange }: { value?: number; onChange?: (value?: number) => void }) {
-    const [search, setSearch] = useState('');
-    const [parties, setParties] = useState<Choice[]>([]);
-    const [manual, setManual] = useState(false);
-    useEffect(() => {
-        if (manual) return;
-        const controller = new AbortController();
-        const timer = setTimeout(() => {
-            axios.get('/crm/parties-list', { params: { search: search.trim() || undefined, isActive: 1, cooperationEnded: 0 },
-                headers: { Accept: 'application/json' }, signal: controller.signal }).then(({ data }) => {
-                const choices: Choice[] = data.items.slice(0, 50).map((row: { PartyID: number; DisplayName: string }) => ({
-                    value: Number(row.PartyID), label: row.DisplayName,
-                }));
-                setParties((old) => [...choices, ...old.filter((row) => row.value === value && !choices.some((choice) => choice.value === value))]);
-            }).catch(() => { if (!controller.signal.aborted) setManual(true); });
-        }, 180);
-        return () => { clearTimeout(timer); controller.abort(); };
-    }, [manual, search, value]);
-    return manual ? <InputNumber min={1} precision={0} placeholder="شناسه طرف‌حساب" value={value} onChange={(next) => onChange?.(next ?? undefined)} />
-        : <Select allowClear showSearch filterOption={false} onSearch={setSearch} options={parties} value={value} onChange={onChange}
-            placeholder="جست‌وجوی طرف‌حساب" style={{ width: 230 }} />;
 }

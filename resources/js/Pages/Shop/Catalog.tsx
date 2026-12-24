@@ -144,6 +144,9 @@ export default function Catalog({ shopBanners = [], showAllProducts = false }: {
             {product.BaseSaleAmount != null && /^\d+$/.test(product.BaseSaleAmount) &&
                 <span className="shop-card-price"><bdi>{digits.format(BigInt(product.BaseSaleAmount))}</bdi> ریال <small>برای هر عدد</small></span>}
             <span className="shop-muted shop-code">کد کالا <bdi>{product.ProductCode}</bdi></span>
+            {(product.HasGift || product.HasDiscount) && <small className="shop-muted">
+                {[product.HasGift && 'شرایط جایزه', product.HasDiscount && 'شرایط تخفیف'].filter(Boolean).join(' · ')}
+            </small>}
             <AddToCart product={product} />
         </div>
     </article>;

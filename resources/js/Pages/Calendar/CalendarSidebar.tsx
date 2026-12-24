@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Button, Checkbox, Divider, Select, Space, Switch, Tag, Typography } from 'antd';
 import { LeftOutlined, RightOutlined, ShareAltOutlined } from '@ant-design/icons';
-import { WEEKDAY_LABELS_FA, addJalaliMonths, buildMonthGrid, jalaliMonthTitle } from '../../Utils/jalaliCalendar';
+import { WEEKDAY_LABELS_FA } from '../../Utils/jalaliCalendar';
+import CalendarDateLabel from './CalendarDateLabel';
+import {
+    calendarDayNumber, calendarMonthCells, calendarMonthTitle, gregorianTitleForJalaliMonth,
+    moveCalendarMonth, type CalendarDisplay,
+} from './calendarDisplay';
 import WeekdayName from './WeekdayName';
 import { toEnglishDigits } from '../../Utils/jalali';
 import { THEME } from '../../theme';
@@ -28,18 +33,20 @@ interface UserOption {
 }
 
 /** ماهِ شمسیِ کوچک برایِ پرش به تاریخ؛ روزهایِ دارایِ رویداد (در بازهٔ بارگذاری‌شده) نقطه دارند */
-function MiniMonth({ selected, onPick, eventDays }: { selected: Date; onPick: (d: Date) => void; eventDays: Set<string> }) {
+function MiniMonth({ calendarDisplay, selected, onPick, eventDays }: { calendarDisplay: CalendarDisplay; selected: Date; onPick: (d: Date) => void; eventDays: Set<string> }) {
     const [month, setMonth] = useState<Date>(selected);
     useEffect(() => setMonth(selected), [selected]);
-    const cells = buildMonthGrid(month);
+    const cells = calendarMonthCells(month, calendarDisplay);
     const today = new Date();
 
     return (
         <div className="cal-mini">
             <div className="cal-mini-head">
-                <Button type="text" size="small" icon={<RightOutlined />} onClick={() => setMonth((m) => addJalaliMonths(m, -1))} />
-                <span>{toEnglishDigits(jalaliMonthTitle(month))}</span>
-                <Button type="text" size="small" icon={<LeftOutlined />} onClick={() => setMonth((m) => addJalaliMonths(m, 1))} />
+                <Button type="text" size="small" icon={<RightOutlined />} onClick={() => setMonth((m) => moveCalendarMonth(m, -1, calendarDisplay))} />
+                <CalendarDateLabel secondary={calendarDisplay === 'both' ? gregorianTitleForJalaliMonth(month) : undefined}>
+                    {toEnglishDigits(calendarMonthTitle(month, calendarDisplay))}
+                </CalendarDateLabel>
+                <Button type="text" size="small" icon={<LeftOutlined />} onClick={() => setMonth((m) => moveCalendarMonth(m, 1, calendarDisplay))} />
             </div>
             <div className="cal-mini-grid">
                 {WEEKDAY_LABELS_FA.map((w, i) => (
@@ -51,11 +58,13 @@ function MiniMonth({ selected, onPick, eventDays }: { selected: Date; onPick: (d
                     <button
                         type="button"
                         key={c.date.toISOString()}
-                        className={`cal-mini-day${c.isCurrentMonth ? '' : ' is-outside'}${c.isToday ? ' is-today' : ''}${sameDay(c.date, selected) ? ' is-selected' : ''}`}
+                        className={`cal-mini-day${calendarDisplay === 'both' ? ' is-dual' : ''}${c.isCurrentMonth ? '' : ' is-outside'}${c.isToday ? ' is-today' : ''}${sameDay(c.date, selected) ? ' is-selected' : ''}`}
                         onClick={() => onPick(c.date)}
                         title={sameDay(c.date, today) ? 'امروز' : undefined}
                     >
-                        {toEnglishDigits(String(c.jalaliDay))}
+                        <CalendarDateLabel secondary={calendarDisplay === 'both' ? c.date.getDate() : undefined}>
+                            {calendarDayNumber(c.date, calendarDisplay)}
+                        </CalendarDateLabel>
                         {eventDays.has(dayKey(c.date)) && <span className="cal-mini-dot" />}
                     </button>
                 ))}
@@ -66,17 +75,22 @@ function MiniMonth({ selected, onPick, eventDays }: { selected: Date; onPick: (d
                 .cal-mini-wd { text-align: center; font-size: 9.5px; line-height: 1.2; color: ${THEME.textSecondary}; padding: 2px 0; min-width: 0; display: flex; align-items: center; justify-content: center; }
                 .cal-mini-day { position: relative; border: none; background: transparent; border-radius: 6px; height: 28px; font-size: 12px; cursor: pointer; color: ${THEME.textPrimary}; font-family: inherit; }
                 .cal-mini-day:hover { background: ${THEME.bgHover}; }
+                .cal-mini-day.is-dual { height: 36px; }
                 .cal-mini-day.is-outside { color: ${THEME.textLight}; }
                 .cal-mini-day.is-today { color: ${THEME.primary}; font-weight: 700; }
                 .cal-mini-day.is-selected { background: ${THEME.primary}; color: #fff; }
                 .cal-mini-dot { position: absolute; bottom: 3px; left: 50%; transform: translateX(-50%); width: 4px; height: 4px; border-radius: 50%; background: ${THEME.primary}; }
                 .cal-mini-day.is-selected .cal-mini-dot { background: #fff; }
+                [data-grid-theme='dark'] .cal-mini-day:not(.is-selected):not(.is-today):not(.is-outside) { color: inherit; }
+                [data-grid-theme='dark'] .cal-mini-wd { color: #b6b1c6; }
+                [data-grid-theme='dark'] .cal-mini-day:not(.is-selected):hover { background: #232036; }
             `}</style>
         </div>
     );
 }
 
 export default function CalendarSidebar({
+    calendarDisplay,
     referenceDate,
     onPickDate,
     eventDays,
@@ -95,6 +109,7 @@ export default function CalendarSidebar({
     sourceColors,
     onOpenShare,
 }: {
+    calendarDisplay: CalendarDisplay;
     referenceDate: Date;
     onPickDate: (d: Date) => void;
     eventDays: Set<string>;
@@ -119,7 +134,7 @@ export default function CalendarSidebar({
 
     return (
         <div className="cal-side">
-            <MiniMonth selected={referenceDate} onPick={onPickDate} eventDays={eventDays} />
+            <MiniMonth calendarDisplay={calendarDisplay} selected={referenceDate} onPick={onPickDate} eventDays={eventDays} />
 
             {sources && viewingUserId === currentUserId && (
                 <>

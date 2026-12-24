@@ -118,6 +118,56 @@ class MessageComposerRegressionTest extends TestCase
         $this->assertSame(['first bytes', 'different bytes'], $attachments->map(fn ($file) => $disk->get($file->FilePath))->all());
     }
 
+    public function test_attachment_descriptions_stay_with_each_file_and_can_only_be_edited_by_its_uploader(): void
+    {
+        $this->createWorkflowLetterStaff();
+        $disk = Storage::fake('public');
+        $subject = 'Attachment description test ' . Str::uuid();
+        $payload = [
+            'MessageTypeID' => 1,
+            'msgPriorityID' => 1,
+            'Subject' => $subject,
+            'RecipientType' => 1,
+            'RecipientUserIDs' => [$this->otherId],
+            'attachments' => [
+                UploadedFile::fake()->createWithContent('first.txt', 'first bytes'),
+                UploadedFile::fake()->createWithContent('second.txt', 'second bytes'),
+                UploadedFile::fake()->createWithContent('without-note.txt', 'third bytes'),
+            ],
+            'attachment_descriptions' => ['توضیح اول', 'توضیح دوم'],
+        ];
+        $this->as($this->starterId)->post('/messages', $payload)
+            ->assertRedirect(route('messages.index'))->assertSessionHasNoErrors();
+        $messageId = DB::table('Messages')->where('Subject', $subject)->value('MessageID');
+        $attachments = collect(DB::select('EXEC dbo.sp_GetMessageAttachmentsList ?', [$messageId]))->keyBy('FileName');
+        $this->assertCount(3, $attachments);
+        $this->assertSame('توضیح دوم', $attachments['second.txt']->Description);
+        $this->assertNull($attachments['without-note.txt']->Description);
+        $first = $attachments['first.txt'];
+        $url = "/messages/{$messageId}/attachments/{$first->MessageAttachmentID}/description";
+        $edit = ['description' => 'اصلاح توضیح', 'expectedDescription' => 'توضیح اول'];
+        $this->as($this->otherId)->putJson($url, $edit)->assertForbidden();
+        $this->as($this->starterId)->putJson($url, $edit)->assertOk();
+        $this->putJson($url, $edit)->assertConflict();
+        $this->assertSame('first bytes', $disk->get($first->FilePath));
+
+        $this->as($this->otherId)->post("/messages/{$messageId}/comment", [
+            'Comment' => 'نظر همراه پیوست',
+            'comment_attachments' => [UploadedFile::fake()->createWithContent('comment.txt', 'comment bytes')],
+            'comment_attachment_descriptions' => ['توضیح نظر'],
+        ])->assertRedirect(route('messages.show', $messageId))->assertSessionHasNoErrors();
+        $comment = DB::selectOne('EXEC dbo.sp_GetMessageComments ?', [$messageId]);
+        $commentId = $comment->MessageCommentID;
+        $file = DB::selectOne('EXEC dbo.sp_GetMessageCommentAttachments ?', [$commentId]);
+        $this->assertSame('توضیح نظر', $file->Description);
+        $fileUrl = "/messages/{$messageId}/comments/{$commentId}/attachments/{$file->MessageCommentAttachmentID}";
+        $this->get($fileUrl)->assertOk();
+        $this->putJson($fileUrl . '/description', ['description' => null, 'expectedDescription' => 'توضیح نظر'])->assertOk();
+        $this->assertNull(DB::selectOne('EXEC dbo.sp_GetMessageCommentAttachments ?', [$commentId])->Description);
+        $this->assertSame(0, (int) DB::selectOne('EXEC dbo.sp_UpdateMessageCommentAttachmentDescription ?, ?, ?, ?, ?, ?',
+            [$messageId, 0, $file->MessageCommentAttachmentID, $this->otherId, 'wrong parent', null])->Updated);
+    }
+
     public function test_forward_retry_succeeds_after_the_task_has_moved_to_its_new_recipient(): void
     {
         $this->createWorkflowLetterStaff();

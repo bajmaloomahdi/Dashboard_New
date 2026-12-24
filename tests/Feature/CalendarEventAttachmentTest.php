@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\Calendar\CalendarAttachmentFiles;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -78,6 +80,196 @@ class CalendarEventAttachmentTest extends TestCase
         $this->upload($guest, $eventId, [UploadedFile::fake()->create('x.pdf', 10)])->assertStatus(403);
         $this->upload($this->user(['CALENDAR_VIEW']), $eventId, [UploadedFile::fake()->create('x.pdf', 10)])->assertStatus(403);
         $this->assertSame(0, DB::table('CalendarEventAttachments')->where('EventID', $eventId)->count());
+    }
+
+    public function test_adding_a_file_during_edit_is_atomic_and_requires_event_edit_access(): void
+    {
+        $owner = $this->user();
+        $editorWithoutAccess = $this->user(['CALENDAR_VIEW', 'CALENDAR_EDIT']);
+        $eventId = $this->event($owner, ['AttendeeUserIDs' => [$editorWithoutAccess]]);
+        $this->upload($owner, $eventId, [UploadedFile::fake()->create('قبلی.pdf', 10)])->assertOk();
+        $save = function (int $user, array $event, string $file) use ($eventId) {
+            return $this->actingAs(User::find($user))->post("/calendar/events/save-with-attachments/{$eventId}", [
+                'event' => json_encode($event, JSON_THROW_ON_ERROR),
+                'files' => [UploadedFile::fake()->create($file, 10)],
+            ], ['Accept' => 'application/json']);
+        };
+        $edit = ['StartDateTime' => '2099-09-02 10:00:00', 'EndDateTime' => '2099-09-02 10:30:00'];
+
+        $save($editorWithoutAccess, $edit, 'unauthorized.pdf')->assertForbidden();
+        $save($owner, array_replace($edit, ['EndDateTime' => '2099-09-02 09:00:00']), 'failed.pdf')->assertUnprocessable();
+        $data = $this->getJson("/calendar/events/{$eventId}")->assertOk()->json();
+        $this->assertStringStartsWith('2099-09-01', $data['event']['StartDateTime']);
+        $this->assertSame(['قبلی.pdf'], array_column($data['attachments'], 'FileName'));
+        $this->assertCount(1, Storage::disk('local')->allFiles());
+
+        $save($owner, $edit, 'تازه.pdf')->assertOk()->assertJson(['success' => true]);
+        $data = $this->getJson("/calendar/events/{$eventId}")->assertOk()->json();
+        $this->assertStringStartsWith('2099-09-02', $data['event']['StartDateTime']);
+        $this->assertSame(['قبلی.pdf', 'تازه.pdf'], array_column($data['attachments'], 'FileName'));
+        $this->get($data['attachments'][0]['DownloadUrl'])->assertOk();
+    }
+
+    public function test_create_only_user_can_attach_on_creation_but_cannot_add_to_existing_event(): void
+    {
+        $creator = $this->user(['CALENDAR_VIEW', 'CALENDAR_CREATE']);
+        $eventId = (int) $this->actingAs(User::find($creator))->post('/calendar/events/save-with-attachments', [
+            'event' => json_encode(['Title' => 'رویداد جدید', 'StartDateTime' => '2099-09-01 10:00:00', 'EndDateTime' => '2099-09-01 10:30:00']),
+            'files' => [UploadedFile::fake()->create('new.pdf', 10)],
+        ], ['Accept' => 'application/json'])->assertOk()->json('eventId');
+
+        $this->getJson("/calendar/events/{$eventId}")->assertOk()->assertJsonPath('attachments.0.FileName', 'new.pdf');
+        $this->upload($creator, $eventId, [UploadedFile::fake()->create('later.pdf', 10)])->assertForbidden();
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [], ['Accept' => 'application/json'])->assertForbidden();
+    }
+
+    public function test_replacing_and_removing_attachments_keeps_original_files_and_preserves_the_replacement_note(): void
+    {
+        $owner = $this->user();
+        $eventId = $this->event($owner);
+        $this->post("/calendar/events/{$eventId}/attachments", [
+            'files' => [UploadedFile::fake()->create('قبلی.pdf', 10), UploadedFile::fake()->create('حذف.pdf', 10)],
+            'Description' => 'صورت جلسه',
+        ], ['Accept' => 'application/json'])->assertOk();
+        [$replaced, $removed] = $this->getJson("/calendar/events/{$eventId}")->json('attachments');
+        $replacementId = $replaced['CalendarEventAttachmentID'];
+        $removedId = $removed['CalendarEventAttachmentID'];
+        $originalPaths = Storage::disk('local')->allFiles();
+        $event = ['StartDateTime' => '2099-09-02 10:00:00', 'EndDateTime' => '2099-09-02 10:30:00'];
+
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+            'event' => json_encode(array_replace($event, ['EndDateTime' => '2099-09-02 09:00:00'])),
+            'removedAttachmentIds' => [$removedId],
+            'replacementFiles' => [$replacementId => UploadedFile::fake()->create('failed.pdf', 10)],
+        ], ['Accept' => 'application/json'])->assertUnprocessable();
+        $this->assertSame($originalPaths, Storage::disk('local')->allFiles());
+        $this->get($replaced['DownloadUrl'])->assertOk();
+        $this->get($removed['DownloadUrl'])->assertOk();
+
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+            'event' => json_encode($event),
+            'removedAttachmentIds' => [$removedId],
+            'replacementFiles' => [$replacementId => UploadedFile::fake()->create('جایگزین.pdf', 10)],
+        ], ['Accept' => 'application/json'])->assertOk();
+        $items = $this->getJson("/calendar/events/{$eventId}")->assertOk()->json('attachments');
+        $this->assertSame(['جایگزین.pdf'], array_column($items, 'FileName'));
+        $this->assertSame('صورت جلسه', $items[0]['Description']);
+        $this->get($replaced['DownloadUrl'])->assertNotFound();
+        $this->get($removed['DownloadUrl'])->assertNotFound();
+        $this->get($items[0]['DownloadUrl'])->assertOk();
+        Storage::disk('local')->assertExists($originalPaths);
+
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+            'event' => json_encode(array_replace($event, ['StartDateTime' => '2099-09-02 10:10:00'])),
+            'removedAttachmentIds' => [$removedId, $items[0]['CalendarEventAttachmentID']],
+        ], ['Accept' => 'application/json'])->assertUnprocessable();
+        $this->getJson("/calendar/events/{$eventId}")->assertOk()
+            ->assertJsonPath('event.StartDateTime', $event['StartDateTime'])
+            ->assertJsonCount(1, 'attachments');
+    }
+
+    public function test_removal_rejects_foreign_ids_and_unauthorized_users_in_http_and_sql(): void
+    {
+        $owner = $this->user();
+        $outsider = $this->user(['CALENDAR_VIEW', 'CALENDAR_EDIT']);
+        $creator = $this->user(['CALENDAR_VIEW', 'CALENDAR_CREATE']);
+        $eventId = $this->event($owner);
+        $otherId = $this->event($owner);
+        foreach ([$eventId, $otherId] as $id) {
+            $this->upload($owner, $id, [UploadedFile::fake()->create('existing.pdf', 10)])->assertOk();
+        }
+        $ownAttachment = $this->getJson("/calendar/events/{$eventId}")->json('attachments.0.CalendarEventAttachmentID');
+        $foreignAttachment = $this->getJson("/calendar/events/{$otherId}")->json('attachments.0.CalendarEventAttachmentID');
+        $request = [
+            'event' => json_encode(['StartDateTime' => '2099-09-02 10:00:00', 'EndDateTime' => '2099-09-02 10:30:00']),
+            'removedAttachmentIds' => [$ownAttachment, $foreignAttachment],
+        ];
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", $request, ['Accept' => 'application/json'])->assertUnprocessable();
+        $this->actingAs(User::find($outsider))->post("/calendar/events/save-with-attachments/{$eventId}", $request, ['Accept' => 'application/json'])->assertForbidden();
+
+        $deactivate = fn ($user, $ids) => DB::selectOne(
+            'EXEC dbo.sp_Calendar_DeactivateEventAttachments @EventID=?, @UserID=?, @AttachmentIDs=?',
+            [$eventId, $user, json_encode($ids, JSON_THROW_ON_ERROR)]
+        );
+        $this->assertSame(0, (int) $deactivate($owner, [$ownAttachment, $foreignAttachment])->Success);
+        $this->assertSame(0, (int) $deactivate($outsider, [$ownAttachment])->Success);
+        $this->assertSame(0, (int) $deactivate($creator, [$ownAttachment])->Success);
+        foreach ([$eventId, $otherId] as $id) {
+            $this->actingAs(User::find($owner))->getJson("/calendar/events/{$id}")->assertOk()->assertJsonCount(1, 'attachments');
+        }
+    }
+
+    public function test_failure_to_insert_replacement_rolls_back_deactivation_and_event_edit(): void
+    {
+        $owner = $this->user();
+        $eventId = $this->event($owner);
+        $this->upload($owner, $eventId, [UploadedFile::fake()->create('original.pdf', 10)])->assertOk();
+        $original = $this->getJson("/calendar/events/{$eventId}")->json('attachments.0');
+        $originalPaths = Storage::disk('local')->allFiles();
+
+        $storage = app(CalendarAttachmentFiles::class);
+        $mock = \Mockery::mock($storage);
+        $mock->shouldReceive('store')->once()->andReturnUsing(
+            fn ($file, $id) => array_replace($storage->store($file, $id), ['size' => -1])
+        );
+        $this->app->instance(CalendarAttachmentFiles::class, $mock);
+
+        $this->withoutExceptionHandling();
+        try {
+            $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+                'event' => json_encode(['StartDateTime' => '2099-09-02 10:00:00', 'EndDateTime' => '2099-09-02 10:30:00']),
+                'replacementFiles' => [$original['CalendarEventAttachmentID'] => UploadedFile::fake()->create('replacement.pdf', 10)],
+            ], ['Accept' => 'application/json']);
+            $this->fail('The SQL Server file-size constraint should reject the replacement.');
+        } catch (QueryException $error) {
+            $this->assertStringContainsString('CK_CalendarEventAttachments_FileSize', $error->getMessage());
+        } finally {
+            $this->withExceptionHandling();
+        }
+
+        $this->getJson("/calendar/events/{$eventId}")->assertOk()
+            ->assertJsonPath('event.StartDateTime', '2099-09-01 10:00:00')
+            ->assertJsonPath('attachments.0.CalendarEventAttachmentID', $original['CalendarEventAttachmentID'])
+            ->assertJsonCount(1, 'attachments');
+        $this->get($original['DownloadUrl'])->assertOk();
+        $this->assertSame($originalPaths, Storage::disk('local')->allFiles());
+    }
+
+    public function test_editing_one_occurrence_does_not_attach_the_file_to_the_series(): void
+    {
+        $owner = $this->user();
+        $eventId = $this->event($owner, ['RecurrenceType' => 'DAILY', 'RecurrenceEndDate' => '2099-09-10']);
+        $this->upload($owner, $eventId, [UploadedFile::fake()->create('first-day.pdf', 10)])->assertOk();
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+            'event' => json_encode([
+                'StartDateTime' => '2099-09-02 11:00:00',
+                'EndDateTime' => '2099-09-02 11:30:00',
+                'OriginalStart' => '2099-09-02 10:00:00',
+            ]),
+            'files' => [UploadedFile::fake()->create('agenda.pdf', 10)],
+        ], ['Accept' => 'application/json'])->assertOk();
+
+        $occurrenceAttachment = $this->getJson("/calendar/events/{$eventId}?occurrence=2099-09-02T10:00:00")
+            ->assertOk()->assertJsonPath('attachments.0.FileName', 'agenda.pdf')
+            ->assertJsonPath('attachments.0.OriginalStart', '2099-09-02 10:00:00')->json('attachments.0.CalendarEventAttachmentID');
+        $this->getJson("/calendar/events/{$eventId}?occurrence=2099-09-03T10:00:00")
+            ->assertOk()->assertJsonCount(0, 'attachments');
+        $edit = ['StartDateTime' => '2099-09-03 11:00:00', 'EndDateTime' => '2099-09-03 11:30:00'];
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+            'event' => json_encode($edit + ['OriginalStart' => '2099-09-03 10:00:00']),
+            'removedAttachmentIds' => [$occurrenceAttachment],
+        ], ['Accept' => 'application/json'])->assertUnprocessable();
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+            'event' => json_encode($edit),
+            'removedAttachmentIds' => [$occurrenceAttachment],
+        ], ['Accept' => 'application/json'])->assertUnprocessable();
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+            'event' => json_encode(['StartDateTime' => '2099-09-02 11:00:00', 'EndDateTime' => '2099-09-02 11:30:00', 'OriginalStart' => '2099-09-02 10:00:00']),
+            'removedAttachmentIds' => [$occurrenceAttachment],
+        ], ['Accept' => 'application/json'])->assertOk();
+        $this->getJson("/calendar/events/{$eventId}?occurrence=2099-09-02T10:00:00")->assertOk()->assertJsonCount(0, 'attachments');
+        $this->getJson("/calendar/events/{$eventId}?occurrence=2099-09-01T10:00:00")->assertOk()
+            ->assertJsonPath('attachments.0.FileName', 'first-day.pdf');
     }
 
     public function test_blocked_types_and_too_many_files_are_rejected_without_partial_saves(): void

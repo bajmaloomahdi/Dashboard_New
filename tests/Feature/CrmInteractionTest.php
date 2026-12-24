@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Tests\Concerns\CreatesCrmTitle;
+use Tests\Concerns\CreatesCrmRelatedPerson;
 use Tests\TestCase;
 use Tests\Concerns\CreatesPermissionlessUser;
 
@@ -16,7 +16,7 @@ use Tests\Concerns\CreatesPermissionlessUser;
  */
 class CrmInteractionTest extends TestCase
 {
-    use CreatesPermissionlessUser, CreatesCrmTitle, DatabaseTransactions;
+    use CreatesPermissionlessUser, CreatesCrmRelatedPerson, DatabaseTransactions;
 
     private const USER_FULL = 2;
 
@@ -55,8 +55,15 @@ class CrmInteractionTest extends TestCase
         return (int) \DB::selectOne('SELECT InteractionTypeID FROM dbo.CrmInteractionTypes WHERE Code = ?', [$code])->InteractionTypeID;
     }
 
+    private array $defaultPersons = [];
+
     private function save(array $body)
     {
+        if (isset($body['partyId']) && !array_key_exists('personId', $body)) {
+            $partyId = $body['partyId'];
+            $this->as(self::USER_FULL);
+            $body['personId'] = $this->defaultPersons[$partyId] ??= $this->createCrmRelatedPerson($partyId);
+        }
         return $this->as(self::USER_FULL)->postJson('/crm/interactions', array_merge([
             'subject' => 'موضوعِ تست', 'interactionDate' => '2026-09-25 10:30:00',
         ], $body));
@@ -72,6 +79,7 @@ class CrmInteractionTest extends TestCase
         $party = $this->createParty();
         $this->as($this->permissionlessUser())->postJson('/crm/interactions', ['partyId' => $party])->assertStatus(403);
         $this->as($this->permissionlessUser())->getJson("/crm/interactions?partyId={$party}")->assertStatus(403);
+        $this->getJson("/crm/parties/{$party}/related-person-options")->assertForbidden();
     }
 
     public function test_call_and_meeting_default_to_done_and_may_be_planned(): void
@@ -126,7 +134,7 @@ class CrmInteractionTest extends TestCase
         $this->as(self::USER_FULL)->postJson("/crm/interactions/{$id}/status", ['status' => 'CANCELED'])->assertStatus(422);
     }
 
-    public function test_type_and_party_are_immutable_after_creation(): void
+    public function test_type_is_immutable_and_party_changes_require_a_current_version(): void
     {
         $party = $this->createParty();
         $call = $this->save(['partyId' => $party, 'interactionTypeId' => $this->typeId('CALL')])->assertOk()->json();
@@ -196,9 +204,10 @@ class CrmInteractionTest extends TestCase
     public function test_subject_and_date_are_required_and_toggle_works(): void
     {
         $party = $this->createParty();
-        $this->as(self::USER_FULL)->postJson('/crm/interactions', ['partyId' => $party, 'interactionTypeId' => $this->typeId('NOTE'), 'interactionDate' => '2026-09-25 10:00:00'])
+        $person = $this->defaultPersons[$party] = $this->createCrmRelatedPerson($party);
+        $this->as(self::USER_FULL)->postJson('/crm/interactions', ['partyId' => $party, 'personId' => $person, 'interactionTypeId' => $this->typeId('NOTE'), 'interactionDate' => '2026-09-25 10:00:00'])
             ->assertStatus(422)->assertJson(['success' => false]);
-        $this->as(self::USER_FULL)->postJson('/crm/interactions', ['partyId' => $party, 'interactionTypeId' => $this->typeId('NOTE'), 'subject' => 'x'])
+        $this->as(self::USER_FULL)->postJson('/crm/interactions', ['partyId' => $party, 'personId' => $person, 'interactionTypeId' => $this->typeId('NOTE'), 'subject' => 'x'])
             ->assertStatus(422)->assertJson(['success' => false]);
 
         $note = $this->save(['partyId' => $party, 'interactionTypeId' => $this->typeId('NOTE')])->assertOk()->json();

@@ -8,6 +8,7 @@ import { Head } from '@inertiajs/react';
 import axios from 'axios';
 import * as echarts from 'echarts';
 import MainLayout from '../../Layouts/MainLayout';
+import GridHorizontalScroll from '../../Components/GridHorizontalScroll';
 
 const types = { column:'ستونی', bar:'میله‌ای', line:'خطی', area:'ناحیه‌ای', pie:'دایره‌ای', donut:'دوناتی', treemap:'نقشه درختی', kpi:'کارت شاخص' };
 const icons = { column:BarChartOutlined, bar:FundOutlined, line:LineChartOutlined, area:AreaChartOutlined, pie:PieChartOutlined, donut:DotChartOutlined, treemap:AppstoreOutlined, kpi:DashboardOutlined };
@@ -269,7 +270,7 @@ export default function Chart({fields,fieldLabels,measureFields,reportCode,title
                 <Spin spinning={loading||!ready}>
                     {!rows.length&&!error&&!loading&&<Alert type="info" message={missing?'پارامترهای اجباری را تکمیل کنید.':eligible?'داده‌ای یافت نشد.':'شاخص و فیلد گروه‌بندی را انتخاب کنید.'}/>}
                     {rows.length>0&&layout.type==='kpi'&&<Space wrap>{names.map((name,i)=><Card key={i} title={name}><strong style={{fontSize:26}}>{format(rows[0]['metric_'+i])}</strong></Card>)}</Space>}
-                    {rows.length>0&&layout.type!=='kpi'&&!unsuitable&&<div className={radial?'chart-radial':'chart-plot'}><div ref={surface} className="chart-surface"/>{radial && <div className="chart-breakdown"><table><thead><tr><th>{fieldLabels[layout.dimension??'']}</th><th>{fieldLabels[layout.series[0].field]}</th><th>سهم از نمایش</th></tr></thead><tbody>{rows.map((row,i)=><tr key={i}><td><i style={{background:(i===0?layout.color:undefined)??palette[i%palette.length]}}/>{row.category??'بدون مقدار'}</td><td>{format(row.metric_0)}</td><td>{exact.format(Math.round(Number(row.metric_0??0)/shownTotal*1000)/10)}٪</td></tr>)}</tbody></table></div>}</div>}
+                    {rows.length>0&&layout.type!=='kpi'&&!unsuitable&&<div className={radial?'chart-radial':'chart-plot'}><div ref={surface} className="chart-surface"/>{radial && <GridHorizontalScroll viewportSelector=".chart-breakdown"><div className="chart-breakdown"><table><thead><tr><th>{fieldLabels[layout.dimension??'']}</th><th>{fieldLabels[layout.series[0].field]}</th><th>سهم از نمایش</th></tr></thead><tbody>{rows.map((row,i)=><tr key={i}><td><i style={{background:(i===0?layout.color:undefined)??palette[i%palette.length]}}/>{row.category??'بدون مقدار'}</td><td>{format(row.metric_0)}</td><td>{exact.format(Math.round(Number(row.metric_0??0)/shownTotal*1000)/10)}٪</td></tr>)}</tbody></table></div></GridHorizontalScroll>}</div>}
                 </Spin>
                 {eligible && !error && layout.type !== 'kpi' && total > layout.limit &&
                     <Pagination current={page} total={total} pageSize={layout.limit} showSizeChanger={false}

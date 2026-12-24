@@ -42,7 +42,7 @@ class CalendarEventEditingTest extends TestCase
 
     public function test_attachment_description_with_uploader_and_time(): void
     {
-        $owner = $this->user(['CALENDAR_VIEW', 'CALENDAR_CREATE', 'CALENDAR_CREATE_FOR_OTHERS']);
+        $owner = $this->user(['CALENDAR_VIEW', 'CALENDAR_CREATE', 'CALENDAR_CREATE_FOR_OTHERS', 'CALENDAR_EDIT']);
         $guest = $this->user(['CALENDAR_VIEW', 'CALENDAR_CREATE']);
         $eventId = $this->event($owner, [$guest]);
 

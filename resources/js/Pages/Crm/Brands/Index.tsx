@@ -1,6 +1,6 @@
 import { Confirmation } from '../../../Components/Confirmation';
 import { useEffect, useRef, useState } from 'react';
-import { Card, Button, Input, Row, Col, Select, Tooltip, Typography } from 'antd';
+import { Card, Button, Input, Row, Col, Select, Space, Tag, Tooltip, Typography } from 'antd';
 import {
     PlusOutlined,
     SearchOutlined,
@@ -11,6 +11,7 @@ import {
     EditOutlined,
     LoadingOutlined,
 } from '@ant-design/icons';
+import type { ColumnsType } from 'antd/es/table';
 import { router, usePage } from '@inertiajs/react';
 import MainLayout from '../../../Layouts/MainLayout';
 import PageHeader from '../../../Components/PageHeader';
@@ -22,7 +23,14 @@ import { toBool } from '../../../Utils/bool';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
 import ImageGalleryPreview from '../../../Components/ImageGalleryPreview';
 
-const { Text } = Typography;
+import PreferenceTable from '../../../Components/PreferenceTable';
+import ListViewToggle, { useListViewMode } from '../../../Components/Crm/ListViewToggle';
+import { FilterHeader, MultiSelectFilterInput, TextFilterInput, filterHeaderCss, useColumnFilters } from '../../../Components/Crm/tableFilters';
+import { compareGridValues } from '../../../Utils/gridSorting';
+
+const { Text, Link } = Typography;
+const brandStatus = (brand: BrandRow) => toBool(brand.IsActive) ? 'فعال' : 'غیرفعال';
+const statusOptions = ['فعال', 'غیرفعال'].map(value => ({ value, label: value }));
 
 interface BrandRow extends Brand {
     ActivePartyCount: number | string;
@@ -51,14 +59,24 @@ function BrandLogo({ url, name, onOpen }: { url?: string | null; name: string; o
 }
 
 export default function CrmBrandsIndex() {
-    const { brands, filters, canManage, canDelete = false } = usePage().props as unknown as {
+    const { brands, filters, canManage, canDelete = false, auth } = usePage().props as unknown as {
         brands: BrandRow[];
         filters: { search: string | null; isActive: boolean | null };
         canManage: boolean;
         canDelete?: boolean;
+        auth?: { user?: { UserID?: number; id?: number } };
     };
 
     const [items, setItems] = useState<BrandRow[]>(brands || []);
+    const [viewMode, setViewMode] = useListViewMode(`crm.brands.viewMode:${auth?.user?.UserID ?? auth?.user?.id ?? 'local'}`);
+    const [gridPage, setGridPage] = useState({ current: 1, pageSize: 20 });
+    const gridFilters = useColumnFilters(items, {
+        name: { get: brand => brand.Name, mode: 'text' },
+        description: { get: brand => brand.Description, mode: 'text' },
+        partyCount: { get: brand => brand.ActivePartyCount, mode: 'text' },
+        status: { get: brandStatus, mode: 'exact' },
+    });
+    const resetPage = () => setGridPage(page => ({ ...page, current: 1 }));
     const [searchText, setSearchText] = useState(filters?.search || '');
     const [statusFilter, setStatusFilter] = useState<string | null>(
         filters?.isActive === null || filters?.isActive === undefined ? null : filters.isActive ? '1' : '0'
@@ -111,6 +129,8 @@ export default function CrmBrandsIndex() {
     const handleReset = () => {
         setSearchText('');
         setStatusFilter(null);
+        gridFilters.clear();
+        resetPage();
     };
 
     const handleCreate = () => {
@@ -143,8 +163,66 @@ export default function CrmBrandsIndex() {
         reload();
     };
 
+    const brandActions = (b: BrandRow, active: boolean) => (
+        <>
+            {canManage && (
+                <>
+                    <Tooltip title="ویرایش">
+                        <Button type="text" size="small" icon={<EditOutlined />} style={{ color: THEME.info }} onClick={e => handleEdit(b, e)} />
+                    </Tooltip>
+                    <Confirmation
+                        title={active ? 'غیرفعال‌کردنِ برند' : 'فعال‌کردنِ برند'}
+                        description="آیا مطمئن هستید؟"
+                        onConfirm={() => handleToggle(b)}
+                        okText="بله"
+                        cancelText="خیر"
+                    >
+                        <Tooltip title={active ? 'غیرفعال‌کردن' : 'فعال‌کردن'}>
+                            <Button type="text" size="small" icon={active ? <StopOutlined /> : <CheckCircleOutlined />}
+                                loading={togglingId === b.BrandID} style={{ color: active ? THEME.error : THEME.success }} />
+                        </Tooltip>
+                    </Confirmation>
+                </>
+            )}
+            {canDelete && (
+                <CrmDeleteButton entity="brand" id={b.BrandID} label="برند" onDone={(ok, msg) => { notify(ok ? 'success' : 'error', msg); if (ok) reload(); }} />
+            )}
+        </>
+    );
+
+    const textHeader = (key: string, label: string) => <FilterHeader label={label}>
+        <TextFilterInput value={gridFilters.values[key]} onChange={value => { gridFilters.setValue(key, value); resetPage(); }} />
+    </FilterHeader>;
+    const columns: ColumnsType<BrandRow> = [
+        {
+            title: textHeader('name', 'نام برند'), key: 'name', dataIndex: 'Name', width: 220,
+            render: (name, brand) => <Link href={`/crm/brands/${brand.BrandID}`} onClick={event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                router.visit(`/crm/brands/${brand.BrandID}`);
+            }}>{name}</Link>,
+        },
+        { title: textHeader('description', 'توضیحات'), key: 'description', dataIndex: 'Description', width: 280, render: value => value || '—' },
+        {
+            title: textHeader('partyCount', 'طرف‌حساب‌های فعال'), key: 'partyCount', width: 155,
+            sorter: (a, b) => compareGridValues(Number(a.ActivePartyCount), Number(b.ActivePartyCount)),
+            render: (_, brand) => Number(brand.ActivePartyCount) || 0,
+        },
+        {
+            title: <FilterHeader label="وضعیت"><MultiSelectFilterInput label="وضعیت برند" options={statusOptions}
+                value={gridFilters.selections.status} onChange={values => { gridFilters.setSelection('status', values); resetPage(); }} /></FilterHeader>,
+            key: 'status', width: 135, sorter: (a, b) => compareGridValues(brandStatus(a), brandStatus(b)),
+            render: (_, brand) => <Tag color={toBool(brand.IsActive) ? 'success' : 'default'}>{brandStatus(brand)}</Tag>,
+        },
+        ...(canManage || canDelete ? [{
+            title: 'عملیات', key: 'actions', width: 125,
+            render: (_: unknown, brand: BrandRow) => <Space size={2}>{brandActions(brand, toBool(brand.IsActive))}</Space>,
+        }] : []),
+    ];
+
+    const visibleItems = gridFilters.filtered;
     // گالریِ لوگوها به ترتیبِ کارت‌ها — قبلی/بعدی در نمایشگر بینِ لوگوهایِ همین فهرست جابه‌جا می‌شود
-    const logoItems = (items || []).filter((b) => !!b.LogoUrl).map((b) => ({ id: b.BrandID, src: b.LogoUrl as string, alt: b.Name }));
+    const logoItems = (viewMode === 'cards' ? visibleItems : []).filter((b) => !!b.LogoUrl).map((b) => ({ id: b.BrandID, src: b.LogoUrl as string, alt: b.Name }));
     const openLogo = (brandId: number) => {
         const i = logoItems.findIndex((l) => l.id === brandId);
         if (i >= 0) setGalleryIndex(i);
@@ -179,7 +257,7 @@ export default function CrmBrandsIndex() {
                             placeholder="جستجو در نام، توضیحات..."
                             prefix={searching ? <LoadingOutlined style={{ color: THEME.primary }} /> : <SearchOutlined />}
                             value={searchText}
-                            onChange={(e) => setSearchText(e.target.value)}
+                            onChange={(e) => { setSearchText(e.target.value); resetPage(); }}
                             allowClear
                             size="large"
                         />
@@ -190,7 +268,7 @@ export default function CrmBrandsIndex() {
                             style={{ width: '100%' }}
                             size="large"
                             value={statusFilter ?? undefined}
-                            onChange={(v) => setStatusFilter(v ?? null)}
+                            onChange={(v) => { setStatusFilter(v ?? null); resetPage(); }}
                             allowClear
                             options={[
                                 { value: '1', label: 'فعال' },
@@ -206,16 +284,28 @@ export default function CrmBrandsIndex() {
                 </Row>
             </Card>
 
+            <Space wrap style={{ marginBottom: 16 }}>
+                <ListViewToggle value={viewMode} onChange={setViewMode} />
+                {gridFilters.hasAny && <Button onClick={() => { gridFilters.clear(); resetPage(); }}>پاک‌کردن فیلترهای ستون‌ها</Button>}
+            </Space>
+            <style>{filterHeaderCss}</style>
             <Card style={STYLES.card} bodyStyle={{ padding: 20 }}>
-                {searching ? (
+                {viewMode === 'grid' ? (
+                    <PreferenceTable gridKey="crm.brands.list" rowKey="BrandID" columns={columns} dataSource={visibleItems}
+                        scroll={{ x: true }} loading={searching} locale={{ emptyText: 'هیچ برندی یافت نشد' }}
+                        pagination={{ ...gridPage, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100], showTotal: total => `${total} برند` }}
+                        onChange={pagination => setGridPage(current => ({
+                            current: pagination.current ?? 1, pageSize: pagination.pageSize ?? current.pageSize,
+                        }))} />
+                ) : searching ? (
                     <div style={{ textAlign: 'center', padding: '48px 0', color: THEME.textLight }}>
                         <LoadingOutlined style={{ fontSize: 20, color: THEME.primary }} />
                     </div>
-                ) : (items || []).length === 0 ? (
+                ) : visibleItems.length === 0 ? (
                     <div style={{ textAlign: 'center', padding: '48px 0', color: THEME.textLight }}>هیچ برندی یافت نشد</div>
                 ) : (
                     <div className="brand-cards-grid">
-                        {items.map((b) => {
+                        {visibleItems.map((b) => {
                             const active = toBool(b.IsActive);
                             const open = () => router.visit(`/crm/brands/${b.BrandID}`);
                             return (
@@ -242,33 +332,7 @@ export default function CrmBrandsIndex() {
                                     {(canManage || canDelete) && (
                                         // کلیک رویِ Actionها صفحهٔ جزئیات را باز نمی‌کند (Popconfirm هم از طریقِ همین wrapper متوقف می‌شود)
                                         <div className="brand-card-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                                            {canManage && (
-                                            <>
-                                            <Tooltip title="ویرایش">
-                                                <Button type="text" size="small" icon={<EditOutlined />} style={{ color: THEME.info }} onClick={(e) => handleEdit(b, e)} />
-                                            </Tooltip>
-                                            <Confirmation
-                                                title={active ? 'غیرفعال‌کردنِ برند' : 'فعال‌کردنِ برند'}
-                                                description="آیا مطمئن هستید؟"
-                                                onConfirm={() => handleToggle(b)}
-                                                okText="بله"
-                                                cancelText="خیر"
-                                            >
-                                                <Tooltip title={active ? 'غیرفعال‌کردن' : 'فعال‌کردن'}>
-                                                    <Button
-                                                        type="text"
-                                                        size="small"
-                                                        icon={active ? <StopOutlined /> : <CheckCircleOutlined />}
-                                                        loading={togglingId === b.BrandID}
-                                                        style={{ color: active ? THEME.error : THEME.success }}
-                                                    />
-                                                </Tooltip>
-                                            </Confirmation>
-                                            </>
-                                            )}
-                                            {canDelete && (
-                                                <CrmDeleteButton entity="brand" id={b.BrandID} label="برند" onDone={(ok, msg) => { notify(ok ? 'success' : 'error', msg); if (ok) reload(); }} />
-                                            )}
+                                            {brandActions(b, active)}
                                         </div>
                                     )}
                                 </div>
@@ -427,7 +491,7 @@ export default function CrmBrandsIndex() {
             />
 
             <NotificationModal open={notification.open} type={notification.type} message={notification.message} onClose={() => setNotification((p) => ({ ...p, open: false }))} />
-            <ImageGalleryPreview items={logoItems} current={galleryIndex} onChange={setGalleryIndex} />
+            {viewMode === 'cards' && <ImageGalleryPreview items={logoItems} current={galleryIndex} onChange={setGalleryIndex} />}
         </MainLayout>
     );
 }

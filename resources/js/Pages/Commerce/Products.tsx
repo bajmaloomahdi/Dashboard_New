@@ -1,7 +1,7 @@
 import { LegacyBrandResolutionModal, type LegacyBrandSelection } from '../Crm/Parties/LegacyBrandResolutionModal';
 import { AppstoreOutlined, PlusOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
-import { Typography, Alert, Button, Card, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, message } from 'antd';
+import { Typography, Alert, Button, Card, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Tabs, Tag, TreeSelect, message } from 'antd';
 import Table from '../../Components/GridTable';
 import type { TableProps } from 'antd';
 import axios from 'axios';
@@ -9,10 +9,13 @@ import { registerIdleHttpClient } from '../../Utils/idleSession';
 import { useEffect, useState } from 'react';
 import MainLayout from '../../Layouts/MainLayout';
 import PageHeader from '../../Components/PageHeader';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 import { applyGridColumnSettings, useGridColumnSettings } from '../../Components/GridColumnSettings';
 import { FilterHeader, MultiSelectFilterInput, TextFilterInput, filterHeaderCss } from '../../Components/Crm/tableFilters';
 import { toBool } from '../../Utils/bool';
 import { gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
+import AttachmentQueue, { appendAttachmentDrafts, attachmentFileSize, type AttachmentDraft } from '../../Components/AttachmentQueue';
+import AttachmentDescription from '../../Components/AttachmentDescription';
 
 const endpoint = '/commerce/products';
 const api = axios.create({ headers: { Accept: 'application/json' } });
@@ -53,7 +56,7 @@ type Fields = {
 };
 type Level = { Position: number; Name: string; Factor: number; CanOrder?: boolean | number };
 type Template = { id: number; name: string; levels: Omit<Level, 'Position'>[] };
-type ProductFile = { FileID: number; OriginalName: string; IsImage: boolean | number; IsPrimary: boolean | number };
+type ProductFile = { FileID: number; OriginalName: string; IsImage: boolean | number; IsPrimary: boolean | number; SizeBytes: number; MimeType: string; Description?: string | null };
 type Detail = {
     product: Row & Omit<Fields, 'IsActive'> & {
         TemplateID?: number | null; CreatedAt: string; CreatedByName?: string; UpdatedAt?: string; UpdatedByName?: string;
@@ -66,7 +69,8 @@ type Detail = {
 type BrandOption = Option & { BrandID?: number; CommercialRelationship?: 'SUPPLIER' | 'SALES_AGENT' | 'CUSTOMER' | null; CommercialVersion?: string;
     CommercialRole?: string | null; LinkActive?: boolean; BrandActive?: boolean; SupplierActive?: boolean; CooperationEndedAt?: string | null;
     Selectable?: boolean; CanManageRelationship?: boolean };
-type Lookups = { parties: Option[]; brands: BrandOption[]; categories: Option[]; filterBrands: Option[] };
+type CategoryOption = Option & { ParentCategoryID?: number | null };
+type Lookups = { parties: Option[]; brands: BrandOption[]; categories: CategoryOption[]; filterBrands: Option[]; requiresCategory?: boolean };
 type ProductAccess = { create: boolean; edit: boolean; deleteFile: boolean; manageShop: boolean; resolveBrand?: boolean };
 type SelectionKey = 'party' | 'brand' | 'category' | 'active' | 'orderability';
 type Filters = { code?: string; name?: string } & Partial<Record<SelectionKey, string[]>>;
@@ -83,32 +87,30 @@ function problem(error: unknown) {
     return 'عملیات انجام نشد. دوباره تلاش کنید.';
 }
 
-function useLookups(search: string, party?: number, brand?: number, revision = 0) {
+function useLookups(party?: number, brand?: number, revision = 0, includeCategoryPolicy = false) {
     const [state, setState] = useState({ data: emptyLookups, failed: false, key: '' });
-    const key = JSON.stringify([party, brand, revision]);
+    const key = JSON.stringify([party, brand, revision, includeCategoryPolicy]);
     useEffect(() => {
         const abort = new AbortController();
         const timer = setTimeout(() => {
-            api.get<Lookups>(endpoint + '/lookups', { params: { search: search || undefined, party, partyBrand: brand }, signal: abort.signal })
+            api.get<Lookups>(endpoint + '/lookups', { params: { party, partyBrand: brand, includeCategoryPolicy: includeCategoryPolicy ? 1 : undefined }, signal: abort.signal })
                 .then(({ data }) => { if (!abort.signal.aborted) setState({ data, failed: false, key }); })
                 .catch(() => { if (!abort.signal.aborted) setState((old) => ({ ...old, failed: true })); });
         }, 200);
         return () => { clearTimeout(timer); abort.abort(); };
-    }, [search, party, brand, revision, key]);
+    }, [party, brand, revision, key, includeCategoryPolicy]);
     return { ...state, ready: state.key === key && !state.failed };
 }
 
 export default function Products({ access }: { access: ProductAccess }) {
     const [filters, setFilters] = useState<Filters>({});
-    const [partySearch, setPartySearch] = useState('');
-    const reference = useLookups(partySearch);
+    const reference = useLookups();
     const [query, setQuery] = useState({ page: 1, size: 20, sort: 'name' as SortKey, descending: 0 });
     const [rows, setRows] = useState<{ items: Row[]; total: number }>({ items: [], total: 0 });
     const [revision, reload] = useState(0);
     const [loading, setLoading] = useState(true);
     const [opening, setOpening] = useState(false);
     const [error, setError] = useState('');
-    const [selectedParties, setSelectedParties] = useState<Option[]>([]);
     const [editing, setEditing] = useState<Detail | null | undefined>();
     const [feedback, holder] = message.useMessage();
 
@@ -129,19 +131,11 @@ export default function Products({ access }: { access: ProductAccess }) {
         setQuery((old) => ({ ...old, page: 1 }));
     }
 
-    const partyOptions = [...selectedParties, ...reference.data.parties.filter((option) =>
-        !selectedParties.some(({ value }) => value === option.value))];
     function selectionHeader(label: string, key: SelectionKey, options: Option[]) {
         return <FilterHeader label={label}>
-            <MultiSelectFilterInput label={label} value={filters[key]} onSearch={key === 'party' ? setPartySearch : undefined}
+            <MultiSelectFilterInput label={label} value={filters[key]}
                 options={options.map(({ value, label }) => ({ value: String(value), label }))}
-                onChange={(values) => {
-                    if (key === 'party') {
-                        setSelectedParties(options.filter(({ value }) => values.includes(String(value))));
-                        setPartySearch('');
-                    }
-                    filter(key, values);
-                }} />
+                onChange={values => filter(key, values)} />
         </FilterHeader>;
     }
 
@@ -167,7 +161,11 @@ export default function Products({ access }: { access: ProductAccess }) {
             dataIndex: 'ProductCode', ...sortable('code') },
         { title: <FilterHeader label="نام کالا"><TextFilterInput value={filters.name} onChange={(value) => filter('name', value)} /></FilterHeader>,
             dataIndex: 'Name', ...sortable('name') },
-        { title: selectionHeader('تأمین‌کننده', 'party', partyOptions), dataIndex: 'SupplierName', ...sortable('supplier') },
+        { title: <FilterHeader label="تأمین‌کننده">
+            <PartyAutocomplete<number[]> aria-label="فیلتر تأمین‌کننده" mode="multiple" size="small"
+                searchUrl={endpoint + '/lookups?suppliersOnly=1'} style={{ width: '100%' }} maxCount={100} maxTagCount="responsive"
+                value={(filters.party ?? []).map(Number)} onChange={values => filter('party', values.map(String))} />
+        </FilterHeader>, dataIndex: 'SupplierName', ...sortable('supplier') },
         { title: selectionHeader('برند', 'brand', reference.data.filterBrands), dataIndex: 'BrandName', ...sortable('brand') },
         { title: selectionHeader('گروه', 'category', reference.data.categories), dataIndex: 'CategoryName', ...sortable('category') },
         { title: selectionHeader('وضعیت', 'active', [{ value: 1, label: 'فعال' }, { value: 0, label: 'غیرفعال' }]), ...sortable('active'),
@@ -188,8 +186,6 @@ export default function Products({ access }: { access: ProductAccess }) {
                 <span>{number.format(rows.total)} ردیف</span>
                 <Button size="small" disabled={!Object.values(filters).some((value) => value?.length)} onClick={() => {
                     setFilters({});
-                    setSelectedParties([]);
-                    setPartySearch('');
                     setQuery((old) => ({ ...old, page: 1 }));
                 }}>پاک‌کردن فیلترهای جدول</Button>
                 {columnSettings.control}
@@ -219,12 +215,17 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
     const id = detail?.product.ProductID;
     const canSave = id ? access.edit : access.create;
     const [tab, setTab] = useState('main');
-    const [search, setSearch] = useState('');
     const party = Form.useWatch('SupplierPartyID', form);
     const brand = Form.useWatch('PartyBrandID', form);
+    const active = Form.useWatch('IsActive', form);
     const [lookupRevision, refreshLookups] = useState(0);
     const [legacyPreview, setLegacyPreview] = useState<LegacyBrandSelection[]>();
-    const lookups = useLookups(search, party, brand, lookupRevision);
+    const lookups = useLookups(party, brand, lookupRevision, true);
+    useEffect(() => {
+        if (lookups.ready && form.getFieldValue('ProductCategoryID') != null) {
+            void form.validateFields(['ProductCategoryID']).catch(() => undefined);
+        }
+    }, [form, lookups.ready, lookups.data.categories]);
     const brandOption = lookups.ready ? lookups.data.brands.find(option => Number(option.value) === Number(brand)) : undefined;
     const legacy = !!brandOption && brandOption.CommercialRelationship === null;
     const invalidBrand = !!brandOption && (!toBool(brandOption.LinkActive ?? false) || !toBool(brandOption.BrandActive ?? false) || !toBool(brandOption.SupplierActive ?? false) || !!brandOption.CooperationEndedAt || (!legacy && brandOption.CommercialRelationship !== 'SUPPLIER'));
@@ -238,8 +239,10 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
         try {
             await action();
             feedback.success('تغییرات ذخیره شد.');
+            return true;
         } catch (failure) {
             setError(problem(failure));
+            return false;
         } finally {
             setBusy(false);
         }
@@ -253,7 +256,16 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
     });
 
     const selected = detail?.product;
-    const partyOptions = selected ? [{ value: Number(selected.SupplierPartyID), label: selected.SupplierName }] : lookups.data.parties;
+    const partyOptions = selected ? [{ value: Number(selected.SupplierPartyID), label: selected.SupplierName }] : [];
+    const categoryIds = new Set(lookups.data.categories.map(category => Number(category.value)));
+    const priorCategory = selected?.ProductCategoryID;
+    const activating = selected && !toBool(selected.IsActive) && toBool(active);
+    const requiresCategory = lookups.ready && lookups.data.requiresCategory && (!selected || activating || priorCategory != null);
+    const categoryTree = lookups.data.categories.map(category => ({
+        id: Number(category.value), value: Number(category.value), title: category.label,
+        pId: category.ParentCategoryID != null && categoryIds.has(Number(category.ParentCategoryID))
+            ? Number(category.ParentCategoryID) : 0,
+    }));
     return <Modal open title={id ? (access.edit ? 'ویرایش کالا' : 'جزئیات کالا') : 'تعریف کالای جدید'} onCancel={() => { if (!busy) onClose(); }}
         width={760} maskClosable={!legacyPreview} keyboard={!legacyPreview} footer={<Button disabled={busy} onClick={onClose}>بستن</Button>}>
         {holder}
@@ -264,12 +276,15 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 10 }} />}
         <Tabs activeKey={tab} onChange={setTab} items={[
             { key: 'main', label: 'اطلاعات اصلی', forceRender: true, children: <Form form={form} layout="vertical" disabled={busy || !canSave} initialValues={initial ? {
-                ...initial.product, SupplierPartyID: Number(initial.product.SupplierPartyID), IsActive: toBool(initial.product.IsActive),
+                ...initial.product, SupplierPartyID: Number(initial.product.SupplierPartyID),
+                ProductCategoryID: initial.product.ProductCategoryID == null ? undefined : Number(initial.product.ProductCategoryID),
+                IsActive: toBool(initial.product.IsActive),
             } : { IsActive: true }} onFinish={(values) => { if (canSave) void saveMain(values); }}>
                 {lookups.failed && <Alert type="error" message="دریافت گزینه‌های طرف‌حساب، برند یا گروه انجام نشد." />}
                 <Form.Item name="SupplierPartyID" label="تأمین‌کننده" rules={[{ required: true, message: 'طرف‌حساب را انتخاب کنید.' }]}>
-                    <Select disabled={!!id} options={partyOptions} showSearch filterOption={false} onSearch={setSearch}
-                        onChange={() => form.setFieldsValue({ PartyBrandID: undefined, ProductCategoryID: undefined })} />
+                    <PartyAutocomplete<number> disabled={!!id || busy || !canSave} searchUrl={endpoint + '/lookups?suppliersOnly=1'} selectedOptions={partyOptions}
+                        placeholder="جست‌وجوی نام یا کد تأمین‌کننده"
+                        onChange={() => form.setFieldValue('PartyBrandID', undefined)} />
                 </Form.Item>
                 <Form.Item name="ProductCode" label="کد کالا" rules={[{ required: true, whitespace: true, message: 'کد کالا را وارد کنید.' }]}><Input maxLength={80} /></Form.Item>
                 <Form.Item name="Name" label="نام کالا" rules={[{ required: true, whitespace: true, message: 'نام کالا را وارد کنید.' }]}><Input maxLength={200} /></Form.Item>
@@ -278,8 +293,7 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
                 <Form.Item name="MinimumPurchaseQuantity" label="کف تعداد خرید (عدد)">
                     <InputNumber min={1} max={2147483647} precision={0} placeholder="اختیاری" />
                 </Form.Item>
-                <Form.Item name="PartyBrandID" label="برند"><Select disabled={!party} options={lookups.data.brands.map(option => ({ ...option, disabled: option.Selectable !== undefined && !toBool(option.Selectable) }))} showSearch optionFilterProp="label" allowClear
-                    onChange={() => form.setFieldValue('ProductCategoryID', undefined)} /></Form.Item>
+                <Form.Item name="PartyBrandID" label="برند"><Select disabled={!party} options={lookups.data.brands.map(option => ({ ...option, disabled: option.Selectable !== undefined && !toBool(option.Selectable) }))} showSearch optionFilterProp="label" allowClear /></Form.Item>
                 {brand && !lookups.ready && <Typography.Text type="secondary">در حال بررسی ارتباط تجاری برند…</Typography.Text>}
                 {brand && lookups.ready && !brandOption && <Alert type="error" showIcon message="ارتباط برند با تأمین‌کننده معتبر نیست." />}
                 {legacy && <Alert type="warning" showIcon message="ارتباط تجاری این برند با تأمین‌کننده تعیین تکلیف نشده است. تا زمان تعیین تکلیف، این کالا در کاتالوگ سفارش‌گیری ویزیتور نمایش داده نمی‌شود."
@@ -287,7 +301,20 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
                         <Button size="small" onClick={() => setLegacyPreview([{ partyBrandId: Number(brandOption.value), version: brandOption.CommercialVersion! }])}>تعیین تکلیف ارتباط برند</Button> : undefined} />}
                 {invalidBrand && <Alert type="error" showIcon message="ارتباط برند، برند یا تأمین‌کننده فعال و معتبر نیست." />}
                 {brandOption && !legacy && !invalidBrand && <Tag color="green">ارتباط تجاری معتبر تأمین‌کننده</Tag>}
-                <Form.Item name="ProductCategoryID" label="گروه"><Select options={lookups.data.categories} showSearch optionFilterProp="label" allowClear /></Form.Item>
+                <Form.Item name="ProductCategoryID" label="گروه" required={Boolean(requiresCategory)}
+                    dependencies={['SupplierPartyID', 'IsActive']}
+                    rules={[{ validator: (_, value?: number) => {
+                        if (!lookups.ready) return Promise.reject(new Error('ابتدا دریافت دسته‌بندی‌های مجاز را کامل کنید.'));
+                        if (value == null) return requiresCategory
+                            ? Promise.reject(new Error('برای این تأمین‌کننده انتخاب یک گروه مجاز الزامی است.')) : Promise.resolve();
+                        const unchangedLegacy = selected && priorCategory != null && Number(priorCategory) === value
+                            && !activating && !lookups.data.requiresCategory;
+                        return categoryIds.has(value) || unchangedLegacy ? Promise.resolve()
+                            : Promise.reject(new Error('این گروه برای تأمین‌کننده انتخاب‌شده مجاز نیست.'));
+                    } }]}>
+                    <TreeSelect treeData={categoryTree} disabled={!lookups.ready || busy || !canSave}
+                    treeDataSimpleMode={{ id: 'id', pId: 'pId', rootPId: 0 }}
+                    showSearch={{ treeNodeFilterProp: 'title' }} allowClear /></Form.Item>
                 <Form.Item name="Description" label="توضیحات"><Input.TextArea rows={3} maxLength={2000} /></Form.Item>
                 <Form.Item name="IsActive" label="فعال" valuePropName="checked"><Switch /></Form.Item>
                 {detail?.orderability && <Alert type={detail.orderability.OrderabilityStatus === 'READY' ? 'success' : 'warning'} showIcon style={{ marginBottom: 10 }}
@@ -301,14 +328,14 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
                     <div>ایجاد · {selected.CreatedByName ?? '—'} · <bdi>{gregorianToJalaliDateTimeDisplay(selected.CreatedAt)}</bdi></div>
                     <div>آخرین ویرایش · {selected.UpdatedAt ? <>{selected.UpdatedByName ?? '—'} · <bdi>{gregorianToJalaliDateTimeDisplay(selected.UpdatedAt)}</bdi></> : 'ثبت نشده'}</div>
                 </div>}
-                {canSave && <Button type="primary" htmlType="submit" loading={busy}>ذخیره اطلاعات کالا</Button>}
+                {canSave && <Button type="primary" htmlType="submit" loading={busy} disabled={!lookups.ready}>ذخیره اطلاعات کالا</Button>}
             </Form> },
             { key: 'packaging', label: 'بسته‌بندی', disabled: !id, children: detail && <ProductPackaging detail={detail} canEdit={access.edit} busy={busy} save={(values) => perform(async () => {
                 const { data } = await api.put<Detail>(endpoint + '/' + id + '/packaging', values);
                 accept(data);
             })} /> },
             { key: 'files', label: 'تصاویر', disabled: !id, children: detail && <ProductImages detail={detail} access={access} busy={busy} change={(action) => perform(async () => {
-                accept(await action(setDetail));
+                accept(await action());
             })} /> },
         ]} />
     </Modal>;
@@ -316,7 +343,7 @@ function ProductForm({ initial, access, onClose, onSave }: { initial: Detail | n
 
 function ProductPackaging({ detail, canEdit, busy, save }: {
     detail: Detail; canEdit: boolean; busy: boolean;
-    save: (values: { template?: number; replace: boolean; orderable: number[] }) => Promise<void>;
+    save: (values: { template?: number; replace: boolean; orderable: number[] }) => Promise<boolean>;
 }) {
     const [templates, setTemplates] = useState<Template[]>([]);
     const [loadError, setLoadError] = useState(false);
@@ -366,36 +393,21 @@ function ProductPackaging({ detail, canEdit, busy, save }: {
 function ProductImages({ detail, access, busy, change }: {
     detail: Detail; access: ProductAccess;
     busy: boolean;
-    change: (action: (update: (data: Detail) => void) => Promise<Detail>) => Promise<void>;
+    change: (action: () => Promise<Detail>) => Promise<boolean>;
 }) {
     const path = endpoint + '/' + detail.product.ProductID;
     const images = detail.files.filter((file) => toBool(file.IsImage));
     const primary = images.find((file) => toBool(file.IsPrimary))?.FileID;
     const [modal, holder] = Modal.useModal();
     const [uploadError, setUploadError] = useState('');
+    const [pending, setPending] = useState<AttachmentDraft[]>([]);
 
-    function upload(files: File[]) {
+    async function upload() {
+        if (!pending.length || busy) return;
         setUploadError('');
-        if (files.length > 10 - images.length) {
-            setUploadError(`حداکثر ${number.format(10 - images.length)} تصویر دیگر می‌توانید انتخاب کنید.`);
-            return;
-        }
-        const invalid = files.find((file) => file.size >= 500 * 1024 || !/\.(jpe?g|png|webp)$/i.test(file.name));
-        if (invalid) {
-            setUploadError(`فرمت یا حجم «${invalid.name}» مجاز نیست. تصاویر را دوباره انتخاب کنید.`);
-            return;
-        }
-        return change(async (update) => {
-            let updated = detail;
-            for (const file of files) {
-                const form = new FormData();
-                form.append('file', file);
-                updated = (await api.post<Detail>(path + '/files', form)).data;
-                // Keep successful uploads visible if a later file fails.
-                update(updated);
-            }
-            return updated;
-        });
+        const form = new FormData();
+        appendAttachmentDrafts(form, pending, 'files');
+        if (await change(async () => (await api.post<Detail>(path + '/files', form)).data)) setPending([]);
     }
 
     function arrange(ids: number[], selected: number) {
@@ -417,6 +429,14 @@ function ProductImages({ detail, access, busy, change }: {
         });
     }
 
+    const descriptionEditor = (file: ProductFile) => (
+        <AttachmentDescription value={file.Description} disabled={busy} onSave={access.edit ? async (description, expectedDescription) => {
+            if (!await change(async () => (await api.put<Detail>(path + '/files/' + file.FileID + '/description', {
+                description, expectedDescription,
+            })).data)) throw new Error('ذخیرهٔ توضیح انجام نشد.');
+        } : undefined} />
+    );
+
     return <Space direction="vertical" size="large" style={{ width: '100%' }}>
         {holder}
         <Card size="small" title="نمایش در صفحه اصلی فروشگاه">
@@ -436,16 +456,20 @@ function ProductImages({ detail, access, busy, change }: {
             <h3>تصاویر ({number.format(images.length)} از ۱۰)</h3>
             {access.edit && <p id="product-image-limits">فرمت‌های مجاز JPG، JPEG، PNG و WebP هستند. حجم هر تصویر باید کمتر از ۵۰۰ کیلوبایت باشد.</p>}
             {uploadError && <Alert type="error" showIcon message={uploadError} />}
-            {access.edit && <input type="file" multiple aria-label="افزودن تصاویر" aria-describedby="product-image-limits" accept=".jpg,.jpeg,.png,.webp"
-                disabled={busy || images.length >= 10} onChange={(event) => {
-                    const files = Array.from(event.currentTarget.files ?? []);
-                    event.currentTarget.value = '';
-                    if (files.length) void upload(files);
-                }} />}
+            {access.edit && <>
+                <AttachmentQueue items={pending} onChange={setPending} onError={(error) => setUploadError(error ?? '')}
+                    accept=".jpg,.jpeg,.png,.webp" label="افزودن تصاویر" maxFiles={10 - images.length} maxDescription={1000} disabled={busy}
+                    validateFile={(file) => file.size >= 500 * 1024 || !/\.(jpe?g|png|webp)$/i.test(file.name) ? `فرمت یا حجم «${file.name}» مجاز نیست.` : null} />
+                {pending.length > 0 && <Space wrap style={{ marginTop: 8 }}>
+                    <Button type="primary" loading={busy} onClick={() => void upload()}>ثبت تصاویر</Button>
+                    <Button disabled={busy} onClick={() => { setPending([]); setUploadError(''); }}>انصراف</Button>
+                </Space>}
+            </>}
             {images.map((file, index) => <Card key={file.FileID} size="small" style={{ marginTop: 8 }}>
                 <Space wrap>
                     <Image src={path + '/files/' + file.FileID} alt={file.OriginalName} width={60} />
                     <span>{file.OriginalName}</span>
+                    <Typography.Text type="secondary">{attachmentFileSize(Number(file.SizeBytes))} · {file.MimeType}</Typography.Text>
                     {toBool(file.IsPrimary) ? <Tag color="blue">تصویر اصلی</Tag> : access.edit && <Button disabled={busy} onClick={() => void arrange(images.map((item) => item.FileID), file.FileID)}>تصویر اصلی شود</Button>}
                     {access.edit && <label>ترتیب نمایش{' '}
                         <Select aria-label={'ترتیب نمایش ' + file.OriginalName} value={index} disabled={busy || images.length < 2 || primary === undefined}
@@ -454,7 +478,20 @@ function ProductImages({ detail, access, busy, change }: {
                     </label>}
                     {access.deleteFile && <Button danger disabled={busy} onClick={() => remove(file)}>حذف</Button>}
                 </Space>
+                <div style={{ marginTop: 6 }}>
+                    {descriptionEditor(file)}
+                </div>
             </Card>)}
+            {detail.files.filter((file) => !toBool(file.IsImage)).map((file) => (
+                <Card key={file.FileID} size="small" style={{ marginTop: 8 }}>
+                    <Space wrap>
+                        <a href={path + '/files/' + file.FileID}>{file.OriginalName}</a>
+                        <Typography.Text type="secondary">{attachmentFileSize(Number(file.SizeBytes))} · {file.MimeType}</Typography.Text>
+                        {access.deleteFile && <Button danger disabled={busy} onClick={() => remove(file)}>حذف</Button>}
+                    </Space>
+                    {descriptionEditor(file)}
+                </Card>
+            ))}
         </section>
     </Space>;
 }

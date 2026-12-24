@@ -18,7 +18,7 @@ import { useState, useEffect } from 'react';
 import type { User } from '../Types';
 import MenuSearchPalette from './GlobalSearch/MenuSearchPalette';
 import PushSettingsModal from './Push/PushSettingsModal';
-import { UNREAD_COUNT_EVENT } from './ReminderWatcher';
+import { useMessageUnread } from '../Utils/useMessageUnread';
 import raga360Logo from '../../images/raga360-logo.webp';
 
 const { Header: AntHeader } = Layout;
@@ -89,16 +89,8 @@ export default function Header({ user, collapsed, isMobile = false, onToggleColl
     const [currentTime, setCurrentTime] = useState(new Date());
 
     // دریافت تعداد پیام‌ها و شماره نسخه از props سراسری اینرشیا
-    const { unreadNotificationsCount, appVersion } = usePage().props as any;
-    // بینِ دو بارِ رفتن به صفحه، ReminderWatcher شمارهٔ تازه را از سرور می‌آورد؛ با propِ تازهٔ صفحه دوباره همان ملاک است
-    const [liveUnread, setLiveUnread] = useState<number | null>(null);
-    useEffect(() => setLiveUnread(null), [unreadNotificationsCount]);
-    useEffect(() => {
-        const onCount = (e: Event) => setLiveUnread(Number((e as CustomEvent).detail) || 0);
-        window.addEventListener(UNREAD_COUNT_EVENT, onCount);
-        return () => window.removeEventListener(UNREAD_COUNT_EVENT, onCount);
-    }, []);
-    const unreadCount = liveUnread ?? (unreadNotificationsCount || 0);
+    const { appVersion } = usePage().props as any;
+    const { total: unreadCount } = useMessageUnread();
 
     // جستجوی سریع منوها (مرحلهٔ ۱) — فقط روی prop فعلیِ menus، بدون درخواستِ شبکه یا دیتابیس
     const [searchOpen, setSearchOpen] = useState(false);
@@ -393,11 +385,12 @@ export default function Header({ user, collapsed, isMobile = false, onToggleColl
                 />
 
                 {/* آیکون پیام‌ها */}
-                <Tooltip title={unreadCount > 0 ? `${unreadCount} پیام خوانده‌نشده` : 'پیام‌ها'}>
+                <Tooltip title={unreadCount > 0 ? `${unreadCount} پیام مشاهده‌نشده` : 'پیام‌ها'}>
                     <Badge count={unreadCount} showZero={false} overflowCount={99} offset={[2, 8]}>
                         <Button
                             type="text"
                             icon={<MailOutlined style={{ fontSize: 22 }} />}
+                            aria-label={unreadCount > 0 ? `پیام‌ها، ${unreadCount} مشاهده‌نشده` : 'پیام‌ها'}
                             onClick={handleBellClick}
                             style={{
                                 height: 48,

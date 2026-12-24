@@ -1,3 +1,4 @@
+import AttachmentQueue, { type AttachmentDraft } from '../../Components/AttachmentQueue';
 import { useState, useEffect } from 'react';
 import { messageRequestId } from '../../Utils/messageRequestId';
 import { attachmentIdentity, workflowLetterRequest } from '../../Utils/workflowLetterRequest';
@@ -15,7 +16,6 @@ import {
     Row,
     Col,
     Alert,
-    Upload,
     Spin,
     TimePicker,
 } from 'antd';
@@ -27,7 +27,6 @@ import {
     TeamOutlined,
     CrownOutlined,
     CopyOutlined,
-    UploadOutlined,
     PaperClipOutlined,
     ThunderboltOutlined,
     ApartmentOutlined,
@@ -159,7 +158,7 @@ export default function MessageCreate() {
     const { messageTypes, priorities, targets, taskUnits, flash, auth } = usePage().props as any;
 
     const [form] = Form.useForm();
-    const [fileList, setFileList] = useState<any[]>([]);
+    const [fileList, setFileList] = useState<AttachmentDraft[]>([]);
 
     const [notification, setNotification] = useState<{
         open: boolean;
@@ -520,29 +519,16 @@ export default function MessageCreate() {
         }
     };
 
-    const beforeUpload = () => false;
-
-    const handleUploadChange = ({ fileList: newList }: any) => {
-        setFileList(newList);
-        const files = newList
-            .map((f: any) => f.originFileObj)
-            .filter(Boolean);
-        setData('attachments', files);
-    };
-
     const handleSubmit = () => {
         form.validateFields().then(async () => {
-            const files = fileList
-                .map((f: any) => f.originFileObj)
-                .filter(Boolean);
-            setData('attachments', files);
-
+            const files = fileList.map(item => item.file);
+            const descriptions = fileList.map(item => item.description.trim());
             const { attachments: _attachments, ...payload } = data;
             const identity = await attachmentIdentity(files);
             const attempt = identity !== null
-                ? await workflowLetterRequest(Number(auth?.user?.UserID), { ...payload, attachments: identity }, requestId, 'send-message')
+                ? await workflowLetterRequest(Number(auth?.user?.UserID), { ...payload, attachments: identity, attachment_descriptions: descriptions }, requestId, 'send-message')
                 : null;
-            transform(() => ({ ...payload, attachments: files, RequestID: attempt?.id ?? requestId }));
+            transform(() => ({ ...payload, attachments: files, attachment_descriptions: descriptions, RequestID: attempt?.id ?? requestId }));
             post('/messages', {
                 preserveScroll: true,
                 forceFormData: true,
@@ -1111,14 +1097,7 @@ export default function MessageCreate() {
                         {isWorkflowMessage ? null : (
                             <Col span={24}>
                                 <Form.Item label="ضمیمه (اختیاری)">
-                                    <Upload
-                                        beforeUpload={beforeUpload}
-                                        fileList={fileList}
-                                        onChange={handleUploadChange}
-                                        multiple
-                                    >
-                                        <Button icon={<UploadOutlined />}>انتخاب فایل</Button>
-                                    </Upload>
+                                    <AttachmentQueue items={fileList} onChange={setFileList} disabled={processing} maxDescription={1000} />
                                     {fileList.length > 0 ? (
                                         <Text type="secondary" style={{ fontSize: 12 }}>
                                             <PaperClipOutlined /> {fileList.length} فایل انتخاب شده

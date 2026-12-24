@@ -61,16 +61,17 @@ class MessageComposer
     }
 
     /**
-     * @param  list<array{uploadId:string,path:string,name:string,extension:string,size:int}>  $files
+     * @param  list<array{uploadId:string,path:string,name:string,extension:string,size:int,description?:?string}>  $files
      */
-    public function attachFiles(int $messageId, iterable $files, int $createUserId): void
+    public function attachFiles(int $messageId, iterable $files, int $createUserId, ?int $commentId = null): void
     {
+        $command = $commentId === null
+            ? 'EXEC dbo.sp_InsertMessageAttachment @MessageID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @CreateUser = ?, @Description = ?'
+            : 'EXEC dbo.sp_InsertMessageCommentAttachment @MessageCommentID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @CreateUser = ?, @Description = ?';
         foreach ($files as $file) {
-            $result = DB::selectOne(
-                'EXEC sp_InsertMessageAttachment
-                    @MessageID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @CreateUser = ?',
-                [$messageId, $file['name'], $file['extension'], $file['size'], $file['path'], $createUserId]
-            );
+            $result = DB::selectOne($command, [
+                $commentId ?? $messageId, $file['name'], $file['extension'], $file['size'], $file['path'], $createUserId, $file['description'] ?? null,
+            ]);
             AttachmentBatch::requireSuccess($result);
             AttachmentBatch::commit($file['uploadId']);
         }

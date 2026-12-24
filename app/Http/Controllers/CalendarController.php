@@ -12,8 +12,11 @@ use App\Services\Calendar\CalendarOccurrenceStatuses;
 use App\Services\Calendar\CalendarReminderRoller;
 use App\Services\Calendar\JalaliRecurrence;
 use App\Services\Calendar\ReminderContent;
+use App\Services\Crm\CrmPersonLabel;
+use App\Services\Crm\CrmPartyService;
 use App\Services\GlobalSearch\PersianNormalizer;
 use Carbon\Carbon;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -62,6 +65,14 @@ class CalendarController extends Controller
 
         $events = $this->forViewer($this->fetchOccurrences($targetUserId, $from, $to), $access);
         $users = DB::select('EXEC sp_GetUsers @SearchText = NULL, @IsActive = 1');
+        $newEventProject = filter_var($request->query('newEventProject'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($newEventProject && !$isOther && $this->userCan('CALENDAR_CREATE')) {
+            $projects = DB::select('EXEC dbo.sp_GetProjects @UserID = ?', [$selfId]);
+            $newEventProject = collect($projects)->contains(fn ($project) => (int) $project->ProjectID === $newEventProject)
+                ? $newEventProject : null;
+        } else {
+            $newEventProject = null;
+        }
 
         $canViewOthers = $this->userCan('CALENDAR_VIEW_OTHERS');
         $targetUser = collect($users)->firstWhere('UserID', $targetUserId);
@@ -84,6 +95,7 @@ class CalendarController extends Controller
             )->Palette ?? '{}'),
             // پچِ ۱۳۸ — وصل کردنِ طرف‌حساب/فردِ مرتبط به رویداد فقط با CRM_VIEW
             'canLinkCrm'      => $this->userCan('CRM_VIEW'),
+            'newEventProject' => $newEventProject,
         ]);
     }
 
@@ -371,8 +383,13 @@ class CalendarController extends Controller
         if ($projects === null && $parties === null && $persons === null) {
             return;
         }
-        DB::select('EXEC dbo.sp_Calendar_SetEventLinks @EventID = ?, @UserID = ?, @PartyIDs = ?, @PersonIDs = ?, @ProjectIDs = ?',
+        $result = DB::selectOne('EXEC dbo.sp_Calendar_SetEventLinks @EventID = ?, @UserID = ?, @PartyIDs = ?, @PersonIDs = ?, @ProjectIDs = ?',
             [$eventId, (int) Auth::id(), $parties, $persons, $projects]);
+        if (empty($result->Success)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'LinkedPartyIDs' => $result->Message ?? 'ثبت ارتباط‌های رویداد انجام نشد.',
+            ]);
+        }
     }
 
     /**
@@ -396,7 +413,10 @@ class CalendarController extends Controller
             )->ok) {
                 continue;
             }
-            $out[] = ['LinkType' => $r->LinkType, 'EntityID' => (int) $r->EntityID, 'DisplayName' => $r->DisplayName]
+            $name = $r->LinkType === 'PERSON'
+                ? CrmPersonLabel::format($r->DisplayName, $r->PersonTitleName ?? null)
+                : $r->DisplayName;
+            $out[] = ['LinkType' => $r->LinkType, 'EntityID' => (int) $r->EntityID, 'DisplayName' => $name]
                 + ($r->LinkType === 'CRM_INTERACTION' ? ['PartyID' => (int) $r->PartyID] : []);
         }
 
@@ -522,7 +542,10 @@ class CalendarController extends Controller
 
     public function projectEvents(Request $request, int $id)
     {
-        $validated = $request->validate(['from' => 'required|date', 'to' => 'required|date']);
+        $validated = $request->validate([
+            'from' => 'required|date', 'to' => 'required|date', 'includeInteractions' => 'sometimes|boolean',
+        ]);
+        $includeInteractions = (bool) ($validated['includeInteractions'] ?? false);
         $visible = collect(DB::select('EXEC sp_GetProjects @SearchText = NULL, @IsActive = NULL, @ProjectStatusID = NULL, @UserID = ?', [Auth::id()]))
             ->contains(fn ($p) => (int) $p->ProjectID === $id);
         if (!$visible) {
@@ -534,6 +557,16 @@ class CalendarController extends Controller
             [$id, $from->toDateTimeString(), $to->toDateTimeString(), Auth::id()]);
 
         $events = $this->expandRows($rows, $from, $to);
+        foreach ($events as $event) {
+            if ((int) $event->IsBusyOnly === 1) {
+                // Encounters with a recurrence override must still expose only availability.
+                $event->Title = 'مشغول';
+                $event->Description = null;
+            }
+        }
+        if ($includeInteractions) {
+            $this->sortProjectActivity($events, 'StartDateTime', 'EventID');
+        }
         $commentCounts = null;
         if ($this->userCan('CALENDAR_COMMENT_VIEW')) {
             $commentCounts = [];
@@ -546,11 +579,33 @@ class CalendarController extends Controller
             }
         }
 
-        return response()->json([
-            'events' => $this->withAttendeeNames($events),
-            'eventCount' => count($events),
+        $visibleEvents = $this->withAttendeeNames($events);
+        $payload = [
+            'events' => $visibleEvents,
+            'eventCount' => count($visibleEvents),
             'commentCounts' => $commentCounts,
-        ]);
+        ];
+        if ($includeInteractions) {
+            $interactions = $this->userCan('CRM_VIEW')
+                ? app(CrmPartyService::class)->listInteractions(projectId: $id) : null;
+            if ($interactions !== null) {
+                $this->sortProjectActivity($interactions, 'InteractionDate', 'InteractionID');
+            }
+            $payload['interactions'] = $interactions;
+            $payload['canManageInteractions'] = $interactions !== null && $this->userCan('CRM_MANAGE_PARTIES');
+            $payload['canDeleteInteractions'] = $interactions !== null && $this->userCan('CRM_DELETE');
+        }
+
+        return response()->json($payload)->header('Cache-Control', 'private, no-store');
+    }
+
+    private function sortProjectActivity(array &$rows, string $dateField, string $idField): void
+    {
+        usort($rows, static fn ($a, $b) =>
+            strcmp((string) $b->$dateField, (string) $a->$dateField)
+            ?: strcmp((string) ($b->Date_InsertFirst ?? ''), (string) ($a->Date_InsertFirst ?? ''))
+            ?: ((int) $b->$idField <=> (int) $a->$idField)
+        );
     }
 
     // ================= اطلاعِ فعالیتِ رویداد (پچِ ۱۳۰) =================
@@ -765,11 +820,9 @@ class CalendarController extends Controller
 
     public function storeAttachments(Request $request, int $id)
     {
-        if (!$this->userCan('CALENDAR_CREATE') && !$this->userCan('CALENDAR_EDIT')) {
-            abort(403, 'شما دسترسیِ لازم را ندارید.');
-        }
+        $this->authorizeCalendar('CALENDAR_EDIT');
         $files = $request->file('files');
-        $files = is_array($files) ? array_values($files) : ($files ? [$files] : []);
+        $files = is_array($files) ? $files : ($files ? [$files] : []);
         if (!$files) {
             return response()->json(['success' => false, 'message' => 'هیچ فایلی انتخاب نشده است.'], 422);
         }
@@ -784,8 +837,12 @@ class CalendarController extends Controller
             return response()->json(['success' => false, 'message' => 'فقط ایجادکننده یا مالکِ رویداد می‌تواند فایل ضمیمه کند.'], 403);
         }
 
-        // پچِ ۱۳۷: یک توضیحِ اختیاری برایِ همین فایل‌ها
-        $description = $request->validate(['Description' => 'nullable|string|max:500'], ['Description.max' => 'توضیحِ ضمیمه حداکثر ۵۰۰ کاراکتر است.'])['Description'] ?? null;
+        $input = $request->validate([
+            'Description' => 'nullable|string|max:500',
+            'descriptions' => 'sometimes|array|max:10',
+            'descriptions.*' => 'nullable|string|max:500',
+        ]);
+        $descriptions = AttachmentBatch::descriptionsFor($files, $input['descriptions'] ?? []);
 
         $store = app(CalendarAttachmentFiles::class);
         foreach ($files as $file) {
@@ -794,20 +851,14 @@ class CalendarController extends Controller
         $originalStart = $this->activityOccurrence($request, $id, $event);
         $saved = [];
         try {
-            foreach ($files as $file) {
-                $saved[] = $store->store($file, $id);
+            foreach ($files as $key => $file) {
+                $description = array_key_exists($key, $descriptions) ? $descriptions[$key] : ($input['Description'] ?? null);
+                $saved[] = $store->store($file, $id) + ['description' => $description];
             }
 
-            DB::transaction(function () use ($saved, $id, $description, $originalStart) {
+            DB::transaction(function () use ($saved, $id, $originalStart) {
                 foreach ($saved as $s) {
-                    $res = (array) (DB::select(
-                        'EXEC sp_Calendar_AddEventAttachment @EventID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @UserID = ?, @Description = ?, @OriginalStart = ?',
-                        [$id, $s['name'], $s['extension'], $s['size'], $s['path'], Auth::id(), $description, $originalStart]
-                    )[0] ?? []);
-                    if (empty($res['Success'])) {
-                        throw new \RuntimeException($res['Message'] ?? 'ثبتِ فایل ناموفق بود.');
-                    }
-                    AttachmentBatch::commit($s['uploadId']);
+                    $this->recordEventAttachment($id, $s, $s['description'], $originalStart);
                 }
             });
         } catch (\Throwable $e) {
@@ -825,6 +876,137 @@ class CalendarController extends Controller
             'message' => count($files) > 1 ? count($files) . ' فایل ضمیمه شد.' : 'فایل ضمیمه شد.',
             'attachments' => $this->eventAttachments($id, $this->activityOccurrence($request, $id)),
         ]);
+    }
+
+    private function recordEventAttachment(int $eventId, array $file, ?string $description, ?string $originalStart): void
+    {
+        $result = DB::selectOne(
+            'EXEC dbo.sp_Calendar_AddEventAttachment @EventID = ?, @FileName = ?, @FileExtension = ?, @FileSize = ?, @FilePath = ?, @UserID = ?, @Description = ?, @OriginalStart = ?',
+            [$eventId, $file['name'], $file['extension'], $file['size'], $file['path'], Auth::id(), $description, $originalStart]
+        );
+        AttachmentBatch::requireSuccess($result);
+        AttachmentBatch::commit($file['uploadId']);
+    }
+
+    public function saveWithAttachments(Request $request, ?int $id = null)
+    {
+        $this->authorizeCalendar($id === null ? 'CALENDAR_CREATE' : 'CALENDAR_EDIT');
+        if ($id !== null) {
+            $this->requireCalendarManagedEvent($id);
+            $event = DB::selectOne('EXEC dbo.sp_GetCalendarEvent @EventID = ?, @UserID = ?', [$id, Auth::id()]);
+            abort_unless($event && (int) $event->CanManage === 1, 403);
+        }
+
+        $input = $request->validate([
+            'event' => 'required|json',
+            'files' => 'sometimes|array|max:' . CalendarAttachmentFiles::MAX_FILES,
+            'files.*' => 'required|file',
+            'descriptions' => 'sometimes|array|max:10',
+            'descriptions.*' => 'nullable|string|max:500',
+            'replacementFiles' => 'sometimes|array|max:' . CalendarAttachmentFiles::MAX_FILES,
+            'replacementFiles.*' => 'required|file',
+            'replacementDescriptions' => 'sometimes|array|max:10',
+            'replacementDescriptions.*' => 'nullable|string|max:500',
+            'editedDescriptions' => 'sometimes|array|max:100',
+            'editedDescriptions.*' => 'nullable|string|max:500',
+            'removedAttachmentIds' => 'sometimes|array|max:100',
+            'removedAttachmentIds.*' => 'required|integer|between:1,2147483647|distinct',
+        ]);
+        $files = $input['files'] ?? [];
+        $replacements = $input['replacementFiles'] ?? [];
+        $newDescriptions = AttachmentBatch::descriptionsFor($files, $input['descriptions'] ?? []);
+        $replacementDescriptions = AttachmentBatch::descriptionsFor($replacements, $input['replacementDescriptions'] ?? [], 'replacementDescriptions');
+        $editedDescriptions = $input['editedDescriptions'] ?? [];
+        $removedIds = array_map('intval', $input['removedAttachmentIds'] ?? []);
+        foreach (array_keys($replacements) as $attachmentId) {
+            abort_unless(is_int($attachmentId) && $attachmentId > 0 && $attachmentId <= 2147483647, 422, 'شناسهٔ پیوست جایگزین معتبر نیست.');
+            abort_if(in_array($attachmentId, $removedIds, true), 422, 'حذف و جایگزینی یک پیوست در یک درخواست ممکن نیست.');
+            $removedIds[] = $attachmentId;
+        }
+        foreach (array_keys($editedDescriptions) as $attachmentId) {
+            abort_unless(is_int($attachmentId) && $attachmentId > 0 && $attachmentId <= 2147483647 && !in_array($attachmentId, $removedIds, true), 422, 'شناسهٔ پیوست برای ویرایش توضیح معتبر نیست.');
+        }
+        abort_if($id === null && ($removedIds || $editedDescriptions), 422, 'پیوست‌های قبلی فقط هنگام ویرایش قابل تغییرند.');
+        abort_if(count($removedIds) > 100, 422, 'در هر بار حداکثر ۱۰۰ پیوست را می‌توان تغییر داد.');
+        abort_if(count($files) + count($replacements) > CalendarAttachmentFiles::MAX_FILES, 422, 'در هر بار حداکثر ۱۰ فایل قابل بارگذاری است.');
+        abort_unless($files || $removedIds || $editedDescriptions, 422, 'هیچ تغییری برای پیوست‌ها ارسال نشده است.');
+        $payload = json_decode($input['event'], true);
+        abort_unless(is_array($payload) && !array_is_list($payload), 422, 'اطلاعات رویداد معتبر نیست.');
+        $request->merge($payload);
+        $originalStart = $id !== null && isset($payload['OriginalStart'])
+            ? Carbon::parse($request->validate(['OriginalStart' => 'required|date'])['OriginalStart'])->toDateTimeString()
+            : null;
+
+        $store = app(CalendarAttachmentFiles::class);
+        foreach (array_merge($files, array_values($replacements)) as $file) {
+            $store->validate($file);
+        }
+        $saved = [];
+        try {
+            foreach ($files as $key => $file) {
+                // Event creation has no ID until the transaction starts. Track uploads before that transaction.
+                $saved[] = $store->store($file, $id ?? 0) + ['description' => $newDescriptions[$key] ?? null];
+            }
+            foreach ($replacements as $attachmentId => $file) {
+                $saved[] = $store->store($file, $id) + ['replaces' => $attachmentId];
+            }
+            [$response, $eventId] = DB::transaction(function () use ($request, $id, $originalStart, $saved, $removedIds, $replacementDescriptions, $editedDescriptions) {
+                $response = match (true) {
+                    $id === null => $this->store($request),
+                    $originalStart !== null => $this->updateOccurrence($request, $id),
+                    default => $this->update($request, $id),
+                };
+                $data = $response->getData(true);
+                if (!$response->isSuccessful() || empty($data['success'])) {
+                    throw new HttpResponseException($response);
+                }
+                $eventId = $id ?? (int) ($data['eventId'] ?? 0);
+                abort_if($eventId < 1, 422, 'رویداد ذخیره نشد.');
+                $descriptions = [];
+                if ($removedIds) {
+                    $deactivated = DB::select(
+                        'EXEC dbo.sp_Calendar_DeactivateEventAttachments @EventID = ?, @UserID = ?, @AttachmentIDs = ?, @OriginalStart = ?',
+                        [$eventId, Auth::id(), json_encode(array_values($removedIds), JSON_THROW_ON_ERROR), $originalStart]
+                    );
+                    AttachmentBatch::requireSuccess($deactivated[0] ?? null);
+                    $descriptions = array_column($deactivated, 'Description', 'AttachmentID');
+                }
+                foreach ($saved as $file) {
+                    $description = $file['description'] ?? null;
+                    if (isset($file['replaces'])) {
+                        $replacedId = $file['replaces'];
+                        $description = array_key_exists($replacedId, $replacementDescriptions)
+                            ? $replacementDescriptions[$replacedId] : ($descriptions[$replacedId] ?? null);
+                    }
+                    $this->recordEventAttachment($eventId, $file, $description, $originalStart);
+                }
+                if ($editedDescriptions) {
+                    $attachments = collect($this->eventAttachments($eventId, $originalStart))->keyBy('CalendarEventAttachmentID');
+                    foreach ($editedDescriptions as $attachmentId => $description) {
+                        $attachment = $attachments->get($attachmentId);
+                        $attachmentScope = isset($attachment->OriginalStart) ? Carbon::parse($attachment->OriginalStart)->toDateTimeString() : null;
+                        abort_unless($attachment && $attachmentScope === $originalStart, 422,
+                            'برای ویرایش توضیح، محدودهٔ همان پیوست را انتخاب کنید.');
+                        $result = DB::selectOne(
+                            'EXEC dbo.sp_Calendar_UpdateEventAttachmentDescription @CalendarEventAttachmentID = ?, @EventID = ?, @Description = ?, @UserID = ?, @OriginalStart = ?',
+                            [$attachmentId, $eventId, $description, Auth::id(), $originalStart]
+                        );
+                        AttachmentBatch::requireSuccess($result, 'editedDescriptions');
+                    }
+                }
+
+                return [$response, $eventId];
+            });
+        } catch (\Throwable $error) {
+            AttachmentBatch::discard($saved);
+            throw $error;
+        }
+
+        if ($saved) {
+            $this->notifyActivity($eventId, 'ATTACHMENT', count($saved) . ' فایل');
+        }
+
+        return $response;
     }
 
     /** GET /calendar/event-attachments/{attachmentId}/download — فقط با دسترسیِ مشاهدهٔ جزئیاتِ همان رویداد؛ همیشه attachment */
@@ -845,6 +1027,11 @@ class CalendarController extends Controller
     // ================= CRUD رویداد =================
 
     public function store(Request $request)
+    {
+        return DB::transaction(fn () => $this->storeEvent($request));
+    }
+
+    private function storeEvent(Request $request)
     {
         $this->authorizeCalendar('CALENDAR_CREATE');
         $validated = $this->validateEvent($request);
@@ -988,6 +1175,11 @@ class CalendarController extends Controller
     }
 
     public function update(Request $request, int $id)
+    {
+        return DB::transaction(fn () => $this->updateEvent($request, $id));
+    }
+
+    private function updateEvent(Request $request, int $id)
     {
         $this->authorizeCalendar('CALENDAR_EDIT');
         $this->requireCalendarManagedEvent($id);
@@ -1704,6 +1896,11 @@ class CalendarController extends Controller
                 ->pluck('DisplayName')->filter()->unique()->values()->all();
             $event->LinkedPartyNames = $canViewCrm
                 ? $links->where('LinkType', 'PARTY')->pluck('DisplayName')->filter()->unique()->values()->all()
+                : [];
+            $event->LinkedPersonNames = $canViewCrm
+                ? $links->where('LinkType', 'PERSON')
+                    ->map(fn ($link) => CrmPersonLabel::format($link->DisplayName, $link->PersonTitleName ?? null))
+                    ->filter()->unique()->values()->all()
                 : [];
         }
 

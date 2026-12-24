@@ -3,6 +3,8 @@ import { Form, Select, Spin } from 'antd';
 import { ApartmentOutlined, ProjectOutlined, TeamOutlined } from '@ant-design/icons';
 import { toBool } from '../../Utils/bool';
 import { normalizeForSearch } from '../../Utils/persianSearch';
+import { formatCrmPersonName } from '../../Utils/crmPersonName';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 
 /** ارتباطِ رویداد (پچِ ۱۳۸) — برگشتی از GET /calendar/events/{id} */
 export interface EventLink {
@@ -14,8 +16,8 @@ export interface EventLink {
 
 type Option = { value: number; label: string };
 
-/** جست‌وجویِ راه‌دور (با تأخیرِ کوتاه) در فهرستِ طرف‌حساب‌ها یا افرادِ مرتبط — همان Endpointهایِ CRM */
-export function useCrmSearch(url: string, idKey: 'PartyID' | 'PersonID', enabled: boolean) {
+/** جست‌وجوی افراد مرتبط در فهرست CRM */
+function useCrmPersonSearch(enabled: boolean) {
     const [options, setOptions] = useState<Option[]>([]);
     const [loading, setLoading] = useState(false);
     const timer = useRef<number | undefined>(undefined);
@@ -25,12 +27,14 @@ export function useCrmSearch(url: string, idKey: 'PartyID' | 'PersonID', enabled
         timer.current = window.setTimeout(async () => {
             setLoading(true);
             try {
-                const res = await fetch(`${url}?isActive=1${q.trim() ? `&search=${encodeURIComponent(q.trim())}` : ''}`, {
+                const res = await fetch(`/crm/persons?isActive=1${q.trim() ? `&search=${encodeURIComponent(q.trim())}` : ''}`, {
                     headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
                     credentials: 'same-origin',
                 });
                 const data = res.ok ? await res.json() : { items: [] };
-                const found: Option[] = (data.items || []).slice(0, 50).map((r: any) => ({ value: Number(r[idKey]), label: String(r.DisplayName || r[idKey]) }));
+                const found: Option[] = (data.items || []).slice(0, 50).map((row: {
+                    PersonID: number | string; DisplayName?: string | null; TitleName?: string | null;
+                }) => ({ value: Number(row.PersonID), label: formatCrmPersonName(row.DisplayName, row.TitleName) || String(row.PersonID) }));
                 // گزینه‌هایِ انتخاب‌شده (برچسب) حفظ می‌شوند
                 setOptions((prev) => [...prev.filter((p) => !found.some((f) => f.value === p.value)), ...found]);
             } finally {
@@ -48,8 +52,7 @@ export function useCrmSearch(url: string, idKey: 'PartyID' | 'PersonID', enabled
 export default function EventLinksFields({ open, canLinkCrm, links }: { open: boolean; canLinkCrm: boolean; links: EventLink[] }) {
     const [projects, setProjects] = useState<Option[]>([]);
     const [projectsLoading, setProjectsLoading] = useState(false);
-    const parties = useCrmSearch('/crm/parties-list', 'PartyID', canLinkCrm);
-    const persons = useCrmSearch('/crm/persons', 'PersonID', canLinkCrm);
+    const persons = useCrmPersonSearch(canLinkCrm);
     const selectedParties = Form.useWatch<number[]>('LinkedPartyIDs');
     const partyKey = [...new Set((selectedParties ?? []).map(Number))].sort((a, b) => a - b).join(',');
     const [related, setRelated] = useState<{ key: string; options: Option[]; failed?: boolean }>();
@@ -69,13 +72,13 @@ export default function EventLinksFields({ open, canLinkCrm, links }: { open: bo
             if (!response.ok) throw new Error('Could not load party relations');
             const data = await response.json();
             if (!Array.isArray(data.items) || data.success === false) throw new Error('Invalid party relations response');
-            return data.items as { PersonID: number | string; PersonName: string; IsActive: unknown }[];
+            return data.items as { PersonID: number | string; PersonName: string; PersonTitleName?: string | null; IsActive: unknown }[];
         })).then((lists) => {
             const unique = new Map<number, Option>();
             for (const row of lists.flat()) {
                 if (!toBool(row.IsActive)) continue;
                 const value = Number(row.PersonID);
-                unique.set(value, { value, label: row.PersonName || String(value) });
+                unique.set(value, { value, label: formatCrmPersonName(row.PersonName, row.PersonTitleName) || String(value) });
             }
             if (!request.signal.aborted) setRelated({ key: partyKey, options: [...unique.values()] });
         }).catch(() => {
@@ -100,7 +103,6 @@ export default function EventLinksFields({ open, canLinkCrm, links }: { open: bo
     }, [open, links]);
 
     useEffect(() => {
-        parties.setOptions(links.filter((l) => l.LinkType === 'PARTY').map((l) => ({ value: l.EntityID, label: l.DisplayName || String(l.EntityID) })));
         persons.setOptions(links.filter((l) => l.LinkType === 'PERSON').map((l) => ({ value: l.EntityID, label: l.DisplayName || String(l.EntityID) })));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [links]);
@@ -115,17 +117,15 @@ export default function EventLinksFields({ open, canLinkCrm, links }: { open: bo
             {canLinkCrm ? (
                 <>
                     <Form.Item name="LinkedPartyIDs" label={<><ApartmentOutlined /> طرف‌حساب‌هایِ مرتبط</>}>
-                        <Select
+                        <PartyAutocomplete<number[]>
+                            searchUrl="/crm/party-options"
+                            selectedOptions={links.filter(link => link.LinkType === 'PARTY')
+                                .map(link => ({ value: Number(link.EntityID), label: link.DisplayName || String(link.EntityID) }))}
+                            disabled={!open}
                             mode="multiple"
                             allowClear
                             size="large"
                             placeholder="جست‌وجو و انتخابِ طرف‌حساب (اختیاری)"
-                            showSearch
-                            filterOption={false}
-                            onSearch={parties.search}
-                            onFocus={() => parties.search('')}
-                            notFoundContent={parties.loading ? <Spin size="small" /> : 'موردی پیدا نشد'}
-                            options={parties.options}
                         />
                     </Form.Item>
                     <Form.Item name="LinkedPersonIDs" label={<><TeamOutlined /> افرادِ مرتبط</>}>

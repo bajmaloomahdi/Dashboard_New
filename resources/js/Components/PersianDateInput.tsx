@@ -9,6 +9,7 @@ import {
     gregorianToJalaliDisplay,
     dateToGregorianISO,
     parseJalaliString,
+    parseServerDateTime,
 } from '../Utils/jalali';
 
 interface PersianDateInputProps {
@@ -100,7 +101,7 @@ export default function PersianDateInput({
                 }}
             >
                 <DatePicker
-                    value={value ? new Date(value) : null}
+                    value={value ? parseServerDateTime(value) : null}
                     onChange={(date: any) => {
                         onValidityChange?.(true);
                         onChange(date ? dateToGregorianISO(date.toDate()) : null);

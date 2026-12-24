@@ -18,6 +18,8 @@ use Inertia\Inertia;
 
 class ProjectsController extends Controller
 {
+    private const HIDDEN_GRID_STATUS_IDS = [3, 4]; // Completed and stopped project statuses.
+
     public function __construct(private CrmPartyService $crmParties)
     {
     }
@@ -31,6 +33,8 @@ class ProjectsController extends Controller
         $search   = $request->input('search');
         $isActive = $request->input('is_active');
         $statusId = $request->input('project_status_id');
+        $view = $request->query('view') === 'grid' ? 'grid' : 'cards';
+        $showClosed = $view === 'grid' && $request->boolean('show_closed');
 
         $projects = DB::select(
             'EXEC sp_GetProjects @SearchText = ?, @IsActive = ?, @ProjectStatusID = ?, @UserID = ?',
@@ -41,6 +45,12 @@ class ProjectsController extends Controller
                 Auth::id(),
             ]
         );
+
+        if ($view === 'grid' && ! $showClosed) {
+            $projects = array_values(array_filter($projects, static fn ($project) =>
+                ! in_array((int) $project->ProjectStatusID, self::HIDDEN_GRID_STATUS_IDS, true)
+            ));
+        }
 
         foreach ($projects as $project) {
             $project->MemberNames = collect(DB::select('EXEC sp_GetProjectMembers @ProjectID = ?', [$project->ProjectID]))
@@ -67,6 +77,8 @@ class ProjectsController extends Controller
                 'search'            => $search,
                 'is_active'         => $isActive,
                 'project_status_id' => $statusId,
+                'view'              => $view,
+                'show_closed'       => $showClosed,
             ],
         ]);
     }
@@ -264,6 +276,8 @@ class ProjectsController extends Controller
             'Comment'     => 'nullable|string',
             'attachments' => 'nullable|array',
             'attachments.*' => 'file|max:10240',
+            'descriptions' => 'sometimes|array',
+            'descriptions.*' => 'nullable|string|max:500',
         ]);
 
         $comment = $validated['Comment'] ?? null;
@@ -296,7 +310,23 @@ class ProjectsController extends Controller
                     AttachmentBatch::requireSuccess($result);
                     AttachmentBatch::commit($file['uploadId']);
                 }
-            }
+                $described = array_filter($prepared, static fn ($file) => $file['description'] !== null);
+                if ($described !== []) {
+                    $rows = DB::select('EXEC dbo.sp_GetProjectAttachmentsList @ProjectID = ?', [$id]);
+                    $idsByPath = array_column($rows, 'ProjectAttachmentID', 'FilePath');
+                    foreach ($described as $file) {
+                        $attachmentId = $idsByPath[$file['path']] ?? null;
+                        $result = $attachmentId === null ? null : DB::selectOne(
+                            'EXEC dbo.sp_UpdateProjectAttachmentDescription ?, ?, ?, ?',
+                            [$id, $attachmentId, Auth::id(), $file['description']]
+                        );
+                        throw_if((int) ($result->Updated ?? 0) !== 1, \Illuminate\Validation\ValidationException::withMessages([
+                            'descriptions' => 'ثبت توضیح ضمیمهٔ پروژه انجام نشد.',
+                        ]));
+                    }
+                }
+            },
+            $validated['descriptions'] ?? []
         );
 
         $message = $hasComment && $hasFiles
@@ -545,9 +575,11 @@ class ProjectsController extends Controller
                 $project['ResponsibleUserID'], $members->implode(','), $actor]
         );
         $this->requireProjectCreationStep($event, 'PlannedEndDate', 'ایجاد رویداد موعد پایان انجام نشد.');
+        // NULL leaves CRM links untouched. An empty string explicitly requests clearing them.
+        $partyIdsCsv = $partyIds === [] ? null : implode(',', array_unique($partyIds));
         $this->requireProjectCreationStep(DB::selectOne(
             'EXEC dbo.sp_Calendar_SetEventLinks @EventID = ?, @UserID = ?, @PartyIDs = ?, @ProjectIDs = ?',
-            [$event->NewEventID, $actor, implode(',', array_unique($partyIds)), (string) $projectId]
+            [$event->NewEventID, $actor, $partyIdsCsv, (string) $projectId]
         ), 'PlannedEndDate', 'ارتباط رویداد موعد پایان با پروژه ذخیره نشد.');
         DB::statement('EXEC dbo.sp_SyncProjectDeadlineEvent @ProjectID = ?, @ActorUserID = ?, @EventID = ?',
             [$projectId, $actor, $event->NewEventID]);
@@ -908,15 +940,12 @@ class ProjectsController extends Controller
             ], 403);
         }
 
-        $search = $request->input('search');
+        $data = $request->validate(['search' => 'nullable|string|max:200']);
+        $search = trim($data['search'] ?? '');
 
-        $parties = DB::select('EXEC sp_SearchCrmPartiesForContractor @SearchText = ?', [$search ?: null]);
-
-        // Searchِ خالی (بازشدنِ اولیهٔ Modal، قبل از تایپ) فقط ۵ طرف‌حسابِ اول را برای راهنماییِ
-        // کاربر نشان می‌دهد؛ TOP 50 فقط برایِ جست‌وجویِ واقعی (با متن) اعمال می‌شود.
-        if (!$search) {
-            $parties = array_slice($parties, 0, 5);
-        }
+        $parties = DB::select('EXEC dbo.sp_SearchCrmPartiesForContractor @SearchText = ?, @Size = ?', [
+            $search !== '' ? $search : null, $search === '' ? 5 : 50,
+        ]);
 
         return response()->json(['parties' => $parties]);
     }
@@ -1033,7 +1062,7 @@ class ProjectsController extends Controller
             try {
                 $interactionId = DB::transaction(function () use ($validated, $prepared) {
                     $actor = (int) Auth::id();
-                    $interaction = $this->crmParties->saveInteraction($validated, $actor);
+                    $interaction = $this->crmParties->saveInteraction($validated, $actor, projectContractorCreate: true);
                     $interactionId = (int) $interaction->InteractionID;
 
                     $this->crmParties->savePreparedInteractionAttachments($interactionId, $prepared, $actor);

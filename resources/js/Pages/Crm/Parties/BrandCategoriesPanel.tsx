@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { Confirmation } from '../../../Components/Confirmation';
 import PreferenceTable from '../../../Components/PreferenceTable';
 import { useEffect, useMemo, useState } from 'react';
@@ -290,16 +291,18 @@ export default function BrandCategoriesPanel({ partyId, items, canManage, canDel
 
     return (
         <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            <div style={{ marginBottom: 10 }}>
                 <Space size={6}>
                     <TagsOutlined style={{ color: THEME.primary }} />
                     <Text strong>اطلاعات تحلیلی برندها</Text>
                 </Space>
-                {canManage && <Button type="primary" icon={<PlusOutlined />} disabled={formOpen || (existingBrandsOnly && !activeBrands.length)} onClick={() => {
-                    setDraft(emptyDraft());
-                    setError(null);
-                    setCreating(true);
-                }}>افزودن اطلاعات تحلیلی</Button>}
+                {canManage && <PartyTabActions style={{ marginTop: 8 }}>
+                    <Button type="primary" icon={<PlusOutlined />} disabled={formOpen || (existingBrandsOnly && !activeBrands.length)} onClick={() => {
+                        setDraft(emptyDraft());
+                        setError(null);
+                        setCreating(true);
+                    }}>افزودن اطلاعات تحلیلی</Button>
+                </PartyTabActions>}
             </div>
             <Text type="secondary" style={{ display: 'block', marginBottom: 10 }}>دسته‌بندی، سهم بازار و سوابق همکاری برند{existingBrandsOnly && !activeBrands.length ? " — ابتدا ارتباط برند را در بخش بالا ثبت کنید." : ""}</Text>
 

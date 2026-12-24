@@ -134,11 +134,12 @@ class PushDispatcher
         $retry = false;
         $retryAfter = null;
         $lastError = null;
+        $recheckReminder = in_array((string) $row->SourceType, ['REMINDER', 'SNOOZE'], true);
 
         foreach ($targets as $t) {
-            if ($isCrmFollowUp) {
+            if ($recheckReminder) {
                 $validity = $this->store->checkOutbox($id, $worker)->Validity;
-                if ($validity === 'OK' && !$this->store->canViewCrmFollowUp((int) $row->UserID)) {
+                if ($validity === 'OK' && $isCrmFollowUp && !$this->store->canViewCrmFollowUp((int) $row->UserID)) {
                     $validity = 'SKIPPED_INVALID';
                 }
                 if ($validity !== 'OK') {

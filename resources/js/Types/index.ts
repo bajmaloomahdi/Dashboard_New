@@ -36,6 +36,7 @@ export interface CalendarEvent {
     AttendeeNames?: string[];
     LinkedProjectNames?: string[];
     LinkedPartyNames?: string[];
+    LinkedPersonNames?: string[];
     EventID: number;
     OccurrenceKey: string;
     OriginalOccurrenceStart?: string;
@@ -54,6 +55,8 @@ export interface CalendarEvent {
     RecurrenceWeekDays?: string | null;
     CreatedByUserID: number;
     CreatorName: string;
+    Date_InsertFirst?: string | null;
+    CreatedByFullName?: string | null;
     OwnerUserID: number;
     OwnerName: string;
     OrganizationalUnitID: number | null;

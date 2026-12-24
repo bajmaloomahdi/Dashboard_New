@@ -372,6 +372,8 @@ class CrmMasterDataService
             'parentCategoryId'  => $input['parentCategoryId'] ?? null,
             'displayName'       => $displayName,
             'sortOrder'         => $input['sortOrder'] ?? 0,
+            'showInShopAndVisitor' => isset($input['showInShopAndVisitor']) ? (int) $input['showInShopAndVisitor'] : null,
+            'expectedVersion' => $input['expectedVersion'] ?? null,
             'userId'            => $userId,
         ]);
     }

@@ -7,6 +7,7 @@ import {
     Typography,
     Progress,
     Descriptions,
+    Dropdown,
     Select,
     Popconfirm,
     message,
@@ -28,6 +29,7 @@ import { router, useForm, usePage } from '@inertiajs/react';
 import MainLayout from '../../Layouts/MainLayout';
 import DataGrid from '../../Components/DataGrid';
 import PageHeader from '../../Components/PageHeader';
+import { GridThemeBoundary } from '../../Components/GridTheme';
 import ProjectFormModal from './ProjectFormModal';
 import ChipTabs from '../../Components/ChipTabs';
 import ProjectMembersModal from './ProjectMembersModal';
@@ -40,6 +42,7 @@ import ProjectEventsTab from './ProjectEventsTab';
 import { THEME, STYLES } from '../../theme';
 import { gregorianToJalaliDisplay, gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
 import DueDateBadge from '../../Components/DueDateBadge';
+import { WILL_NOT_DO_STATUS } from '../../Utils/taskStatus';
 import { getUserDisplayName } from '../../Utils/userHelpers';
 import { toBool } from '../../Utils/bool';
 import type { ColumnsType } from 'antd/es/table';
@@ -166,6 +169,7 @@ export default function ProjectShow() {
     const [selectedParent, setSelectedParent] = useState<string>();
     const [savingRelation, setSavingRelation] = useState(false);
     const [eventCount, setEventCount] = useState<number | null>(null);
+    const [interactionRevision, setInteractionRevision] = useState(0);
     const [commentsAndAttachmentsCount, setCommentsAndAttachmentsCount] = useState<number | null>(null);
     const [now, setNow] = useState(Date.now);
     const [statusFormOpen, setStatusFormOpen] = useState(false);
@@ -302,7 +306,11 @@ export default function ProjectShow() {
             key: 'MessageStatusName',
             width: 130,
             align: 'center',
-            render: (name: string | null) => (name ? <Tag color="cyan" style={{ borderRadius: 6 }}>{name}</Tag> : '—'),
+            filters: [...new Set(tasks.flatMap(({ MessageStatusName }) => MessageStatusName ? [MessageStatusName] : []))]
+                .map((name) => ({ text: name, value: name })),
+            filterSearch: true,
+            onFilter: (value, task) => task.MessageStatusName === value,
+            render: (name: string | null) => (name ? <Tag color={name === WILL_NOT_DO_STATUS ? 'default' : 'cyan'} style={{ borderRadius: 6 }}>{name}</Tag> : '—'),
         },
         {
             title: 'مهلت اجرا',
@@ -310,7 +318,7 @@ export default function ProjectShow() {
             key: 'DueDate',
             width: 170,
             align: 'center',
-            render: (d: string | null) => <DueDateBadge value={d} />,
+            render: (d: string | null, task) => <DueDateBadge value={d} showRelative={task.MessageStatusName !== WILL_NOT_DO_STATUS} />,
         },
         {
             title: 'تاریخ ایجاد',
@@ -674,7 +682,23 @@ export default function ProjectShow() {
             )}
 
             <div hidden={activeTab !== 'events'}>
-                <ProjectEventsTab key={project.ProjectID} projectId={Number(project.ProjectID)} currentUserId={Number(currentUserId)} permissions={calendarPermissions || []} onCount={setEventCount} />
+                <GridThemeBoundary>
+                    <ProjectEventsTab
+                        key={project.ProjectID} projectId={Number(project.ProjectID)} currentUserId={currentUserId}
+                        permissions={calendarPermissions || []} onCount={setEventCount} interactionRevision={interactionRevision}
+                        interactionAction={isResponsible && activeContractors.length > 0 && (
+                            <Dropdown trigger={['click']} menu={{
+                                items: activeContractors.map(contractor => ({
+                                    key: String(contractor.PartyID),
+                                    label: contractor.OfficialName || `طرف‌حسابِ #${contractor.PartyID}`,
+                                })),
+                                onClick: ({ key }) => setInteractionModalFor(activeContractors.find(contractor => String(contractor.PartyID) === key) ?? null),
+                            }}>
+                                <Button type="primary">افزودن تعامل پیمانکار</Button>
+                            </Dropdown>
+                        )}
+                    />
+                </GridThemeBoundary>
             </div>
             <div hidden={activeTab !== 'comments'}>
                 <ProjectComments key={project.ProjectID} projectId={project.ProjectID} currentUserId={currentUserId} onCount={setCommentsAndAttachmentsCount} />
@@ -699,6 +723,7 @@ export default function ProjectShow() {
                 <ProjectContractorInteractionModal
                     open={!!interactionModalFor}
                     onClose={() => setInteractionModalFor(null)}
+                    onSaved={() => setInteractionRevision(revision => revision + 1)}
                     projectId={project.ProjectID}
                     projectTitle={project.ProjectTitle}
                     partyId={interactionModalFor.PartyID}

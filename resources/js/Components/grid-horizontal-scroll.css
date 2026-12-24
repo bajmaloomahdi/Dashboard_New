@@ -1,0 +1,30 @@
+.raga-grid-scroll-root {
+    min-width: 0;
+}
+
+.raga-grid-native-overflow {
+    overflow-x: auto;
+}
+
+.raga-grid-top-scroll {
+    box-sizing: content-box;
+    min-block-size: 14px;
+    margin-right: auto;
+    margin-block-end: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: var(--grid-scroll-thumb) var(--grid-scroll-track);
+    background-color: var(--grid-scroll-track);
+    border-radius: 4px;
+    touch-action: pan-x;
+}
+
+.raga-grid-top-scroll:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+}
+
+.raga-grid-top-scroll-track {
+    block-size: 1px;
+}

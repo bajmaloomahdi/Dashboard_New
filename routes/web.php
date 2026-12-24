@@ -92,6 +92,7 @@ Route::prefix('visitor')->name('visitor.')->middleware('auth')->controller(Visit
     Route::get('/customers', 'customers')->name('customers');
     Route::get('/customers/recent', 'recentCustomers')->name('customers.recent');
     Route::get('/orders', 'history')->name('orders');
+    Route::get('/orders/seller-options', 'historySellerOptions')->name('orders.seller-options');
     Route::get('/orders/purchases', 'recentPurchases')->name('orders.purchases');
     Route::get('/orders/{order}/repeat', 'repeatOrder')->whereNumber('order')->name('orders.repeat');
     Route::get('/notifications', 'notifications')->name('notifications');
@@ -147,6 +148,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/confirm', 'confirmCheckout')->name('commerce.checkout.confirm');
     });
     Route::get('/commerce/received-orders', [ShopController::class, 'receivedOrders'])->name('commerce.received-orders');
+    Route::get('/commerce/received-orders/party-options', [ShopController::class, 'receivedOrderPartyOptions'])->name('commerce.received-orders.party-options');
     Route::get('/commerce/received-orders/{order}', [ReceivedOrderStatusController::class, 'show'])
         ->where('order', '[1-9][0-9]{0,18}')->name('commerce.received-orders.show');
     Route::patch('/commerce/received-orders/{order}/status', [ReceivedOrderStatusController::class, 'update'])
@@ -213,6 +215,7 @@ Route::middleware('auth')->group(function () {
         Route::put('/{product}/packaging', 'packaging')->whereNumber('product');
         Route::post('/{product}/files', 'upload')->whereNumber('product');
         Route::get('/{product}/files/{file}', 'download')->whereNumber(['product', 'file']);
+        Route::put('/{product}/files/{file}/description', 'updateFileDescription')->whereNumber(['product', 'file']);
         Route::delete('/{product}/files/{file}', 'removeFile')->whereNumber(['product', 'file']);
         Route::put('/{product}/images/order', 'imageOrder')->whereNumber('product');
         Route::put('/{product}/shop-visibility', 'shopVisibility')->whereNumber('product');
@@ -239,9 +242,6 @@ Route::middleware('auth')->group(function () {
     Route::get('/dashboard', function () {
         $userId = Auth::id();
 
-        $result = DB::select('EXEC sp_GetUnreadNotificationsCount @UserID = ?', [$userId]);
-        $unreadCount = (int) ($result[0]->UnreadCount ?? 0);
-
         $homeTabs     = DB::select('EXEC sp_GetUserHomeTabs @UserID = ?', [$userId]);
         $homeTabItems = DB::select('EXEC sp_GetUserHomeTabItems @UserID = ?', [$userId]);
         $messageStats = DB::select('EXEC sp_GetUserMessagePriorityStats @UserID = ?', [$userId]);
@@ -255,7 +255,6 @@ Route::middleware('auth')->group(function () {
         $canViewCalendar = (bool) ($calPerm[0]->HasPermission ?? 0);
 
         return Inertia::render('Dashboard', [
-            'unreadCount'          => $unreadCount,
             'homeTabs'             => $homeTabs,
             'homeTabItems'         => $homeTabItems,
             'messagePriorityStats' => $messageStats,
@@ -391,6 +390,10 @@ Route::middleware('auth')->group(function () {
     Route::post('messages/{id}/copy', [MessageController::class, 'addCopy'])->name('messages.copy');
     Route::get('messages/{id}/attachments/{attachmentId}', [MessageController::class, 'downloadAttachment'])->name('messages.attachments.show');
     Route::get('messages/{id}/comments/{commentId}/attachments/{attachmentId}', [MessageController::class, 'downloadCommentAttachment'])->name('messages.comment-attachments.show');
+    Route::put('messages/{id}/attachments/{attachmentId}/description', [MessageController::class, 'updateAttachmentDescription'])
+        ->whereNumber(['id', 'attachmentId'])->name('messages.attachments.description');
+    Route::put('messages/{id}/comments/{commentId}/attachments/{attachmentId}/description', [MessageController::class, 'updateCommentAttachmentDescription'])
+        ->whereNumber(['id', 'commentId', 'attachmentId'])->name('messages.comment-attachments.description');
 
     // Web Push — اشتراکِ دستگاه‌هایِ خودِ کاربر (اعلان در زمانِ بسته‌بودنِ برنامه)
     Route::get('push/config', [\App\Http\Controllers\PushSubscriptionController::class, 'config'])->name('push.config');
@@ -497,6 +500,7 @@ Route::middleware('auth')->group(function () {
     // رویدادها
     Route::get('/calendar/events/{id}', [CalendarController::class, 'show'])->name('calendar.events.show');
     Route::post('/calendar/events', [CalendarController::class, 'store'])->name('calendar.events.store');
+    Route::post('/calendar/events/save-with-attachments/{id?}', [CalendarController::class, 'saveWithAttachments'])->whereNumber('id');
     Route::put('/calendar/events/{id}/occurrence', [CalendarController::class, 'updateOccurrence'])->whereNumber('id');
     Route::put('/calendar/events/{id}', [CalendarController::class, 'update'])->name('calendar.events.update');
     // جابه‌جایی/تغییرِ مدت با Drag & Drop — فقط شروع و پایان
@@ -719,6 +723,7 @@ Route::middleware('auth')->group(function () {
         // ───────────────── فازِ ۲: طرف‌حساب و موجودیت‌هایِ وابسته ─────────────────
         Route::get('parties', [CrmPartyController::class, 'page'])->name('parties.page');
         Route::get('parties-list', [CrmPartyController::class, 'index'])->name('parties.index');
+        Route::get('party-options', [CrmPartyController::class, 'options'])->name('parties.options');
         Route::get('history/{entityType}/{entityId}', [\App\Http\Controllers\Crm\CrmRecordHistoryController::class, 'index'])
             ->whereIn('entityType', ['party', 'person'])->whereNumber('entityId');
         Route::get('parties/{partyId}', [CrmPartyController::class, 'show'])->whereNumber('partyId')->name('parties.show');
@@ -740,6 +745,8 @@ Route::middleware('auth')->group(function () {
 
         Route::get('interactions', [CrmInteractionController::class, 'index'])->name('interactions.index'); // ?partyId=&type=&status=&projectId=
         Route::post('interactions', [CrmInteractionController::class, 'store'])->name('interactions.store');
+        Route::get('parties/{partyId}/related-person-options', [CrmInteractionController::class, 'relatedPersonOptions'])
+            ->whereNumber('partyId')->name('interactions.related-person-options');
         Route::get('parties/{partyId}/projects', [CrmInteractionController::class, 'projectsForParty'])
             ->whereNumber('partyId')->name('parties.projects');
         Route::post('interactions/{interactionId}/status', [CrmInteractionController::class, 'setStatus'])
@@ -778,6 +785,9 @@ Route::middleware('auth')->group(function () {
         Route::post('parties/{partyId}/purchase-policy', [CrmPartyController::class, 'saveCustomerPurchasePolicy'])->whereNumber('partyId');
         Route::get('parties/{partyId}/agent-category-policy', [CrmPartyController::class, 'commercialAgentCategoryPolicy'])->whereNumber('partyId');
         Route::post('parties/{partyId}/agent-category-policy', [CrmPartyController::class, 'saveCommercialAgentCategoryPolicy'])->whereNumber('partyId');
+        Route::get('parties/{partyId}/supplier-category-policy', [CrmPartyController::class, 'supplierCategoryPolicy'])->whereNumber('partyId');
+        Route::post('parties/{partyId}/supplier-category-policy/preview', [CrmPartyController::class, 'previewSupplierCategoryPolicy'])->whereNumber('partyId');
+        Route::post('parties/{partyId}/supplier-category-policy', [CrmPartyController::class, 'saveSupplierCategoryPolicy'])->whereNumber('partyId');
         Route::post('party-brand-categories', [CrmPartyController::class, 'brandCategoriesStore'])->name('party-brand-categories.store');
         Route::post('party-brand-categories/{partyBrandCategoryId}/toggle', [CrmPartyController::class, 'brandCategoriesToggle'])
             ->whereNumber('partyBrandCategoryId')->name('party-brand-categories.toggle');
@@ -835,6 +845,7 @@ Route::middleware('auth')->group(function () {
         Route::get('persons-page', [CrmPersonController::class, 'page'])->name('persons.page');
         Route::get('persons', [CrmPersonController::class, 'index'])->name('persons.index'); // ?search=
         Route::get('persons/{personId}', [CrmPersonController::class, 'show'])->whereNumber('personId')->name('persons.show');
+        Route::get('persons/{personId}/party-options', [CrmPersonController::class, 'partyOptions'])->whereNumber('personId')->name('persons.party-options');
         Route::post('persons', [CrmPersonController::class, 'store'])->name('persons.store');
         Route::post('persons/{personId}/toggle', [CrmPersonController::class, 'toggleActive'])
             ->whereNumber('personId')->name('persons.toggle');

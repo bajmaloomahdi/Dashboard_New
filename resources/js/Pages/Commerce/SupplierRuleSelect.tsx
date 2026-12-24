@@ -1,20 +1,21 @@
-import { Select } from 'antd';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 
 export type RuleSupplier = { SupplierPartyID: number; Name: string };
 
-export default function SupplierRuleSelect({ value = [], onChange, suppliers, saved = [] }: {
+export default function SupplierRuleSelect({ value = [], onChange, searchUrl, saved = [] }: {
     value?: number[];
     onChange?: (value: number[]) => void;
-    suppliers: RuleSupplier[];
+    searchUrl: string;
     saved?: RuleSupplier[];
 }) {
-    const available = new Map<number, string>();
-    for (const supplier of [...suppliers, ...saved.filter((supplier) => value.includes(Number(supplier.SupplierPartyID)))]) {
-        const id = Number(supplier.SupplierPartyID);
-        if (!available.has(id)) available.set(id, supplier.Name);
-    }
-    return <Select mode="multiple" allowClear showSearch optionFilterProp="label"
+    return <PartyAutocomplete<number[]> mode="multiple" allowClear searchUrl={searchUrl}
         aria-label="تأمین‌کنندگان" placeholder="همه تأمین‌کنندگان" maxCount={100}
         value={value} onChange={(ids: number[]) => onChange?.(ids.includes(0) ? [] : ids)}
-        options={[{ value: 0, label: 'همه تأمین‌کنندگان' }, ...Array.from(available, ([id, label]) => ({ value: id, label }))]} />;
+        selectedOptions={saved.map(supplier => ({ value: Number(supplier.SupplierPartyID), label: supplier.Name }))}
+        fixedOptions={[{ value: 0, label: 'همه تأمین‌کنندگان' }]} />;
+}
+
+export function supplierSelectionForSave(values: number[], saved: RuleSupplier[], editing: boolean) {
+    return editing && values.length === saved.length &&
+        saved.every(supplier => values.includes(Number(supplier.SupplierPartyID))) ? undefined : values;
 }

@@ -1,16 +1,15 @@
-import { Badge, Empty } from 'antd';
+import { Badge, Empty, theme } from 'antd';
 import { BellOutlined, LockOutlined, SyncOutlined } from '@ant-design/icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import type { CalendarEvent } from '../../Types';
 import {
     WEEKDAY_LABELS_FA,
-    buildMonthGrid,
     buildWeekDays,
-    jalaliDayNumber,
-    type JalaliCell,
 } from '../../Utils/jalaliCalendar';
-import { gregorianToJalaliDisplay, toEnglishDigits } from '../../Utils/jalali';
+import { toEnglishDigits } from '../../Utils/jalali';
+import CalendarDateLabel from './CalendarDateLabel';
+import { calendarDayNumber, calendarMonthCells, calendarNumericDate, type CalendarCell, type CalendarDisplay } from './calendarDisplay';
 import { THEME } from '../../theme';
 import { EventStatusIcon, eventStatusLabel } from './EventStatusIcon';
 import WeekdayName from './WeekdayName';
@@ -37,6 +36,7 @@ import {
 type GridView = Exclude<ViewMode, 'agenda'>;
 
 interface CalendarGridProps {
+    calendarDisplay: CalendarDisplay;
     view: GridView;
     referenceDate: Date;
     events: CalendarEvent[];
@@ -179,6 +179,7 @@ function dayCellAt(x: number, y: number): HTMLElement | null {
 }
 
 function EventBar({
+    calendarDisplay,
     seg,
     row,
     colOffset,
@@ -188,6 +189,7 @@ function EventBar({
     dragging,
     blockReason,
 }: {
+    calendarDisplay: CalendarDisplay;
     seg: BarSegment;
     row: number;
     colOffset: number;
@@ -198,7 +200,8 @@ function EventBar({
     blockReason: string | null;
 }) {
     const event = seg.event;
-    const range = `${gregorianToJalaliDisplay(parseDT(event.StartDateTime))} تا ${gregorianToJalaliDisplay(parseDT(event.EndDateTime))}`;
+    const formatRange = (mode: CalendarDisplay) => `${calendarNumericDate(parseDT(event.StartDateTime), mode)} تا ${calendarNumericDate(parseDT(event.EndDateTime), mode)}`;
+    const range = calendarDisplay === 'both' ? `${formatRange('jalali')} · ${formatRange('gregorian')}` : formatRange(calendarDisplay);
     return (
         <div
             className={`cal-bar${dragging ? ' is-dragging' : ''}${draggable ? ' is-draggable' : ''}${isPendingInvite(event) ? ' is-pending' : ''}${seg.contStart ? ' is-cont-start' : ''}${seg.contEnd ? ' is-cont-end' : ''}${isCancelled(event) ? ' is-cancelled' : ''}`}
@@ -311,7 +314,7 @@ function EventChip({
 }
 
 export default function CalendarGrid(props: CalendarGridProps) {
-    const { view, referenceDate, events, workWeek, isMobile, dragBlockReason, onSelectSlot, onSelectEvent, onOpenDay, onMoveEvent } = props;
+    const { calendarDisplay, view, referenceDate, events, workWeek, isMobile, dragBlockReason, onSelectSlot, onSelectEvent, onOpenDay, onMoveEvent } = props;
 
     const [drag, setDrag] = useState<DragState | null>(null);
     const dragRef = useRef<DragState | null>(null);
@@ -463,23 +466,25 @@ export default function CalendarGrid(props: CalendarGridProps) {
         return <Empty description="رویدادی برای نمایش وجود ندارد" />;
     }
 
-    const shared = { events: displayEvents, draggingKey, dragBlockReason, beginDrag, onEventClick: handleEventClick, onSelectSlot, onOpenDay, isMobile };
+    const shared = { calendarDisplay, events: displayEvents, draggingKey, dragBlockReason, beginDrag, onEventClick: handleEventClick, onSelectSlot, onOpenDay, isMobile };
 
     if (view === 'month') {
         return <MonthView referenceDate={referenceDate} {...shared} />;
     }
 
-    let days: JalaliCell[];
+    let days: CalendarCell[];
     if (view === 'day') {
-        days = [{ date: startOfDay(referenceDate), jalaliDay: jalaliDayNumber(referenceDate), isCurrentMonth: true, isToday: sameDay(referenceDate, new Date()) }];
+        days = [{ date: startOfDay(referenceDate), isCurrentMonth: true, isToday: sameDay(referenceDate, new Date()) }];
     } else {
         days = buildWeekDays(referenceDate);
-        if (view === 'workweek') days = days.filter((d) => workWeek.days.includes(jalaliWeekIndex(d.date)));
+        const workDays = days.filter((d) => workWeek.days.includes(jalaliWeekIndex(d.date)));
+        if (workDays.length) days = workDays;
     }
     return <TimeGridView key={view} days={days} workWeek={workWeek} {...shared} />;
 }
 
 interface SharedViewProps {
+    calendarDisplay: CalendarDisplay;
     events: CalendarEvent[];
     draggingKey: string | null;
     dragBlockReason: (ev: CalendarEvent) => string | null;
@@ -490,10 +495,20 @@ interface SharedViewProps {
     isMobile: boolean;
 }
 
-function MonthView({ referenceDate, events, draggingKey, dragBlockReason, beginDrag, onEventClick, onSelectSlot, onOpenDay, isMobile }: SharedViewProps & { referenceDate: Date }) {
-    const cells = useMemo(() => buildMonthGrid(referenceDate), [referenceDate]);
+function DayNumber({ date, calendarDisplay, today = false }: { date: Date; calendarDisplay: CalendarDisplay; today?: boolean }) {
+    const primary = toFa(calendarDayNumber(date, calendarDisplay));
+    return (
+        <CalendarDateLabel secondary={calendarDisplay === 'both' ? toFa(date.getDate()) : undefined}>
+            {today ? <Badge count={primary} color={THEME.primary} /> : primary}
+        </CalendarDateLabel>
+    );
+}
+
+function MonthView({ calendarDisplay, referenceDate, events, draggingKey, dragBlockReason, beginDrag, onEventClick, onSelectSlot, onOpenDay, isMobile }: SharedViewProps & { referenceDate: Date }) {
+    const cells = useMemo(() => calendarMonthCells(referenceDate, calendarDisplay), [referenceDate, calendarDisplay]);
     const weeks = useMemo(() => Array.from({ length: Math.ceil(cells.length / 7) }, (_, i) => cells.slice(i * 7, i * 7 + 7)), [cells]);
     const maxVisible = isMobile ? 2 : 3;
+    const dayLabelHeight = calendarDisplay === 'both' ? 36 : MONTH_DAYNUM_ROW;
 
     return (
         <div className="cal-month-grid">
@@ -512,7 +527,7 @@ function MonthView({ referenceDate, events, draggingKey, dragBlockReason, beginD
                     <div
                         key={week[0].date.toISOString()}
                         className="cal-month-week"
-                        style={{ gridTemplateRows: `${MONTH_DAYNUM_ROW}px ${lanes ? `repeat(${lanes}, ${BAR_ROW}px) ` : ''}auto` }}
+                        style={{ gridTemplateRows: `${dayLabelHeight}px ${lanes ? `repeat(${lanes}, ${BAR_ROW}px) ` : ''}auto` }}
                     >
                         {week.map((cell, ci) => {
                             const dayEvents = sortEvents(eventsForDay(events, cell.date).filter((ev) => !isSpanning(ev)));
@@ -534,7 +549,7 @@ function MonthView({ referenceDate, events, draggingKey, dragBlockReason, beginD
                                         }}
                                         title="نمایِ روز"
                                     >
-                                        {cell.isToday ? <Badge count={toFa(cell.jalaliDay)} color={THEME.primary} /> : toFa(cell.jalaliDay)}
+                                        <DayNumber date={cell.date} calendarDisplay={calendarDisplay} today={cell.isToday} />
                                     </div>
                                     {lanes > 0 && <div style={{ height: lanes * BAR_ROW, flex: 'none' }} />}
                                     <div className="cal-month-cell-events">
@@ -571,6 +586,7 @@ function MonthView({ referenceDate, events, draggingKey, dragBlockReason, beginD
                             const reason = dragBlockReason(seg.event);
                             return (
                                 <EventBar
+                                    calendarDisplay={calendarDisplay}
                                     key={`${seg.event.OccurrenceKey}-${seg.startCol}`}
                                     seg={seg}
                                     row={seg.lane + 2}
@@ -592,6 +608,7 @@ function MonthView({ referenceDate, events, draggingKey, dragBlockReason, beginD
 }
 
 function TimeGridView({
+    calendarDisplay,
     days,
     workWeek,
     events,
@@ -602,7 +619,7 @@ function TimeGridView({
     onSelectSlot,
     onOpenDay,
     isMobile,
-}: SharedViewProps & { days: JalaliCell[]; workWeek: WorkWeekSettings }) {
+}: SharedViewProps & { days: CalendarCell[]; workWeek: WorkWeekSettings }) {
     const hours = Array.from({ length: 24 }, (_, i) => i);
     const bodyRef = useRef<HTMLDivElement>(null);
     const [now, setNow] = useState(new Date());
@@ -638,7 +655,7 @@ function TimeGridView({
                         <div className="cal-timegrid-weekday">
                             <WeekdayName index={jalaliWeekIndex(day.date)} />
                         </div>
-                        <div className="cal-timegrid-daynum">{toFa(jalaliDayNumber(day.date))}</div>
+                        <div className="cal-timegrid-daynum"><DayNumber date={day.date} calendarDisplay={calendarDisplay} /></div>
                     </div>
                 ))}
             </div>
@@ -680,6 +697,7 @@ function TimeGridView({
                     const reason = dragBlockReason(seg.event);
                     return (
                         <EventBar
+                            calendarDisplay={calendarDisplay}
                             key={`${seg.event.OccurrenceKey}-${seg.startCol}`}
                             seg={seg}
                             row={seg.lane + 1}
@@ -801,6 +819,7 @@ function TimeGridView({
 }
 
 function GridStyles() {
+    const { token } = theme.useToken();
     return (
         <style>{`
             .cal-chip {
@@ -902,6 +921,13 @@ function GridStyles() {
             .cal-block-time { font-size: 11px; opacity: 0.9; white-space: nowrap; }
             .cal-block-resize { position: absolute; inset-inline: 0; bottom: 0; height: 7px; cursor: ns-resize; }
             .cal-block-resize:hover { background: rgba(255,255,255,0.35); }
+            [data-grid-theme='dark'] :is(.cal-month-grid, .cal-timegrid, .cal-month-cell) { color: ${token.colorText}; background: ${token.colorBgContainer}; border-color: ${token.colorBorderSecondary}; }
+            [data-grid-theme='dark'] :is(.cal-month-head, .cal-timegrid-daylabel:not(.is-today), .cal-month-cell.is-today, .cal-timegrid-daycol.is-today) { background: #232036; color: ${token.colorText}; border-color: ${token.colorBorderSecondary}; }
+            [data-grid-theme='dark'] :is(.cal-month-cell.is-outside, .cal-timegrid-hour-row.is-offhours) { background-color: ${token.colorFillAlter}; color: ${token.colorTextTertiary}; }
+            [data-grid-theme='dark'] :is(.cal-month-cell:hover, .cal-month-cell-day:hover, .cal-timegrid-daylabel:not(.is-today):hover) { background: ${token.colorFillSecondary}; }
+            [data-grid-theme='dark'] :is(.cal-timegrid-hour-label, .cal-timegrid-allday-label, .cal-timegrid-daylabel:not(.is-today) .cal-timegrid-weekday) { color: ${token.colorTextSecondary}; }
+            [data-grid-theme='dark'] :is(.cal-timegrid-hour-label, .cal-timegrid-gutter, .cal-timegrid-header, .cal-timegrid-allday, .cal-timegrid-allday-cell, .cal-timegrid-daycol, .cal-timegrid-hour-row, .cal-timegrid-hour-row::after) { border-color: ${token.colorBorderSecondary}; }
+            [data-grid-theme='dark'] .cal-timegrid-hour-row { background-image: none; }
             @media (max-width: 767px) {
                 .cal-month-cell { min-height: 64px; padding: 2px; }
                 .cal-chip { font-size: 11px; padding: 0 4px; }

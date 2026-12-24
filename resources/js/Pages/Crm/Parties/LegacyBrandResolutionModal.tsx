@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Modal, Select, Space, Tag, Typography } from 'antd';
 import Table from '../../../Components/GridTable';
@@ -101,13 +102,13 @@ export default function LegacyBrandResolutionActions({ partyId, links, canManage
     if (!legacy.length) return null;
     return <Space direction="vertical" size={8} style={{ width: '100%' }}>
         <Alert type="warning" showIcon message={`${new Intl.NumberFormat('fa-IR').format(legacy.length)} ارتباط برند تعیین تکلیف نشده`} />
-        {canManage && <Space wrap>
+        {canManage && <PartyTabActions>
+            <Button type="primary" disabled={!current.length} onClick={() => setPreview(current.map(link => ({ partyBrandId: Number(link.PartyBrandID), version: link.CommercialVersion })))}>تعیین تکلیف گروهی</Button>
+            <Button onClick={() => setSelected(legacy.map(link => Number(link.PartyBrandID)))}>انتخاب همه ارتباط‌های تعیین تکلیف نشده</Button>
             <Select mode="multiple" aria-label="ارتباط‌های تعیین تکلیف نشده" placeholder="انتخاب ارتباط‌ها" value={current.map(link => Number(link.PartyBrandID))}
                 style={{ minWidth: 250 }} options={legacy.map(link => ({ value: Number(link.PartyBrandID), label: link.BrandName }))}
                 showSearch optionFilterProp="label" onChange={setSelected} />
-            <Button onClick={() => setSelected(legacy.map(link => Number(link.PartyBrandID)))}>انتخاب همه ارتباط‌های تعیین تکلیف نشده</Button>
-            <Button type="primary" disabled={!current.length} onClick={() => setPreview(current.map(link => ({ partyBrandId: Number(link.PartyBrandID), version: link.CommercialVersion })))}>تعیین تکلیف گروهی</Button>
-        </Space>}
+        </PartyTabActions>}
         {preview && <LegacyBrandResolutionModal partyId={partyId} selection={preview} onClose={() => setPreview(undefined)} onResolved={() => { setSelected([]); onResolved(); }} />}
     </Space>;
 }

@@ -8,6 +8,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
+use Tests\Concerns\CreatesCrmRelatedPerson;
 use Tests\Concerns\CreatesPermissionlessUser;
 
 /**
@@ -19,7 +20,7 @@ use Tests\Concerns\CreatesPermissionlessUser;
  */
 class CrmPartyImageTest extends TestCase
 {
-    use CreatesPermissionlessUser, DatabaseTransactions;
+    use CreatesCrmRelatedPerson, CreatesPermissionlessUser, DatabaseTransactions;
 
     private const USER_FULL = 2;
 
@@ -321,7 +322,7 @@ class CrmPartyImageTest extends TestCase
         $typeId = (int) DB::selectOne("SELECT InteractionTypeID FROM dbo.CrmInteractionTypes WHERE Code = 'CALL'")->InteractionTypeID;
 
         $this->as(self::USER_FULL)->postJson('/crm/interactions', [
-            'partyId' => $partyId, 'interactionTypeId' => $typeId, 'subject' => 'بدونِ Regression', 'interactionDate' => '2026-10-01 10:00:00',
+            'partyId' => $partyId, 'personId' => $this->createCrmRelatedPerson($partyId), 'interactionTypeId' => $typeId, 'subject' => 'بدونِ Regression', 'interactionDate' => '2026-10-01 10:00:00',
         ])->assertOk()->assertJson(['success' => true]);
 
         $props = $this->as(self::USER_FULL)->get("/crm/parties/{$partyId}")->assertOk()->viewData('page')['props'];

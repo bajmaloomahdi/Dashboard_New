@@ -23,6 +23,8 @@ import { crmApi } from '../../../Components/Crm/crmApi';
 import PersonFormModal, { Person } from './PersonFormModal';
 import { THEME, STYLES } from '../../../theme';
 import { toBool } from '../../../Utils/bool';
+import { crmPersonNameWithoutTitle, formatCrmPersonName } from '../../../Utils/crmPersonName';
+import { compareGridValues } from '../../../Utils/gridSorting';
 import { gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
 import PrimaryContactLine from '../../../Components/Crm/PrimaryContactLine';
@@ -73,9 +75,11 @@ export default function CrmPersonsIndex() {
     const cardPage = useCardPage(items || []);
     const [page, setPage] = useState({ current: 1, pageSize: 20 });
     // فیلترهایِ ستونیِ شبیهِ اکسل (با تایپ، همان لحظه؛ سمتِ مرورگر رویِ همین فهرستِ بارگذاری‌شده)
-    const fullName = (p: PersonRow) => [p.TitleName, p.FirstName, p.LastName].filter(Boolean).join(' ') || '—';
+    const plainName = (p: PersonRow) => crmPersonNameWithoutTitle(p.DisplayName, p.TitleName);
+    const fullName = (p: PersonRow) => formatCrmPersonName(p.DisplayName, p.TitleName) || '—';
     const colF = useColumnFilters<PersonRow>(items, {
         name: { get: fullName, mode: 'text' },
+        TitleName: { get: (p) => p.TitleName?.trim(), mode: 'text' },
         identifier: { get: (p) => p.IdentifierNumber, mode: 'text' },
         birth: { get: (p) => (p.IdentifierDate ? gregorianToJalaliDisplay(p.IdentifierDate) : ''), mode: 'text' },
         parties: { get: (p) => p.RelatedPartyNames, mode: 'text' },
@@ -210,11 +214,19 @@ export default function CrmPersonsIndex() {
     const columns: ColumnsType<PersonRow> = viewMode === 'cards' ? [] : [
         { title: 'ردیف', key: 'row', width: 64, align: 'center', render: (_, __, i) => (page.current - 1) * page.pageSize + i + 1 },
         {
+            title: <FilterHeader label="عنوان"><TextFilterInput value={colF.values.TitleName}
+                onChange={(v) => setColFilter('TitleName', v)} /></FilterHeader>,
+            dataIndex: 'TitleName',
+            key: 'TitleName',
+            render: (value: string | null) => value?.trim() || '—',
+        },
+        {
             title: <FilterHeader label="نام"><TextFilterInput value={colF.values.name} onChange={(v) => setColFilter('name', v)} /></FilterHeader>,
             key: 'name',
+            sorter: (a, b) => compareGridValues(plainName(a), plainName(b)),
             render: (_, p) => (
                 <Space size={6} wrap>
-                    <Text strong>{fullName(p)}</Text>
+                    <Text strong>{plainName(p) || '—'}</Text>
                     <CooperationEndedTag at={p.CooperationEndedAt} />
                 </Space>
             ),

@@ -1,7 +1,9 @@
+import AttachmentQueue, { appendAttachmentDrafts, type AttachmentDraft } from '../../../Components/AttachmentQueue';
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { Confirmation } from '../../../Components/Confirmation';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Button, Image, Space, Typography, Empty, Spin, Input, Tooltip } from 'antd';
-import { PlusOutlined, DeleteOutlined, PictureOutlined, EditOutlined, CheckOutlined, CloseOutlined } from '@ant-design/icons';
+import { DeleteOutlined, PictureOutlined, EditOutlined, CheckOutlined, CloseOutlined } from '@ant-design/icons';
 import { crmApi } from '../../../Components/Crm/crmApi';
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import { gregorianToJalaliDisplay } from '../../../Utils/jalali';
@@ -46,9 +48,7 @@ const checkFile = (file: File): string | null => {
  * تصویر سمتِ راست، بعدی‌ها به چپ ادامه؛ با Scroll در صورتِ زیاد بودن) نمایش داده می‌شوند، نه یک
  * Gridِ عمودیِ بزرگ. کلیک روی هر تصویر با antd Image.PreviewGroup بزرگ‌نمایی می‌شود.
  *
- * انتخابِ فایل = آپلودِ فوری (چندتایی در یک درخواست، بدونِ مرحلهٔ توضیحِ پیش‌از‌آپلود)؛ توضیحِ هر
- * تصویر فقط بعداً از طریقِ دکمهٔ «ویرایش» رویِ همان کارت ثبت/تغییر می‌کند. حذف همیشه منطقی است
- * (IsActive=0 در Backend)؛ تصویرِ حذف‌شده فوراً از همین لیستِ نمایشی کنار می‌رود.
+ * توضیح هر تصویر هنگام ثبت یا با دکمهٔ ویرایش قابل تغییر است.
  */
 export default function PartyImagesPanel({ partyId, items: initialItems, canManage }: PartyImagesPanelProps) {
     const [images, setImages] = useState<PartyImage[]>(initialItems || []);
@@ -59,7 +59,7 @@ export default function PartyImagesPanel({ partyId, items: initialItems, canMana
     const [savingEdit, setSavingEdit] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
-    const fileInputRef = useRef<HTMLInputElement>(null);
+    const [pending, setPending] = useState<AttachmentDraft[]>([]);
 
     const notify = (type: NotificationType, message: string) => setNotification({ open: true, type, message });
 
@@ -68,35 +68,26 @@ export default function PartyImagesPanel({ partyId, items: initialItems, canMana
         if (res.ok && res.success) setImages(res.items || []);
     };
 
-    const handleFilesSelected = async (fileList: FileList | null) => {
-        if (!fileList || fileList.length === 0) return;
-        const files = Array.from(fileList);
-
-        if (files.length > MAX_FILES) {
-            setError(`در هر بار حداکثر ${MAX_FILES} تصویر قابلِ افزودن است.`);
-            return;
-        }
-        for (const f of files) {
-            const problem = checkFile(f);
-            if (problem) {
-                setError(problem);
-                return;
-            }
-        }
-
+    const savePending = async () => {
+        if (!pending.length || uploading) return;
         setError(null);
         setUploading(true);
         const form = new FormData();
-        files.forEach((f) => form.append('images[]', f));
-        const res = await crmApi(`/crm/parties/${partyId}/images`, 'POST', form);
-        setUploading(false);
-
-        if (!res.ok || !res.success) {
-            notify('error', res.status === 413 ? 'حجمِ مجموعِ تصاویر از سقفِ مجازِ سرور بیشتر است.' : res.message);
-            return;
+        appendAttachmentDrafts(form, pending, 'images');
+        try {
+            const res = await crmApi(`/crm/parties/${partyId}/images`, 'POST', form);
+            if (!res.ok || !res.success) {
+                notify('error', res.status === 413 ? 'حجمِ مجموعِ تصاویر از سقفِ مجازِ سرور بیشتر است.' : res.message);
+                return;
+            }
+            setPending([]);
+            notify('success', res.message);
+            await reload();
+        } catch {
+            notify('error', 'ارتباط با سرور برقرار نشد.');
+        } finally {
+            setUploading(false);
         }
-        notify('success', res.message);
-        await reload();
     };
 
     const handleDelete = async (imageId: number) => {
@@ -135,34 +126,25 @@ export default function PartyImagesPanel({ partyId, items: initialItems, canMana
     return (
         <div>
             <Space direction="vertical" style={{ width: '100%' }} size={12}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text strong>
-                        <PictureOutlined style={{ marginInlineEnd: 6, color: '#667eea' }} />
-                        تصاویرِ طرف‌حساب
-                    </Text>
-                    {canManage ? (
-                        <>
-                            <input
-                                ref={fileInputRef}
-                                type="file"
-                                accept="image/png,image/jpeg,image/webp"
-                                multiple
-                                style={{ display: 'none' }}
-                                onChange={(e) => {
-                                    handleFilesSelected(e.target.files);
-                                    e.target.value = '';
-                                }}
-                            />
-                            <Button type="primary" size="small" icon={<PlusOutlined />} loading={uploading} onClick={() => fileInputRef.current?.click()}>
-                                افزودنِ تصویر
-                            </Button>
-                        </>
-                    ) : null}
-                </div>
+                <Text strong>
+                    <PictureOutlined style={{ marginInlineEnd: 6, color: '#667eea' }} />
+                    تصاویرِ طرف‌حساب
+                </Text>
+                {canManage ? (
+                    <>
+                        <AttachmentQueue items={pending} onChange={setPending} onError={setError}
+                            accept="image/png,image/jpeg,image/webp" validateFile={checkFile} maxFiles={MAX_FILES}
+                            maxDescription={MAX_DESCRIPTION} disabled={uploading} label="افزودن تصویر" />
+                        {pending.length > 0 && <PartyTabActions>
+                            <Button size="small" type="primary" loading={uploading} onClick={savePending}>ثبت تصاویر</Button>
+                            <Button size="small" disabled={uploading} onClick={() => { setPending([]); setError(null); }}>انصراف</Button>
+                        </PartyTabActions>}
+                    </>
+                ) : null}
 
                 {error ? <Text type="danger" style={{ fontSize: 12 }}>{error}</Text> : null}
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                    فرمت‌هایِ مجاز: PNG، JPG، WebP — حداکثر ۱ مگابایت برایِ هر تصویر. توضیح برایِ هر تصویر بعداً از دکمهٔ «ویرایش» قابلِ ثبت است.
+                    فرمت‌هایِ مجاز: PNG، JPG، WebP — حداکثر ۱ مگابایت برایِ هر تصویر. توضیح هر تصویر را می‌توانید هنگام افزودن یا در ویرایش وارد کنید.
                 </Text>
 
                 {uploading ? <Spin size="small" /> : null}

@@ -443,11 +443,13 @@ class CrmStore
     {
         return $this->write(
             'EXEC dbo.sp_Crm_SaveInteraction @InteractionID = ?, @InteractionTypeID = ?, @PartyID = ?, @PersonID = ?, @ProjectID = ?, @Subject = ?, '
-            . '@Description = ?, @Outcome = ?, @InteractionDate = ?, @Status = ?, @FollowUpOfID = ?, @OwnerUserID = ?, @UserID = ?, @RequestID = ?, @ExpectedVersion = ?',
+            . '@Description = ?, @Outcome = ?, @InteractionDate = ?, @Status = ?, @FollowUpOfID = ?, @OwnerUserID = ?, @UserID = ?, @RequestID = ?, @ExpectedVersion = ?, '
+            . '@ProvidedFields = ?, @ProjectContractorCreate = ?',
             [
                 $p['interactionId'] ?? null, $p['interactionTypeId'], $p['partyId'], $p['personId'] ?? null, $p['projectId'] ?? null, $p['subject'],
                 $p['description'] ?? null, $p['outcome'] ?? null, $p['interactionDate'], $p['status'] ?? null,
                 $p['followUpOfId'] ?? null, $p['ownerUserId'] ?? null, $p['userId'], $p['requestId'] ?? null, $p['expectedVersion'] ?? null,
+                $p['providedFields'] ?? null, $p['projectContractorCreate'] ?? 0,
             ]
         );
     }
@@ -596,12 +598,16 @@ class CrmStore
     /* ---------- پیوستِ تعاملات (CrmInteractionAttachments) ---------- */
 
     /** شاملِ FilePath (فقط برایِ لایهٔ PHP — به Frontend نمی‌رود) */
-    public function getInteractionAttachments(?int $interactionId = null, ?int $partyId = null, ?int $personId = null, ?int $attachmentId = null): array
+    public function getInteractionAttachments(?int $interactionId = null, ?int $partyId = null, ?int $personId = null, ?int $attachmentId = null, ?int $projectId = null): array
     {
-        return DB::select(
-            'EXEC dbo.sp_Crm_GetInteractionAttachments @InteractionID = ?, @PartyID = ?, @PersonID = ?, @InteractionAttachmentID = ?',
-            [$interactionId, $partyId, $personId, $attachmentId]
-        );
+        $sql = 'EXEC dbo.sp_Crm_GetInteractionAttachments @InteractionID = ?, @PartyID = ?, @PersonID = ?, @InteractionAttachmentID = ?';
+        $parameters = [$interactionId, $partyId, $personId, $attachmentId];
+        if ($projectId !== null) {
+            $sql .= ', @ProjectID = ?';
+            $parameters[] = $projectId;
+        }
+
+        return DB::select($sql, $parameters);
     }
 
     public function addInteractionAttachment(array $p): object
@@ -664,8 +670,9 @@ class CrmStore
     public function saveProductCategory(array $p): object
     {
         return $this->write(
-            'EXEC dbo.sp_Crm_SaveProductCategory @ProductCategoryID = ?, @ParentCategoryID = ?, @DisplayName = ?, @SortOrder = ?, @UserID = ?',
-            [$p['productCategoryId'] ?? null, $p['parentCategoryId'] ?? null, $p['displayName'], $p['sortOrder'] ?? 0, $p['userId']]
+            'EXEC dbo.sp_Crm_SaveProductCategory @ProductCategoryID = ?, @ParentCategoryID = ?, @DisplayName = ?, @SortOrder = ?, @UserID = ?, @ShowInShopAndVisitor = ?, @ExpectedVersion = ?',
+            [$p['productCategoryId'] ?? null, $p['parentCategoryId'] ?? null, $p['displayName'], $p['sortOrder'] ?? 0, $p['userId'],
+                $p['showInShopAndVisitor'] ?? null, $p['expectedVersion'] ?? null]
         );
     }
 
@@ -694,6 +701,20 @@ class CrmStore
     public function getCommercialAgentCategoryPolicy(int $partyId, int $actor): ?object
     {
         return DB::selectOne('EXEC dbo.sp_Crm_GetCommercialAgentCategoryPolicy @Actor=?,@PartyID=?', [$actor, $partyId]);
+    }
+
+    public function getSupplierCategoryPolicy(int $partyId, int $actor, ?array $preview): ?object
+    {
+        return DB::selectOne('EXEC dbo.sp_Crm_GetSupplierCategoryPolicy @Actor=?,@PartyID=?,@PreviewCategoryIDs=?', [
+            $actor, $partyId, $preview === null ? null : json_encode(array_map('intval', $preview), JSON_THROW_ON_ERROR),
+        ]);
+    }
+
+    public function saveSupplierCategoryPolicy(int $partyId, int $actor, array $categories, ?string $version): object
+    {
+        return DB::selectOne('EXEC dbo.sp_Crm_SaveSupplierCategoryPolicy @Actor=?,@PartyID=?,@CategoryIDs=?,@ExpectedVersion=?', [
+            $actor, $partyId, json_encode(array_map('intval', $categories), JSON_THROW_ON_ERROR), $version,
+        ]);
     }
 
     public function saveCommercialAgentCategoryPolicy(int $partyId, array $input, int $actor): object

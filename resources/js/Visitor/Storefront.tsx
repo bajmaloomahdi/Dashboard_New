@@ -47,8 +47,8 @@ export function Sheet({ title, children, onClose, footer }: {
     </dialog>;
 }
 
-export function CatalogFilters({ value, brands, categories, total, onApply, onClose, flatCategories = false }: {
-    value: Filters; brands: Brand[]; categories: Category[]; total?: number; flatCategories?: boolean;
+export function CatalogFilters({ value, brands, categories, total, onApply, onClose, brandScopedCategories = false }: {
+    value: Filters; brands: Brand[]; categories: Category[]; total?: number; brandScopedCategories?: boolean;
     onApply: (value: Filters) => void; onClose: () => void;
 }) {
     const [draft, setDraft] = useState(value);
@@ -57,7 +57,7 @@ export function CatalogFilters({ value, brands, categories, total, onApply, onCl
     const brandTerm = filterText(brandSearch);
     const categoryTerm = filterText(categorySearch);
     const visibleBrands = brandTerm ? brands.filter(brand => filterText(brand.Name).includes(brandTerm)) : brands;
-    const categoriesForBrands = (selected: number[]) => flatCategories && selected.length
+    const categoriesForBrands = (selected: number[]) => brandScopedCategories && selected.length
         ? categories.filter(row => row.BrandIDs?.some(id => selected.includes(id))) : categories;
     const availableCategories = categoriesForBrands(draft.brands);
     const byId = new Map(availableCategories.map(row => [row.ProductCategoryID, row]));
@@ -76,7 +76,7 @@ export function CatalogFilters({ value, brands, categories, total, onApply, onCl
     const byParent = new Map<number | null, Category[]>();
     for (const row of availableCategories) {
         if (categoryTerm && !visibleCategories.has(row.ProductCategoryID)) continue;
-        const parent = !flatCategories && row.ParentCategoryID && byId.has(row.ParentCategoryID) ? row.ParentCategoryID : null;
+        const parent = row.ParentCategoryID && byId.has(row.ParentCategoryID) ? row.ParentCategoryID : null;
         const siblings = byParent.get(parent);
         if (siblings) siblings.push(row);
         else byParent.set(parent, [row]);
@@ -84,7 +84,7 @@ export function CatalogFilters({ value, brands, categories, total, onApply, onCl
     function toggle(key: keyof Filters, id: number) {
         setDraft(previous => {
             const selected = previous[key].includes(id) ? previous[key].filter(value => value !== id) : [...previous[key], id];
-            if (key !== 'brands' || !flatCategories) return { ...previous, [key]: selected };
+            if (key !== 'brands' || !brandScopedCategories) return { ...previous, [key]: selected };
             const allowed = new Set(categoriesForBrands(selected).map(row => row.ProductCategoryID));
             return { brands: selected, categories: previous.categories.filter(value => allowed.has(value)) };
         });
@@ -110,7 +110,7 @@ export function CatalogFilters({ value, brands, categories, total, onApply, onCl
         {total !== undefined && <p className="v-filter-count">نتایج فعلی {digits.format(total)} کالا</p>}
         <details open className="v-filter-group"><summary>برندها</summary>
             <FilterSearch label="جست‌وجوی برند" value={brandSearch} onChange={setBrandSearch} />
-            {flatCategories && <button type="button" className="v-outline v-filter-all" aria-pressed={!draft.brands.length}
+            {brandScopedCategories && <button type="button" className="v-outline v-filter-all" aria-pressed={!draft.brands.length}
                 onClick={() => setDraft(previous => ({ ...previous, brands: [] }))}>همه برندها</button>}
             {visibleBrands.map(brand => <label key={brand.BrandID}>
                 <input type="checkbox" checked={draft.brands.includes(brand.BrandID)}
@@ -121,8 +121,8 @@ export function CatalogFilters({ value, brands, categories, total, onApply, onCl
             {!visibleBrands.length && <p className="v-filter-no-results" role="status">{brandTerm ? 'برندی مطابق جست‌وجو پیدا نشد.' : 'برندی در دسترس نیست.'}</p>}
         </details>
         <details open className="v-filter-group"><summary>دسته‌بندی‌ها</summary>
-            <FilterSearch label={flatCategories ? 'جست‌وجوی دسته‌بندی' : 'جست‌وجوی دسته‌بندی و زیرگروه'} value={categorySearch} onChange={setCategorySearch} />
-            {flatCategories && <button type="button" className="v-outline v-filter-all" aria-pressed={!draft.categories.length}
+            <FilterSearch label="جست‌وجوی دسته‌بندی و زیرگروه" value={categorySearch} onChange={setCategorySearch} />
+            {brandScopedCategories && <button type="button" className="v-outline v-filter-all" aria-pressed={!draft.categories.length}
                 onClick={() => setDraft(previous => ({ ...previous, categories: [] }))}>همه دسته‌بندی‌ها</button>}
             {tree(null) ?? <p className="v-filter-no-results" role="status">{categoryTerm ? 'دسته‌بندی مطابق جست‌وجو پیدا نشد.' : 'دسته‌بندی در دسترس نیست.'}</p>}
         </details>

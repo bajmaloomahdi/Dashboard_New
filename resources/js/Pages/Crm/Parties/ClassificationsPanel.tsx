@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { Confirmation } from '../../../Components/Confirmation';
 import PreferenceTable from '../../../Components/PreferenceTable';
 import { useState } from 'react';
@@ -185,11 +186,11 @@ export default function ClassificationsPanel({ partyId, items: initialItems, dep
         <div>
             <Title level={5} style={{ marginTop: 0 }}>دپارتمان</Title>
             {canManage ? (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+                <PartyTabActions style={{ marginBottom: 12 }}>
                     <Button type="primary" icon={<PlusOutlined />} onClick={() => { setDeptDraft({ id: null, departmentId: null }); setDeptError(null); setDeptFormOpen(true); }}>
                         دپارتمانِ جدید
                     </Button>
-                </div>
+                </PartyTabActions>
             ) : null}
 
             {deptError && !deptFormOpen ? <Alert type="error" showIcon message={deptError} closable onClose={() => setDeptError(null)} style={{ marginBottom: 12, borderRadius: 8 }} /> : null}
@@ -220,11 +221,11 @@ export default function ClassificationsPanel({ partyId, items: initialItems, dep
 
             <Title level={5}>گروه و زیرگروه</Title>
             {canManage ? (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+                <PartyTabActions style={{ marginBottom: 12 }}>
                     <Button type="primary" icon={<PlusOutlined />} onClick={() => { setTypeDraft({ id: null, partyTypeId: null, activityId: null }); setTypeError(null); setTypeFormOpen(true); }}>
                         گروهِ جدید
                     </Button>
-                </div>
+                </PartyTabActions>
             ) : null}
 
             {typeError && !typeFormOpen ? <Alert type="error" showIcon message={typeError} closable onClose={() => setTypeError(null)} style={{ marginBottom: 12, borderRadius: 8 }} /> : null}

@@ -2,11 +2,14 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Empty, Tag } from 'antd';
 import { BellOutlined, LockOutlined, PlusOutlined, SyncOutlined, UserOutlined } from '@ant-design/icons';
 import type { CalendarEvent } from '../../Types';
-import { addDays, jalaliFullDayTitle } from '../../Utils/jalaliCalendar';
+import { addDays } from '../../Utils/jalaliCalendar';
 import { toEnglishDigits } from '../../Utils/jalali';
+import CalendarDateLabel from './CalendarDateLabel';
+import { calendarDayTitle, type CalendarDisplay } from './calendarDisplay';
 import { THEME } from '../../theme';
 import { EventStatusIcon, EventStatusTag } from './EventStatusIcon';
 import { dayDiff, eventsForDay, isAllDay, isRecurring, parseDT, sameDay, sortEvents, startOfDay, timeRangeLabel } from './calendarUtils';
+import RecordCreation from '../../Components/RecordCreation';
 
 const RESPONSE_TAG: Record<string, { label: string; color: string }> = {
     PENDING: { label: 'بدونِ پاسخ', color: 'processing' },
@@ -20,6 +23,7 @@ const RESPONSE_TAG: Record<string, { label: string; color: string }> = {
  * برایِ نتایجِ جست‌وجو هم استفاده می‌شود.
  */
 export default function AgendaView({
+    calendarDisplay = 'jalali',
     events,
     from,
     to,
@@ -29,7 +33,9 @@ export default function AgendaView({
     anchorNow = false,
     anchorDate,
     scrollToAnchor = false,
+    projectTimeline = false,
 }: {
+    calendarDisplay?: CalendarDisplay;
     events: CalendarEvent[];
     from: Date;
     to: Date;
@@ -42,6 +48,7 @@ export default function AgendaView({
     onSelectEvent: (ev: CalendarEvent) => void;
     onCreate?: () => void;
     emptyText?: string;
+    projectTimeline?: boolean;
 }) {
     const listRef = useRef<HTMLDivElement>(null);
     const anchorRef = useRef<HTMLDivElement>(null);
@@ -54,13 +61,23 @@ export default function AgendaView({
 
     const groups = useMemo(() => {
         const result: { day: Date; items: CalendarEvent[] }[] = [];
+        if (projectTimeline) {
+            // The project API has already sorted occurrences by start, creation time, and ID.
+            for (const event of events) {
+                const day = startOfDay(parseDT(event.StartDateTime));
+                const last = result[result.length - 1];
+                if (last && sameDay(last.day, day)) last.items.push(event);
+                else result.push({ day, items: [event] });
+            }
+            return result;
+        }
         const last = startOfDay(to);
         for (let day = startOfDay(from); day <= last; day = addDays(day, 1)) {
             const items = sortEvents(eventsForDay(events, day));
             if (items.length) result.push({ day, items });
         }
         return result;
-    }, [events, from, to]);
+    }, [events, from, to, projectTimeline]);
 
     /**
      * نقطهٔ «همین لحظه»: در روزِ جاری اولین رویدادِ ساعت‌داری که هنوز تمام نشده، وگرنه اولین رویدادِ روزهایِ بعد.
@@ -117,7 +134,7 @@ export default function AgendaView({
 
     const today = new Date();
     return (
-        <div className="cal-agenda" ref={listRef}>
+        <div className={`cal-agenda${projectTimeline ? ' cal-agenda-project' : ''}`} ref={listRef}>
             {groups.map(({ day, items }) => {
                 const isToday = sameDay(day, today);
                 const dayKey = day.toISOString();
@@ -129,7 +146,9 @@ export default function AgendaView({
                 return (
                     <div key={dayKey} className="cal-agenda-day">
                         <div className={`cal-agenda-dayhead${isToday ? ' is-today' : ''}`}>
-                            <span>{toEnglishDigits(jalaliFullDayTitle(day))}</span>
+                            <CalendarDateLabel secondary={calendarDisplay === 'both' ? calendarDayTitle(day, 'gregorian') : undefined}>
+                                {toEnglishDigits(calendarDayTitle(day, calendarDisplay))}
+                            </CalendarDateLabel>
                             {isToday && <Tag color={THEME.primary} style={{ marginInlineStart: 8 }}>امروز</Tag>}
                         </div>
                         {items.map((ev, idx) => {
@@ -145,6 +164,7 @@ export default function AgendaView({
                                 <div
                                     ref={isAnchor ? anchorRef : undefined}
                                     className="cal-agenda-item"
+                                    data-project-status={projectTimeline ? ev.Status : undefined}
                                     onClick={() => onSelectEvent(ev)}
                                     // لغوشده با یک نگاه: زمینهٔ خاکستریِ راه‌راه، نوارِ رنگِ کنار راه‌راه، برچسبِ «لغو شد» و خط رویِ عنوان و ساعت؛
                                     // انجام‌شده: هاشورِ سبزِ کم‌رنگ و برچسبِ «انجام شد» (بدونِ خط رویِ عنوان)
@@ -182,6 +202,9 @@ export default function AgendaView({
                                             {Number(ev.IsBusyOnly) !== 1 && !!ev.LinkedPartyNames?.length && (
                                                 <span>طرف‌حساب: {ev.LinkedPartyNames.join('، ')}</span>
                                             )}
+                                            {Number(ev.IsBusyOnly) !== 1 && !!ev.LinkedPersonNames?.length && (
+                                                <span>فرد مرتبط: {ev.LinkedPersonNames.join('، ')}</span>
+                                            )}
                                             {Number(ev.IsBusyOnly) !== 1 && !!ev.LinkedProjectNames?.length && (
                                                 <span>پروژه: {ev.LinkedProjectNames.join('، ')}</span>
                                             )}
@@ -189,7 +212,8 @@ export default function AgendaView({
                                             {Number(ev.IsPrivate) === 1 && <span><LockOutlined /> خصوصی</span>}
                                             {isRecurring(ev) && <span><SyncOutlined /> تکرارشونده</span>}
                                             {ev.MyReminderOffsetMinutes !== null && ev.MyReminderOffsetMinutes !== undefined && <span><BellOutlined /> یادآوری</span>}
-                                            {ev.MyRelation !== 'CREATOR' && ev.CreatorName && <span><UserOutlined /> {ev.CreatorName}</span>}
+                                            {projectTimeline && Number(ev.IsBusyOnly) !== 1 && <RecordCreation createdAt={ev.Date_InsertFirst} createdBy={ev.CreatedByFullName} />}
+                                            {!projectTimeline && ev.MyRelation !== 'CREATOR' && ev.CreatorName && <span><UserOutlined /> {ev.CreatorName}</span>}
                                             {ev.MyRelation === 'CREATOR' && ev.OwnerUserID !== ev.CreatedByUserID && ev.OwnerName && <span><UserOutlined /> برایِ {ev.OwnerName}</span>}
                                         </div>
                                     </div>
@@ -209,19 +233,31 @@ export default function AgendaView({
             })}
             <style>{`
                 .cal-agenda { position: relative; display: flex; flex-direction: column; gap: 14px; flex: 1 1 0; min-height: min(74vh, 800px); overflow-y: auto; padding-inline-end: 2px; }
+                .cal-agenda.cal-agenda-project { min-height: 0; overflow-y: visible; }
                 /* خطِ «اکنون» جدا از رویدادِ زیرش (فاصلهٔ بالا/پایین) تا به آن نچسبد */
                 .cal-agenda-now { display: flex; align-items: center; gap: 8px; margin: 14px 0 12px; color: ${THEME.error}; font-size: 12px; font-weight: 700; }
                 .cal-agenda-now::before, .cal-agenda-now::after { content: ''; flex: 1; border-top: 2px solid ${THEME.error}; }
                 .cal-agenda-dayhead { font-weight: 700; font-size: 13px; color: ${THEME.textPrimary}; padding: 6px 10px; background: #F4F2FD; border-radius: 8px; position: sticky; top: 0; z-index: 1; display: flex; align-items: center; }
                 .cal-agenda-dayhead.is-today { background: ${THEME.primary}; color: #fff; }
+                [data-grid-theme='dark'] .cal-agenda-dayhead:not(.is-today) { background: #232036; color: #f0edf8; }
                 .cal-agenda-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-bottom: 1px solid ${THEME.borderLight}; cursor: pointer; border-radius: 8px; }
                 .cal-agenda-item:hover { background: ${THEME.bgHover}; }
                 .cal-agenda-bar { width: 4px; align-self: stretch; border-radius: 4px; flex-shrink: 0; }
                 .cal-agenda-time { width: 112px; flex-shrink: 0; font-size: 14px; font-weight: 600; color: #111827; }
+                [data-grid-theme='dark'] .cal-agenda-time { color: inherit; }
                 .cal-agenda-main { flex: 1; min-width: 0; }
                 .cal-agenda-title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
                 .cal-agenda-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: ${THEME.textLight}; margin-top: 2px; }
                 .cal-agenda-tags { display: flex; gap: 4px; flex-shrink: 0; }
+                [data-grid-theme='dark'] .cal-agenda-project .cal-agenda-meta { color: #b6b0c5; }
+                [data-grid-theme='dark'] .cal-agenda-project .cal-agenda-item:hover { background: #29263a; }
+                [data-grid-theme='dark'] .cal-agenda-project [data-project-status='DONE'] {
+                    background: repeating-linear-gradient(135deg, #1d3129 0 8px, #233b30 8px 16px) !important;
+                }
+                [data-grid-theme='dark'] .cal-agenda-project [data-project-status='CANCELLED'] {
+                    background: repeating-linear-gradient(135deg, #262534 0 8px, #323143 8px 16px) !important;
+                    color: #d3cede !important;
+                }
                 @media (max-width: 767px) {
                     .cal-agenda { flex: none; min-height: 0; }
                     .cal-agenda-item { flex-wrap: wrap; gap: 6px 10px; }

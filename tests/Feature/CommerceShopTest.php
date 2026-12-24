@@ -43,9 +43,12 @@ class CommerceShopTest extends TestCase
         ]);
 
         DB::shouldReceive('select')->once()->with('EXEC dbo.sp_Crm_GetBrands @SearchText=?, @IsActive=?', [null, 1])->andReturn([]);
+        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetCommerceShopProductOffers @BadgeProductIDs=?, @Actor=?, @CheckoutChannel=?, @CustomerPartyID=?',
+            ['[10]', 42, 'SHOP', null])->andReturn([(object) ['ProductID' => 10, 'HasGift' => 0, 'HasDiscount' => 1]]);
         $query = http_build_query(['search' => 'بارکد', 'brands' => [2, 3], 'categories' => [6], 'page' => 2, 'direction' => 'desc']);
         $this->getJson('/shop/catalog?'.$query)->assertOk()->assertJsonPath('total', 25)
-            ->assertJsonPath('items.0.ImageID', 5)->assertJsonPath('items.0.units.0.PackagingTypeID', 1);
+            ->assertJsonPath('items.0.ImageID', 5)->assertJsonPath('items.0.HasDiscount', true)
+            ->assertJsonPath('items.0.units.0.PackagingTypeID', 1);
     }
 
     public function test_shop_image_rejects_attachments_and_inactive_products(): void

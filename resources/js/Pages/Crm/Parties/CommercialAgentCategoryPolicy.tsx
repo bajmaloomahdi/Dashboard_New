@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { Alert, Button, Card, Space, Spin } from 'antd';
 import { useEffect, useState } from 'react';
 import { crmApi } from '../../../Components/Crm/crmApi';
@@ -50,12 +51,12 @@ export default function CommercialAgentCategoryPolicy({ partyId, canManage }: { 
 
     return <Card size="small" title="گروه‌های کالایی مجاز نماینده">
         <Space orientation="vertical" style={{ width: '100%' }}>
+            <PartyTabActions>
+                {!loading && policy && canManage && <Button type="primary" disabled={sameCategoryIds(policy.categories, selected)} loading={busy} onClick={() => void save()}>ذخیره گروه‌های نماینده</Button>}
+                <Button disabled={busy || loading} onClick={() => { setFeedback(undefined); void read(); }}>تازه‌سازی گروه‌ها</Button>
+            </PartyTabActions>
             {feedback && <Alert showIcon type={feedback.type} message={feedback.message} />}
-            {loading ? <Spin /> : policy && <>
-                <CommercialCategorySelector value={selected} categories={categories} disabled={!canManage || busy} onChange={setSelected} />
-                {canManage && <Button type="primary" disabled={sameCategoryIds(policy.categories, selected)} loading={busy} onClick={() => void save()}>ذخیره گروه‌های نماینده</Button>}
-            </>}
-            <Button disabled={busy || loading} onClick={() => { setFeedback(undefined); void read(); }}>تازه‌سازی گروه‌ها</Button>
+            {loading ? <Spin /> : policy && <CommercialCategorySelector value={selected} categories={categories} disabled={!canManage || busy} onChange={setSelected} />}
         </Space>
     </Card>;
 }

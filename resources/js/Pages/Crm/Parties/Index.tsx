@@ -31,6 +31,7 @@ import PartyFormModal, { Party, PositionOption, RoleOption } from './PartyFormMo
 import { commercialRoles } from './commercialRoles';
 import { THEME, STYLES } from '../../../theme';
 import { toBool } from '../../../Utils/bool';
+import { crmPersonNameWithoutTitle, formatCrmPersonName } from '../../../Utils/crmPersonName';
 import { gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
 import PrimaryContactLine from '../../../Components/Crm/PrimaryContactLine';
@@ -71,6 +72,8 @@ interface PartyRow extends Party {
     PrimaryContactExtension?: string | null;
     /** نامِ مخاطبِ تماسِ اصلی یا «مخاطبِ اصلی»ِ طرف‌حساب (sp_Crm_GetParties) */
     PrimaryContactPersonName?: string | null;
+    PrimaryContactBareName?: string | null;
+    PrimaryContactTitleName?: string | null;
     /** آدرسِ اصلی (اولین آدرسِ فعال) — نمایِ جدولی */
     PrimaryAddressProvince?: string | null;
     PrimaryAddressCounty?: string | null;
@@ -123,6 +126,8 @@ function CategoryFilter({ label, value, onChange, options, testId }: {
     );
 }
 
+const contactName = (party: PartyRow) => formatCrmPersonName(party.PrimaryContactBareName ?? party.PrimaryContactPersonName, party.PrimaryContactTitleName);
+
 export default function CrmPartiesIndex() {
     const { parties, filters, canManage, canDelete = false, positions, contactRoles, partyTypes, activities } = usePage().props as unknown as {
         parties: PartyRow[];
@@ -161,7 +166,8 @@ export default function CrmPartiesIndex() {
         marketCategories: { get: marketCategoryList, mode: 'any' },
         name: { get: (p) => p.DisplayName, mode: 'text' },
         identifier: { get: (p) => p.IdentifierNumber, mode: 'text' },
-        person: { get: (p) => p.PrimaryContactPersonName, mode: 'text' },
+        person: { get: contactName, mode: 'text' },
+        PrimaryContactTitleName: { get: (p) => p.PrimaryContactTitleName, mode: 'text' },
         contact: { get: (p) => [p.PrimaryContactValue, p.PrimaryContactType, p.PrimaryContactExtension].filter(Boolean).join(' '), mode: 'text' },
         province: { get: (p) => p.PrimaryAddressProvince, mode: 'text' },
         county: { get: (p) => p.PrimaryAddressCounty, mode: 'text' },
@@ -413,11 +419,19 @@ export default function CrmPartiesIndex() {
             render: (_, p) => <FirstWithTooltipCell items={marketCategoryList(p)} />,
         },
         {
+            title: <FilterHeader label="عنوان مخاطب"><TextFilterInput value={colF.values.PrimaryContactTitleName}
+                onChange={(v) => setColFilter('PrimaryContactTitleName', v)} /></FilterHeader>,
+            dataIndex: 'PrimaryContactTitleName',
+            key: 'PrimaryContactTitleName',
+            sorter: (a, b) => compareGridValues(a.PrimaryContactTitleName, b.PrimaryContactTitleName),
+            render: (value: string | null) => value?.trim() || '—',
+        },
+        {
             title: <FilterHeader label="فرد مرتبط"><MultiSelectFilterInput label="فرد مرتبط" value={colF.selections.person}
-                onChange={(values) => setColSelection('person', values)} options={distinctOptions(items, (row) => row.PrimaryContactPersonName)} /></FilterHeader>,
+                onChange={(values) => setColSelection('person', values)} options={distinctOptions(items, contactName)} /></FilterHeader>,
             key: 'person',
-            sorter: (a, b) => compareGridValues(a.PrimaryContactPersonName, b.PrimaryContactPersonName),
-            render: (_, p) => p.PrimaryContactPersonName || <Text type="secondary">—</Text>,
+            sorter: (a, b) => compareGridValues(a.PrimaryContactBareName ?? a.PrimaryContactPersonName, b.PrimaryContactBareName ?? b.PrimaryContactPersonName),
+            render: (_, p) => crmPersonNameWithoutTitle(contactName(p), p.PrimaryContactTitleName) || <Text type="secondary">—</Text>,
         },
         {
             title: <FilterHeader label="تماسِ اصلی"><TextFilterInput value={colF.values.contact} onChange={(v) => setColFilter('contact', v)} placeholder="شماره، ایمیل، نوع…" /></FilterHeader>,
@@ -679,7 +693,7 @@ export default function CrmPartiesIndex() {
                                     ) : null}
 
                                     <div style={{ marginBottom: 8 }}>
-                                        <PrimaryContactLine value={p.PrimaryContactValue} type={p.PrimaryContactType} extension={p.PrimaryContactExtension} personName={p.PrimaryContactPersonName} />
+                                        <PrimaryContactLine value={p.PrimaryContactValue} type={p.PrimaryContactType} extension={p.PrimaryContactExtension} personName={contactName(p)} />
                                     </div>
 
                                     <Space size={6} wrap style={{ marginBottom: 12 }}>

@@ -10,6 +10,7 @@ import ChipTabs from '../../../Components/ChipTabs';
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import { STYLES } from '../../../theme';
 import { toBool } from '../../../Utils/bool';
+import { formatCrmPersonName } from '../../../Utils/crmPersonName';
 import { gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import PartyFormModal, { Party, PartyRoleRow, PartyPositionRow } from './PartyFormModal';
 import BrandCategoriesPanel, { BrandCategoryRow } from './BrandCategoriesPanel';
@@ -17,6 +18,7 @@ import CommercialBrandsPanel, { type BrandLink } from './CommercialBrandsPanel';
 import { commercialRoles } from './commercialRoles';
 import CustomerProductConfiguration from './CustomerProductConfiguration';
 import CommercialAgentCategoryPolicy from './CommercialAgentCategoryPolicy';
+import SupplierCategoryPolicy from './SupplierCategoryPolicy';
 import AddressesPanel from './AddressesPanel';
 import ContactsPanel from './ContactsPanel';
 import RelationsPanel from './RelationsPanel';
@@ -92,15 +94,18 @@ export default function CrmPartyShow() {
 
     const [editOpen, setEditOpen] = useState(false);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
-    const [activeTab, setActiveTab] = useState<'profile' | 'history' | 'classifications' | 'interactions' | 'brands' | 'purchase-policy' | 'addresses' | 'contacts' | 'relations' | 'attachments' | 'projects' | 'events'>(() => new URLSearchParams(page.url.split('?')[1] ?? '').get('tab') === 'interactions' ? 'interactions' : 'profile');
+    const [activeTab, setActiveTab] = useState<'profile' | 'history' | 'classifications' | 'interactions' | 'brands' | 'supplier-categories' | 'purchase-policy' | 'addresses' | 'contacts' | 'relations' | 'attachments' | 'projects' | 'events'>(() => new URLSearchParams(page.url.split('?')[1] ?? '').get('tab') === 'interactions' ? 'interactions' : 'profile');
     const isCustomer = currentParty.CommercialRole === 'CUSTOMER';
+    const isSupplier = currentParty.CommercialRole === 'SUPPLIER';
     const hasCommercialRole = Boolean(currentParty.CommercialRole);
     const hasCommercialSales = currentParty.CommercialRole === 'SUPPLIER' || currentParty.CommercialRole === 'SALES_AGENT';
 
     const isActive = toBool(currentParty.IsActive);
 
     const relatedPersons = Array.from(
-        new Map((relations || []).filter((r: any) => toBool(r.IsActive)).map((r: any) => [r.PersonID, { PersonID: r.PersonID, DisplayName: r.PersonName }])).values()
+        new Map((relations || []).filter((r: any) => toBool(r.IsActive)).map((r: any) => [r.PersonID, {
+            PersonID: r.PersonID, DisplayName: formatCrmPersonName(r.PersonName, r.PersonTitleName),
+        }])).values()
     );
 
     const [eventCount, setEventCount] = useState<number | null>(null);
@@ -118,13 +123,14 @@ export default function CrmPartyShow() {
             ...commercialBrands.filter(r => toBool(r.IsActive)).map(r => Number(r.BrandID)),
             ...(brandCategories || []).filter(r => toBool(r.IsActive)).map(r => Number(r.BrandID)),
         ]).size },
+        ...(isSupplier ? [{ key: 'supplier-categories' as const, label: 'دسته‌بندی کالاها' }] : []),
         ...(isCustomer ? [{ key: 'purchase-policy' as const, label: 'محدودیت‌های سفارش‌گیری' }] : []),
         { key: 'attachments' as const, label: 'ضمائم و سایر ویژگی‌ها', icon: <PaperClipOutlined />, count: (partyImages || []).length + (partyAttachments || []).length },
     ];
 
     const handleEditSuccess = (message: string) => {
         setEditOpen(false);
-        if (activeTab === 'purchase-policy') setActiveTab('brands');
+        if (activeTab === 'purchase-policy' || activeTab === 'supplier-categories') setActiveTab('brands');
         setNotification({ open: true, type: 'success', message });
         router.reload();
     };
@@ -151,6 +157,7 @@ export default function CrmPartyShow() {
                 subtitle={isLegal ? 'طرف‌حسابِ حقوقی' : 'طرف‌حسابِ حقیقی'}
                 backHref="/crm/parties"
                 backLabel="بازگشت به مخاطبین / طرف‌حساب‌ها"
+                actionsAtStart
                 tags={[
                     { label: isActive ? 'فعال' : 'غیرفعال' },
                     { label: `نقش تجاری: ${currentParty.CommercialRole ? commercialRoles[currentParty.CommercialRole] : 'بدون نقش تجاری'}` },
@@ -346,6 +353,8 @@ export default function CrmPartyShow() {
                 </div>
             )}
 
+            {isSupplier && activeTab === 'supplier-categories' && <SupplierCategoryPolicy key={currentParty.PartyID}
+                partyId={Number(currentParty.PartyID)} canManage={canManage} />}
             {isCustomer && activeTab === 'purchase-policy' && <Card style={STYLES.card}>
                 <CustomerProductConfiguration key={`purchase-${currentParty.PartyID}`} partyId={currentParty.PartyID} purchase canManage={canManage} />
             </Card>}

@@ -8,6 +8,7 @@ use App\Services\AttachmentDownload;
 
 use App\Services\Message\MessageAccessChecker;
 use App\Services\Message\MessageComposer;
+use App\Services\Message\UnreadMessages;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -40,15 +41,17 @@ class MessageController extends Controller
      * اعلان‌هایِ خوانده‌نشدهٔ کاربرِ جاری (یک ردیف به‌ازایِ هر نامه، تازه‌ترین تغییر) برایِ اعلانِ زندهٔ داخلِ برنامه.
      * شمارنده همان قاعدهٔ زنگولهٔ سربرگ است (تعدادِ نامه‌هایِ دارایِ تغییرِ خوانده‌نشده).
      */
-    public function recentNotifications()
+    public function recentNotifications(Request $request, UnreadMessages $unread)
     {
         $rows = array_values(array_filter(
             DB::select('EXEC sp_GetUserNotifications @UserID = ?', [(int) Auth::id()]),
             fn ($r) => ! (int) $r->IsRead,
         ));
 
+        $summary = $unread->summary($request);
         return response()->json([
-            'unreadCount' => count($rows),
+            'unreadCount' => $summary['total'],
+            'unreadMessageSummary' => $summary,
             'notifications' => array_map(fn ($r) => [
                 'UserNotificationID' => (int) $r->UserNotificationID,
                 'MessageID' => (int) $r->MessageID,
@@ -56,7 +59,7 @@ class MessageController extends Controller
                 'Subject' => $r->Subject,
                 'MessageTypeName' => $r->MessageTypeName,
             ], array_slice($rows, 0, 10)),
-        ]);
+        ])->header('Cache-Control', 'private, no-store');
     }
 
     public function index(Request $request, string $mode = 'inbox')
@@ -104,6 +107,10 @@ class MessageController extends Controller
         );
         $decode = fn (string $key): array => json_decode($row->$key ?? '[]', true, flags: JSON_THROW_ON_ERROR);
         $messages = $decode('Items');
+        $counts = $decode('Counts');
+        if ($mode === 'inbox') {
+            app(UnreadMessages::class)->rememberCartableCounts($request, $counts);
+        }
         if ($mode === 'sent') {
             foreach ($messages as &$message) {
                 $recipients = $message['Recipients'] ?? [];
@@ -118,7 +125,7 @@ class MessageController extends Controller
             'mode' => $mode,
             'category' => $category,
             'messages' => $messages,
-            'counts' => $decode('Counts'),
+            'counts' => $counts,
             'templates' => $decode('Templates'),
             'statuses' => $decode('Statuses'),
             'priorities' => $decode('Priorities'),
@@ -180,6 +187,8 @@ class MessageController extends Controller
             'DueDate' => 'nullable|date',
             'attachments' => 'nullable|array',
             'attachments.*' => 'file|max:10240',
+            'attachment_descriptions' => 'sometimes|array',
+            'attachment_descriptions.*' => 'nullable|string|max:1000',
             'RequestID' => 'nullable|uuid',
         ], [
             'msgPriorityID.required' => 'انتخاب اولویت پیام الزامی است.',
@@ -201,6 +210,7 @@ class MessageController extends Controller
         ];
 
         $files = $request->file('attachments', []);
+        $descriptions = AttachmentBatch::descriptionsFor($files, $validated['attachment_descriptions'] ?? [], 'attachment_descriptions');
         $result = $files === []
             ? $this->composer->insert($fields)
             : AttachmentBatch::store($files, 'messages/uploads', function (array $prepared) use ($fields) {
@@ -218,7 +228,7 @@ class MessageController extends Controller
                 }
 
                 return $result;
-            });
+            }, $descriptions);
 
         if (! $result['success']) {
             return back()->withErrors([
@@ -282,6 +292,7 @@ class MessageController extends Controller
         return Inertia::render('Messages/Show', [
             'message' => $message,
             'cartableSeenToken' => $token,
+            'statusRevision' => (string) $state->Revision,
             'details' => $details,
             'copies' => $copies,
             'attachments' => $attachments,
@@ -359,6 +370,45 @@ class MessageController extends Controller
         return AttachmentDownload::open('public', $attachment->FilePath, $attachment->FileName);
     }
 
+    public function updateAttachmentDescription(Request $request, int $id, int $attachmentId)
+    {
+        return $this->editAttachmentDescription($request, $id, $attachmentId);
+    }
+
+    public function updateCommentAttachmentDescription(Request $request, int $id, int $commentId, int $attachmentId)
+    {
+        return $this->editAttachmentDescription($request, $id, $attachmentId, $commentId);
+    }
+
+    private function editAttachmentDescription(Request $request, int $id, int $attachmentId, ?int $commentId = null)
+    {
+        $userId = (int) Auth::id();
+        abort_unless(DB::selectOne('EXEC dbo.sp_GetPersonalCartableMessageState ?, ?', [$userId, $id]), 403);
+        $input = $request->validate([
+            'description' => 'present|nullable|string|max:1000',
+            'expectedDescription' => 'present|nullable|string|max:1000',
+        ]);
+        if ($commentId === null) {
+            $rows = DB::select('EXEC dbo.sp_GetMessageAttachmentsList ?', [$id]);
+            $item = collect($rows)->firstWhere('MessageAttachmentID', $attachmentId);
+            $command = 'EXEC dbo.sp_UpdateMessageAttachmentDescription ?, ?, ?, ?, ?';
+            $scope = [$id];
+        } else {
+            $comments = DB::select('EXEC dbo.sp_GetMessageComments @MessageID = ?', [$id]);
+            abort_unless(collect($comments)->contains(fn ($row) => (int) $row->MessageCommentID === $commentId), 404);
+            $rows = DB::select('EXEC dbo.sp_GetMessageCommentAttachments ?', [$commentId]);
+            $item = collect($rows)->firstWhere('MessageCommentAttachmentID', $attachmentId);
+            $command = 'EXEC dbo.sp_UpdateMessageCommentAttachmentDescription ?, ?, ?, ?, ?, ?';
+            $scope = [$id, $commentId];
+        }
+        abort_unless($item, 404);
+        abort_unless((int) $item->CreateUser === $userId, 403);
+        $result = DB::selectOne($command, [...$scope, $attachmentId, $userId, $input['description'], $input['expectedDescription']]);
+        abort_unless((int) ($result->Updated ?? 0) === 1, 409, 'توضیح پیوست تغییر کرده است. صفحه را تازه‌سازی کنید.');
+
+        return response()->json(['success' => true, 'message' => 'توضیح پیوست ذخیره شد.']);
+    }
+
     /**
      * آیا کاربر جاری در این پیام نقشی دارد؟ (فرستنده، گیرنده یا رونوشت)
      * منطقِ واقعی در MessageAccessChecker است — مشترک با مسیرِ Start Workflow.
@@ -380,17 +430,30 @@ class MessageController extends Controller
         $validated = $request->validate([
             'MessageStatusID' => 'required|integer',
             'Description' => 'nullable|string|max:1000',
+            'ExpectedRevision' => 'nullable|integer|min:0',
         ]);
+
+        $userId = (int) Auth::id();
+        $statusId = (int) $validated['MessageStatusID'];
+        $revision = $validated['ExpectedRevision'] ?? null;
+        if ($statusId === 6 || $revision !== null) {
+            $message = DB::selectOne('EXEC dbo.sp_GetMessageHeader @MessageID = ?, @ViewerID = ?', [$id, $userId]);
+            abort_unless($message?->MessageTypeName === 'وظیفه' && ! ($message->IsWfTask ?? false), 403);
+            $details = DB::select('EXEC dbo.sp_GetMessageDetailsList @MessageID = ?', [$id]);
+            $latest = $details === [] ? null : $details[array_key_last($details)];
+            abort_unless($latest && (int) $latest->ToUserID === $userId, 403);
+        }
 
         $result = DB::select(
             'EXEC sp_UpdateMessageDetailStatus
-                @MessageID = ?, @UserID = ?, @MessageStatusID = ?, @Description = ?, @CreateUser = ?',
+                @MessageID = ?, @UserID = ?, @MessageStatusID = ?, @Description = ?, @CreateUser = ?, @ExpectedRevision = ?',
             [
                 $id,
-                Auth::id(),
-                $validated['MessageStatusID'],
+                $userId,
+                $statusId,
                 $validated['Description'] ?? null,
-                Auth::id(),
+                $userId,
+                $revision,
             ]
         );
 
@@ -457,7 +520,7 @@ class MessageController extends Controller
     }
 
     /**
-     * افزودن توضیح (کامنت) روی پیام — ضمیمه‌ها به ضمیمه اصلی پیام می‌روند
+     * ثبت یک نظر و پیوست‌های همان نظر در یک تراکنش.
      */
     public function addComment(Request $request, $id)
     {
@@ -467,6 +530,8 @@ class MessageController extends Controller
             'Comment' => 'nullable|string',
             'comment_attachments' => 'nullable|array',
             'comment_attachments.*' => 'file|max:10240',
+            'comment_attachment_descriptions' => 'sometimes|array',
+            'comment_attachment_descriptions.*' => 'nullable|string|max:1000',
         ]);
 
         $comment = $validated['Comment'] ?? null;
@@ -479,15 +544,17 @@ class MessageController extends Controller
             ]);
         }
 
+        $useCommentAttachments = array_key_exists('comment_attachment_descriptions', $validated);
         AttachmentBatch::store($request->file('comment_attachments', []), 'messages/' . $id,
-            function (array $prepared) use ($id, $hasComment, $comment) {
+            function (array $prepared) use ($id, $hasComment, $comment, $useCommentAttachments) {
                 $result = DB::selectOne(
                     'EXEC sp_InsertMessageComment @MessageID = ?, @UserID = ?, @Comment = ?',
                     [$id, Auth::id(), $hasComment ? $comment : 'ضمیمه اضافه شد']
                 );
                 AttachmentBatch::requireSuccess($result, 'comment');
-                $this->composer->attachFiles($id, $prepared, (int) Auth::id());
-            }
+                $this->composer->attachFiles($id, $prepared, (int) Auth::id(), $useCommentAttachments ? (int) $result->NewCommentID : null);
+            },
+            $validated['comment_attachment_descriptions'] ?? []
         );
 
         // پیام موفقیت بر اساس محتوا

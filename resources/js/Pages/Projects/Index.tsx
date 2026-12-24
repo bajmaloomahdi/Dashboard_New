@@ -2,6 +2,7 @@ import { Confirmation } from '../../Components/Confirmation';
 import { useState, useEffect } from 'react';
 import {
     Card,
+    Checkbox,
     Button,
     Input,
     Select,
@@ -30,6 +31,7 @@ import {
 import { Link, router, usePage } from '@inertiajs/react';
 import type { ColumnsType } from 'antd/es/table';
 import ListViewToggle, { useCardPage, useListViewMode } from '../../Components/Crm/ListViewToggle';
+import type { ListViewMode } from '../../Components/Crm/ListViewToggle';
 import { normalizeForFilter } from '../../Components/Crm/tableFilters';
 import PreferenceTable from '../../Components/PreferenceTable';
 import MainLayout from '../../Layouts/MainLayout';
@@ -80,8 +82,23 @@ interface PriorityOption {
 }
 
 export default function ProjectsIndex() {
-    const { projects, users, statuses, priorities, flash, canLinkCrm, parentOptions, departmentOptions } = usePage().props as any;
-    const [viewMode, setViewMode] = useListViewMode('projects.list.viewMode');
+    const { props, url } = usePage();
+    const { projects, users, statuses, priorities, flash, canLinkCrm, parentOptions, departmentOptions, filters } = props as any;
+    const [preferredView, setPreferredView] = useListViewMode('projects.list.viewMode');
+    const viewMode: ListViewMode = filters.view;
+    const showClosed: boolean = filters.show_closed;
+    const [listLoading, setListLoading] = useState(false);
+
+    useEffect(() => {
+        if (preferredView === 'grid' && viewMode === 'cards' && !new URLSearchParams(url.split('?')[1]).has('view')) {
+            router.get('/projects', { search: filters.search, is_active: filters.is_active, project_status_id: filters.project_status_id, view: 'grid' }, {
+                only: ['projects', 'filters'],
+                preserveState: true,
+                preserveScroll: true,
+                replace: true,
+            });
+        }
+    }, [preferredView, viewMode, url, filters]);
 
     const [searchText, setSearchText] = useState('');
     const [statusFilter, setStatusFilter] = useState<number | undefined>(undefined);
@@ -149,6 +166,26 @@ export default function ProjectsIndex() {
 
     const [gridFilters, setGridFilters] = useState<Record<string, string | string[]>>({});
     const [gridPage, setGridPage] = useState({ current: 1, pageSize: 20 });
+
+    const loadList = (nextView: ListViewMode, includeClosed = false) => {
+        router.get('/projects', {
+            search: filters.search,
+            is_active: filters.is_active,
+            project_status_id: filters.project_status_id,
+            view: nextView,
+            ...(includeClosed ? { show_closed: 1 } : {}),
+        }, {
+            only: ['projects', 'filters'],
+            preserveState: true,
+            preserveScroll: true,
+            onStart: () => setListLoading(true),
+            onFinish: () => setListLoading(false),
+            onSuccess: () => {
+                setPreferredView(nextView);
+                setGridPage((page) => ({ ...page, current: 1 }));
+            },
+        });
+    };
 
     const resetGridFilters = () => {
         setGridFilters({});
@@ -374,7 +411,7 @@ export default function ProjectsIndex() {
             )}
 
             <div style={{ marginBottom: 16 }}>
-                <ListViewToggle value={viewMode} onChange={setViewMode} />
+                <ListViewToggle value={viewMode} onChange={(mode) => loadList(mode)} />
             </div>
             {viewMode === 'grid' ? (
                 <Card style={STYLES.card}>
@@ -383,6 +420,7 @@ export default function ProjectsIndex() {
                         rowKey="ProjectID"
                         columns={gridColumns}
                         dataSource={gridRows}
+                        loading={listLoading}
                         size="middle"
                         tableLayout="fixed"
                         rowClassName={(project) => columnHelpers.toBool(project.IsActive) ? '' : 'project-grid-inactive'}
@@ -390,6 +428,9 @@ export default function ProjectsIndex() {
                         scroll={{ x: 1975 }}
                         toolbar={
                             <>
+                                <Checkbox checked={showClosed} disabled={listLoading} onChange={(event) => loadList('grid', event.target.checked)}>
+                                    نمایش پروژه‌های پایان‌یافته و متوقف‌شده
+                                </Checkbox>
                                 <Text type="secondary">{hasGridFilters ? `${gridRows.length} از ${filteredProjects.length} ردیف` : `${filteredProjects.length} ردیف`}</Text>
                                 <Button size="small" disabled={!hasGridFilters} icon={<ReloadOutlined />} onClick={resetGridFilters}>پاک‌کردنِ فیلترهایِ جدول</Button>
                             </>

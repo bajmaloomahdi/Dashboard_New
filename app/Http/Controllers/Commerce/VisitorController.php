@@ -50,13 +50,6 @@ final class VisitorController extends ShopController
                 }
             }
             $this->normalizeCatalog($catalog['items'], $catalog['categories']);
-            if ($preview && $request->input('section') === 'featured') {
-                foreach ($catalog['items'] as $item) {
-                    $offers = $this->productOffers($item->ProductID);
-                    $item->HasGift = count($offers['gifts']) > 0;
-                    $item->HasDiscount = count($offers['discounts']) > 0;
-                }
-            }
             return $this->json($catalog);
         }
 
@@ -87,12 +80,13 @@ final class VisitorController extends ShopController
                     : (!empty($input['allBrands']) ? '[]' : null);
                 $parameters[] = isset($input['categories']) ? json_encode($input['categories'], JSON_THROW_ON_ERROR) : null;
             }
-            [$count, $items, $units, $categories, $brands, $leafBrands] = array_pad(DB::selectResultSets($procedure, $parameters), 6, []);
+            [$count, $items, $units, $categories, $brands, $categoryBrands] = array_pad(DB::selectResultSets($procedure, $parameters), 6, []);
             $units = collect($units)->groupBy('ProductID');
             foreach ($items as $item) {
                 $item->units = $units->get($item->ProductID, collect())->values();
             }
             $this->normalizeCatalog($items, $categories);
+            $this->addOfferBadges($items, $actor, $channel, isset($input['party']) ? (int) $input['party'] : null);
 
             $result = [
                 'items' => $items, 'total' => (int) $count[0]->Total, 'categories' => $categories,
@@ -105,9 +99,10 @@ final class VisitorController extends ShopController
                 ], $brands),
             ];
             if ($channel === 'MARKETER' && $brandId === null) {
-                $result['categoryOptions'] = collect($leafBrands)->groupBy('ProductCategoryID')
+                $result['categoryOptions'] = collect($categoryBrands)->groupBy('ProductCategoryID')
                     ->map(fn ($rows) => [
                         'ProductCategoryID' => (int) $rows->first()->ProductCategoryID,
+                        'ParentCategoryID' => isset($rows->first()->ParentCategoryID) ? (int) $rows->first()->ParentCategoryID : null,
                         'DisplayName' => $rows->first()->DisplayName,
                         'BrandIDs' => $rows->pluck('BrandID')->map(fn ($id) => (int) $id)->values()->all(),
                     ])->values()->all();
@@ -178,21 +173,16 @@ final class VisitorController extends ShopController
             foreach (['initial' => 'InitialTotal', 'featured' => 'FeaturedTotal', 'recent' => 'RecentTotal'] as $name => $total) {
                 $sections[$name] = ['items' => [], 'total' => (int) $totals[0]->{$total}];
             }
-            $featuredIds = collect($members)->where('Section', 'featured')->pluck('ProductID')->map(fn ($id) => (int) $id)->values()->all();
-            $badges = $featuredIds ? collect(DB::select('EXEC dbo.sp_GetCommerceShopProductOffers ?,?,?', [
-                null, json_encode($featuredIds, JSON_THROW_ON_ERROR), $actor,
-            ]))->keyBy('ProductID') : collect();
+            $featured = [];
             foreach ($members as $member) {
-                $item = $products->get($member->ProductID);
                 if ($member->Section === 'featured') {
-                    // The same product can be displayed in other sections without offer badges.
-                    $item = clone $item;
-                    $badge = $badges->get($item->ProductID);
-                    abort_unless($badge, 404);
-                    $item->HasGift = (bool) $badge->HasGift;
-                    $item->HasDiscount = (bool) $badge->HasDiscount;
+                    $featured[$member->ProductID] = clone $products->get($member->ProductID);
                 }
-                $sections[$member->Section]['items'][] = $item;
+            }
+            $this->addOfferBadges(array_values($featured), $actor);
+            foreach ($members as $member) {
+                $sections[$member->Section]['items'][] = $member->Section === 'featured'
+                    ? $featured[$member->ProductID] : $products->get($member->ProductID);
             }
 
             return $this->json($sections + ['brands' => $brands, 'categories' => $categories]);
@@ -279,8 +269,9 @@ final class VisitorController extends ShopController
             if ($this->context($request)['managedCustomer']) {
                 $history = $this->galleryHistory($request, $actor);
             } else {
-                $receiptOnly = $request->validate(['receiptOnly' => 'sometimes|boolean'])['receiptOnly'] ?? false;
-                $history = $this->orderPage($request, $actor, 'SHOP', includeOptions: !$receiptOnly);
+                $options = $request->validate(['receiptOnly' => 'sometimes|boolean', 'remoteSellerOptions' => 'sometimes|boolean']);
+                $history = $this->orderPage($request, $actor, 'SHOP', includeOptions: empty($options['receiptOnly']),
+                    selectedPartyOptionsOnly: !empty($options['remoteSellerOptions']));
             }
             return $this->json($request->has('page') ? $history : $history['orders']);
         }
@@ -310,6 +301,13 @@ final class VisitorController extends ShopController
             }
         }
         return $this->json($paged ? ['orders' => $orders, 'total' => $total, 'pageSize' => 25] : $orders);
+    }
+
+    public function historySellerOptions(Request $request)
+    {
+        $actor = $this->actor($request);
+        abort_unless($this->checkoutChannel($request) === 'SHOP' && !$this->context($request)['managedCustomer'], 403);
+        return $this->orderPartyOptions($request, $actor, 'SHOP', 'sellers');
     }
 
     public function calculateCheckout(Request $request, CheckoutCalculation $calculator)
@@ -479,6 +477,8 @@ final class VisitorController extends ShopController
     public function offers(Request $request, int $product)
     {
         $actor = $this->actor($request);
+        $channel = 'SHOP';
+        $party = null;
         abort_unless($product > 0 && $product <= 2147483647, 404);
         if ($this->isMarketerCheckout($request)) {
             $input = $request->validate([
@@ -487,6 +487,7 @@ final class VisitorController extends ShopController
                 'unit' => 'required|integer|min:1|max:2147483647',
             ]);
             $channel = $this->checkoutChannel($request);
+            $party = (int) $input['party'];
             $this->requireOrderScope($request, $actor, $input);
             $this->checkoutOperation(fn () => DB::selectResultSets(
                 'EXEC dbo.sp_GetCommerceCheckoutGroups @Actor=?, @Items=?, @PartyID=?, @Channel=?, @RequiredBrand=?, @RequiredProduct=?',
@@ -497,7 +498,7 @@ final class VisitorController extends ShopController
             $this->requireCustomerProductAccess($actor, $product);
         }
 
-        $offers = $this->productOffers($product);
+        $offers = $this->productOffers($product, $actor, $channel, $party);
         unset($offers['price']);
 
         return $this->json($offers);

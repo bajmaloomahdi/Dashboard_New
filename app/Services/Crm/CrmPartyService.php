@@ -190,10 +190,10 @@ class CrmPartyService
     {
         $items = $this->store->getInteractions($partyId, $personId, $interactionTypeId, $status, $projectId);
 
-        // پیوست‌ها با یک فراخوانیِ اضافه (همان فیلترِ طرف‌حساب/مخاطب) و گروه‌بندی در PHP — بدونِ N+1
+        // پیوست‌های دامنهٔ همین فهرست در یک فراخوانی دریافت می‌شوند.
         $byInteraction = [];
         if ($items) {
-            foreach ($this->store->getInteractionAttachments(null, $partyId, $personId) as $att) {
+            foreach ($this->store->getInteractionAttachments(null, $partyId, $personId, projectId: $projectId) as $att) {
                 $byInteraction[(int) $att->InteractionID][] = $this->attachmentFiles->present($att);
             }
         }
@@ -227,11 +227,12 @@ class CrmPartyService
     public function prepareInteractionAttachments(array $files, array $descriptions, ?int $interactionId = null): array
     {
         $this->validateInteractionAttachments($files, $descriptions);
+        $descriptions = AttachmentBatch::descriptionsFor($files, $descriptions);
         $stored = [];
         try {
-            foreach (array_values($files) as $index => $file) {
+            foreach ($files as $index => $file) {
                 $stored[] = $this->attachmentFiles->store($file, $interactionId) + [
-                    'description' => trim((string) ($descriptions[$index] ?? '')) ?: null,
+                    'description' => $descriptions[$index] ?? null,
                 ];
             }
         } catch (\Throwable $error) {
@@ -264,7 +265,6 @@ class CrmPartyService
      */
     public function validateInteractionAttachments(array $files, array $descriptions): void
     {
-        $files = array_values($files);
         if (! $files) {
             throw new CrmValidationException('هیچ فایلی برایِ پیوست انتخاب نشده است.');
         }
@@ -280,6 +280,33 @@ class CrmPartyService
             if ($desc !== null && mb_strlen(trim($desc)) > CrmInteractionAttachmentFiles::MAX_DESCRIPTION) {
                 throw new CrmValidationException('توضیحاتِ هر پیوست حداکثر ۱۰۰۰ کاراکتر است.');
             }
+        }
+    }
+
+    public function applyInteractionAttachmentChanges(int $interactionId, int $userId, array $removed, array $edited): void
+    {
+        $attachments = collect($this->store->getInteractionAttachments($interactionId))->keyBy('InteractionAttachmentID');
+        foreach ($edited as $change) {
+            $id = (int) $change['id'];
+            $file = $attachments->get($id);
+            if (!$file || in_array($id, $removed, true)) {
+                throw new CrmValidationException('پیوست متعلق به این تعامل نیست.');
+            }
+            if ($file->Description !== $change['expected']) {
+                throw new CrmValidationException('توضیح پیوست تغییر کرده است. صفحه را تازه‌سازی کنید.');
+            }
+            $result = DB::selectOne('EXEC dbo.sp_Crm_UpdateInteractionAttachmentDescription ?, ?, ?, ?', [
+                $interactionId, $id, $change['description'], $userId,
+            ]);
+            if ((int) ($result->Updated ?? 0) !== 1) {
+                throw new CrmValidationException('ذخیرهٔ توضیح پیوست انجام نشد.');
+            }
+        }
+        foreach ($removed as $id) {
+            if (!$attachments->has($id)) {
+                throw new CrmValidationException('پیوست متعلق به این تعامل نیست.');
+            }
+            $this->deleteInteractionAttachment($id, $userId);
         }
     }
 
@@ -327,7 +354,6 @@ class CrmPartyService
      */
     public function addPartyImages(int $partyId, array $files, array $descriptions, int $userId): int
     {
-        $files = array_values($files);
         if (! $files) {
             throw new CrmValidationException('هیچ تصویری برایِ افزودن انتخاب نشده است.');
         }
@@ -345,10 +371,11 @@ class CrmPartyService
             }
         }
 
+        $descriptions = AttachmentBatch::descriptionsFor($files, $descriptions);
         $stored = [];
         try {
-            foreach ($files as $file) {
-                $stored[] = $this->partyImageFiles->store($file, $partyId);
+            foreach ($files as $index => $file) {
+                $stored[$index] = $this->partyImageFiles->store($file, $partyId);
             }
 
             DB::transaction(function () use ($stored, $descriptions, $partyId, $userId) {
@@ -357,7 +384,7 @@ class CrmPartyService
                         'partyId' => $partyId,
                         'imagePath' => $s['path'],
                         'imageMimeType' => $s['mime'],
-                        'description' => trim((string) ($descriptions[$i] ?? '')) ?: null,
+                        'description' => $descriptions[$i] ?? null,
                         'userId' => $userId,
                     ]);
                     AttachmentBatch::commit($s['uploadId']);
@@ -438,9 +465,9 @@ class CrmPartyService
      *
      * @param  array<int, mixed>  $files
      */
-    public function addPartyAttachments(int $partyId, array $files, int $userId): int
+    public function addPartyAttachments(int $partyId, array $files, int $userId, array $descriptions = []): int
     {
-        $files = array_values($files);
+        $descriptions = AttachmentBatch::descriptionsFor($files, $descriptions);
         if (! $files) {
             throw new CrmValidationException('هیچ فایلی برایِ افزودن انتخاب نشده است.');
         }
@@ -453,8 +480,8 @@ class CrmPartyService
 
         $stored = [];
         try {
-            foreach ($files as $file) {
-                $stored[] = $this->partyAttachmentFiles->store($file, $partyId);
+            foreach ($files as $key => $file) {
+                $stored[] = $this->partyAttachmentFiles->store($file, $partyId) + ['description' => $descriptions[$key] ?? null];
             }
 
             DB::transaction(function () use ($stored, $partyId, $userId) {
@@ -465,6 +492,7 @@ class CrmPartyService
                         'fileExtension' => $s['extension'],
                         'fileSize' => $s['size'],
                         'filePath' => $s['path'],
+                        'description' => $s['description'],
                         'userId' => $userId,
                     ]);
                     AttachmentBatch::commit($s['uploadId']);
@@ -513,7 +541,7 @@ class CrmPartyService
      * پس SP تنها مرجعِ معتبرِ بررسیِ Code/IsActive است (بدونِ تکرارِ لیست در این لایه).
      * وضعیتِ یک تعاملِ موجود از این مسیر تغییر نمی‌کند (فقط setInteractionStatus).
      */
-    public function saveInteraction(array $input, int $userId): object
+    public function saveInteraction(array $input, int $userId, bool $projectContractorCreate = false): object
     {
         $status = isset($input['status']) ? strtoupper(trim($input['status'])) : null;
         if (! empty($input['interactionId'])) {
@@ -535,6 +563,8 @@ class CrmPartyService
             'ownerUserId' => $input['ownerUserId'] ?? null,
             'requestId' => $input['requestId'] ?? null,
             'expectedVersion' => $input['expectedVersion'] ?? null,
+            'providedFields' => !empty($input['interactionId']) ? json_encode(array_keys($input), JSON_THROW_ON_ERROR) : null,
+            'projectContractorCreate' => (int) $projectContractorCreate,
             'userId' => $userId,
         ]);
     }
@@ -690,6 +720,16 @@ class CrmPartyService
     public function commercialAgentCategoryPolicy(int $partyId, int $actor): ?object
     {
         return $this->store->getCommercialAgentCategoryPolicy($partyId, $actor);
+    }
+
+    public function supplierCategoryPolicy(int $partyId, int $actor, ?array $preview = null): ?object
+    {
+        return $this->store->getSupplierCategoryPolicy($partyId, $actor, $preview);
+    }
+
+    public function saveSupplierCategoryPolicy(int $partyId, int $actor, array $categories, ?string $version): object
+    {
+        return $this->store->saveSupplierCategoryPolicy($partyId, $actor, $categories, $version);
     }
 
     public function saveCommercialAgentCategoryPolicy(int $partyId, array $input, int $actor): object

@@ -1,9 +1,10 @@
 import { newestFirst } from '../../Utils/newestFirst';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Button, Input } from 'antd';
 import { EditOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { gregorianToJalaliDateTimeDisplay, toEnglishDigits } from '../../Utils/jalali';
 import { requestForm } from '../../Utils/formRequest';
+import { appendAttachmentDrafts, type AttachmentDraft } from '../../Components/AttachmentQueue';
 
 /** ضمیمهٔ رویداد (پچِ ۱۱۷) — مسیرِ فیزیکی هرگز به مرورگر نمی‌آید؛ دانلود از Routeِ دارایِ کنترلِ دسترسی */
 export interface EventAttachment {
@@ -12,6 +13,7 @@ export interface EventAttachment {
     FileExtension: string | null;
     FileSize: number | string;
     DownloadUrl: string;
+    OriginalStart?: string | null;
     UploadedByName?: string | null;
     /** پچِ ۱۳۷ — توضیحِ ضمیمه و زمانِ افزودن («YYYY-MM-DD HH:mm:ss») */
     Description?: string | null;
@@ -30,9 +32,11 @@ function sizeLabel(bytes: number): string {
 export default function EventAttachmentList({
     items,
     onSaveDescription,
+    renderActions,
 }: {
     items: EventAttachment[];
     onSaveDescription?: (attachmentId: number, description: string) => Promise<boolean>;
+    renderActions?: (attachment: EventAttachment) => ReactNode;
 }) {
     const [editingId, setEditingId] = useState<number | null>(null);
     const [draft, setDraft] = useState('');
@@ -58,7 +62,7 @@ export default function EventAttachmentList({
                                 <PaperClipOutlined />
                                 <span style={{ overflowWrap: 'anywhere' }}>{a.FileName}</span>
                             </a>
-                            <span style={{ color: '#9CA3AF', fontSize: 12 }} dir="ltr">{toEnglishDigits(sizeLabel(Number(a.FileSize) || 0))}</span>
+                            <span style={{ color: '#9CA3AF', fontSize: 12 }} dir="ltr">{toEnglishDigits(sizeLabel(Number(a.FileSize) || 0))}{a.FileExtension ? ` · ${a.FileExtension}` : ''}</span>
                             {onSaveDescription && editingId !== id ? (
                                 <Button
                                     type="text"
@@ -95,6 +99,7 @@ export default function EventAttachmentList({
                         ) : a.Description ? (
                             <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginTop: 4, fontSize: 13 }}>{a.Description}</div>
                         ) : null}
+                        {renderActions?.(a)}
                     </div>
                 );
             })}
@@ -115,10 +120,9 @@ export async function saveEventAttachmentDescription(eventId: number, attachment
 }
 
 /** بارگذاریِ فایل‌ها برایِ یک رویداد (همه یا هیچ در سرور) */
-export async function uploadEventAttachments(eventId: number, files: File[], description?: string, occurrenceStart?: string): Promise<{ success: boolean; message: string; attachments?: EventAttachment[] }> {
+export async function uploadEventAttachments(eventId: number, files: AttachmentDraft[], occurrenceStart?: string): Promise<{ success: boolean; message: string; attachments?: EventAttachment[] }> {
     const form = new FormData();
-    files.forEach((f) => form.append('files[]', f));
-    if (description && description.trim()) form.append('Description', description.trim()); // پچِ ۱۳۷
+    appendAttachmentDrafts(form, files, 'files');
     try {
         const data = await requestForm(`/calendar/events/${eventId}/attachments?occurrence=${encodeURIComponent(occurrenceStart ?? '')}`, 'POST', form);
         const firstError = data.errors ? (Object.values(data.errors).flat()[0] as string) : null;

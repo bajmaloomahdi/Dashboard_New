@@ -117,6 +117,28 @@ class CrmProductCategoryTest extends TestCase
         $this->assertMatchesRegularExpression('/^\d+$/', $rows[$a]['Code']);
     }
 
+    public function test_storefront_visibility_uses_its_own_setting_and_a_current_category_version(): void
+    {
+        $parentName = $this->uniq('Visibility parent');
+        $parent = $this->category($parentName);
+        $child = $this->category($this->uniq('Visibility child'), $parent);
+        $version = collect($this->categoryRows())->firstWhere('ProductCategoryID', $parent)['CategoryVersion'];
+        $edit = ['productCategoryId' => $parent, 'displayName' => $parentName, 'expectedVersion' => $version];
+        $this->assertDatabaseHas('CrmProductCategories', ['ProductCategoryID' => $parent, 'ShowInShopAndVisitor' => 1]);
+        $this->assertDatabaseHas('CrmProductCategories', ['ProductCategoryID' => $child, 'ShowInShopAndVisitor' => 1]);
+
+        $viewer = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($viewer, ['CRM_VIEW']);
+        $this->as($viewer)->postJson('/crm/product-categories', $edit + ['showInShopAndVisitor' => false])->assertForbidden();
+        $this->saveCategory($edit + ['showInShopAndVisitor' => false])->assertOk();
+        $this->saveCategory($edit + ['showInShopAndVisitor' => true])->assertUnprocessable();
+        $this->saveCategory(['productCategoryId' => $parent, 'displayName' => $parentName, 'sortOrder' => 2])->assertOk();
+        $this->assertDatabaseHas('CrmProductCategories', ['ProductCategoryID' => $parent, 'IsActive' => 1, 'ShowInShopAndVisitor' => 0]);
+        $this->assertDatabaseHas('CrmProductCategories', ['ProductCategoryID' => $child, 'IsActive' => 1, 'ShowInShopAndVisitor' => 1]);
+        $lookup = collect($this->getJson('/commerce/products/lookups')->assertOk()->json('categories'));
+        $this->assertTrue($lookup->contains(fn ($item) => (int) $item['value'] === $parent));
+    }
+
     public function test_loop_is_prevented_when_changing_parent(): void
     {
         $a = $this->category($this->uniq('ریشه'));

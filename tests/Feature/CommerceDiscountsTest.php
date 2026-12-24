@@ -29,6 +29,8 @@ class CommerceDiscountsTest extends TestCase
     public function test_preview_binds_purchase_and_payment_and_keeps_amounts_exact(): void
     {
         $this->signIn();
+        DB::shouldReceive('selectOne')->once()->with('EXEC dbo.sp_Crm_GetParty @PartyID = ?', [17])
+            ->andReturn((object) ['IsActive' => 1, 'CooperationEndedAt' => null]);
         $items = [['productId' => 12, 'unitId' => 2, 'quantity' => 4, 'unitPrice' => '9007199254740993']];
         DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_ResolveCommerceDiscounts ?,?,?,?,?,?', [
             42, 17, null, '2026-11-23', 'NON_CASH', json_encode($items),
@@ -100,6 +102,8 @@ class CommerceDiscountsTest extends TestCase
     public function test_gift_preview_passes_payment_only_when_supplied(): void
     {
         $this->signIn();
+        DB::shouldReceive('selectOne')->once()->with('EXEC dbo.sp_Crm_GetParty @PartyID = ?', [17])
+            ->andReturn((object) ['IsActive' => 1, 'CooperationEndedAt' => null]);
         $items = [['productId' => 12, 'unitId' => 2, 'quantity' => 4]];
         DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_ResolveCommerceGifts ?,?,?,?,?,?', [
             42, 17, null, '2026-11-23', json_encode($items), 'CASH',

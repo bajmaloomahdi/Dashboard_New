@@ -9,6 +9,7 @@ import { GridThemeBoundary, GridThemeButton } from '../../Components/GridTheme';
 import MainLayout from '../../Layouts/MainLayout';
 import PageHeader from '../../Components/PageHeader';
 import PersianDateInput from '../../Components/PersianDateInput';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 import { gregorianToJalaliDisplay, toEnglishDigits } from '../../Utils/jalali';
 import type { OrderCalculation } from '../../Visitor/OrderBreakdown';
 import { orderStatusLabels, type OrderStatus } from '../../Visitor/orderStatus';
@@ -194,6 +195,14 @@ function ReceivedOrderGrid({ orders, total, page, pageSize, filters, options }: 
     }
     function selection(name: string, title: string, choices = options[name] ?? []) {
         const value = draft[name];
+        if (['customers', 'sellers', 'agents', 'suppliers'].includes(name)) {
+            return <PartyAutocomplete<number[]> aria-label={title} mode="multiple" size="small"
+                placeholder={title} maxTagCount="responsive" maxCount={100} style={{ minWidth: 0, width: '100%' }}
+                searchUrl={'/commerce/received-orders/party-options?kind=' + name}
+                value={Array.isArray(value) ? value.map(Number) : []}
+                selectedOptions={choices.map(choice => ({ value: Number(choice.value), label: choice.label }))}
+                onChange={values => edit(name, values.map(String))} />;
+        }
         return <MultiSelectFilterInput label={title} value={Array.isArray(value) ? value : []}
             options={choices} onChange={values => edit(name, values)} />;
     }

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Modal, Form, Input, InputNumber, TreeSelect, Button, Alert, Typography } from 'antd';
+import { Modal, Form, Input, InputNumber, TreeSelect, Button, Alert, Typography, Checkbox } from 'antd';
 import { SaveOutlined, CloseOutlined } from '@ant-design/icons';
 import { crmApi } from '../../../Components/Crm/crmApi';
 import { ProductCategoryRow, selfAndDescendants, toTreeSelectData } from '../../../Components/Crm/productCategoryTree';
+import { toBool } from '../../../Utils/bool';
 
 const { Text } = Typography;
 
@@ -26,6 +27,7 @@ export default function CategoryFormModal({ open, onClose, editingCategory, defa
     const [displayName, setDisplayName] = useState('');
     const [parentId, setParentId] = useState<number | null>(null);
     const [sortOrder, setSortOrder] = useState<number>(0);
+    const [showInShopAndVisitor, setShowInShopAndVisitor] = useState(true);
     const [processing, setProcessing] = useState(false);
     const [formError, setFormError] = useState<string | null>(null);
 
@@ -34,6 +36,7 @@ export default function CategoryFormModal({ open, onClose, editingCategory, defa
         setDisplayName(editingCategory?.DisplayName || '');
         setParentId(editingCategory ? (editingCategory.ParentCategoryID === null ? null : Number(editingCategory.ParentCategoryID)) : defaultParentId);
         setSortOrder(editingCategory ? Number(editingCategory.SortOrder) || 0 : 0);
+        setShowInShopAndVisitor(toBool(editingCategory?.ShowInShopAndVisitor ?? true));
         setFormError(null);
     }, [open, editingCategory, defaultParentId]);
 
@@ -60,6 +63,8 @@ export default function CategoryFormModal({ open, onClose, editingCategory, defa
             parentCategoryId: parentId ?? undefined,
             displayName: displayName.trim(),
             sortOrder,
+            showInShopAndVisitor,
+            expectedVersion: editingCategory?.CategoryVersion,
         });
         setProcessing(false);
         if (!res.ok || !res.success) {
@@ -109,6 +114,12 @@ export default function CategoryFormModal({ open, onClose, editingCategory, defa
 
                 <Form.Item label="ترتیب">
                     <InputNumber value={sortOrder} onChange={(v) => setSortOrder(Number(v) || 0)} style={{ width: 120 }} size="large" />
+                </Form.Item>
+                <Form.Item>
+                    <Checkbox checked={showInShopAndVisitor} disabled={processing}
+                        onChange={event => setShowInShopAndVisitor(event.target.checked)}>
+                        نمایش در شاپ و اپ سفارش‌گیری
+                    </Checkbox>
                 </Form.Item>
             </Form>
         </Modal>

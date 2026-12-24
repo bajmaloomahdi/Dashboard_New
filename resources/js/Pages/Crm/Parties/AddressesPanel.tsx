@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { Confirmation } from '../../../Components/Confirmation';
 import PreferenceTable from '../../../Components/PreferenceTable';
 import { useEffect, useState } from 'react';
@@ -293,13 +294,13 @@ export default function AddressesPanel({ partyId, personId, items: initialItems,
     return (
         <div>
             {canManage ? (
-                <div dir="rtl" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                <PartyTabActions style={{ marginBottom: 12 }}>
                     <Button type={formOpen ? 'default' : 'primary'} icon={<PlusOutlined />} onClick={openCreate} disabled={saving}>آدرسِ جدید</Button>
                     {formOpen && <>
                         <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>ثبت</Button>
                         <Button icon={<CloseOutlined />} onClick={() => setFormOpen(false)} disabled={saving}>انصراف</Button>
                     </>}
-                </div>
+                </PartyTabActions>
             ) : null}
 
             {error && !formOpen ? <Alert type="error" showIcon message={error} closable onClose={() => setError(null)} style={{ marginBottom: 12, borderRadius: 8 }} /> : null}

@@ -8,10 +8,11 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\Concerns\CreatesPermissionlessUser;
 use Tests\TestCase;
+use Tests\Concerns\CreatesCrmRelatedPerson;
 
 class CrmFollowUpCalendarTest extends TestCase
 {
-    use CreatesPermissionlessUser, DatabaseTransactions;
+    use CreatesCrmRelatedPerson, CreatesPermissionlessUser, DatabaseTransactions;
 
     private function party(): int
     {
@@ -43,7 +44,7 @@ class CrmFollowUpCalendarTest extends TestCase
         $nextOwner = $this->createUserWithoutRoles();
         $this->grantPermissionsTo($nextOwner, ['CRM_VIEW', 'CALENDAR_VIEW']);
         $input = [
-            'partyId' => $party, 'interactionTypeId' => $this->typeId('FOLLOWUP'),
+            'partyId' => $party, 'personId' => $this->createCrmRelatedPerson($party), 'interactionTypeId' => $this->typeId('FOLLOWUP'),
             'subject' => 'پیگیری آزمون', 'description' => 'توضیحات خصوصی پیگیری',
             'interactionDate' => '2099-08-01 10:30:00', 'requestId' => (string) Str::uuid(),
         ];
@@ -89,7 +90,7 @@ class CrmFollowUpCalendarTest extends TestCase
         $owner = $this->createUserWithoutRoles();
         $this->grantPermissionsTo($owner, ['CRM_VIEW', 'CALENDAR_VIEW']);
         $input = [
-            'partyId' => $party, 'interactionTypeId' => $this->typeId('FOLLOWUP'),
+            'partyId' => $party, 'personId' => $this->createCrmRelatedPerson($party), 'interactionTypeId' => $this->typeId('FOLLOWUP'),
             'subject' => 'یادآوری آزمون', 'ownerUserId' => $owner,
         ];
         $pastId = (int) $this->postJson('/crm/interactions', $input + ['interactionDate' => '2020-01-01 10:00:00'])
@@ -122,7 +123,7 @@ class CrmFollowUpCalendarTest extends TestCase
         $party = $this->party();
         $request = (string) Str::uuid();
         $this->postJson('/crm/interactions', [
-            'partyId' => $party, 'interactionTypeId' => $this->typeId('CALL'),
+            'partyId' => $party, 'personId' => $this->createCrmRelatedPerson($party), 'interactionTypeId' => $this->typeId('CALL'),
             'subject' => 'تماس آزمون تراکنش', 'interactionDate' => '2099-08-01 11:00:00', 'requestId' => $request,
             'followUp' => [
                 'interactionTypeId' => $this->typeId('NOTE'), 'subject' => 'نوع نامعتبر برای پیگیری',
@@ -135,7 +136,7 @@ class CrmFollowUpCalendarTest extends TestCase
     public function test_rescheduling_across_now_keeps_the_same_event_and_calendar_cannot_edit_or_delete_it(): void
     {
         $party = $this->party();
-        $payload = ['partyId' => $party, 'interactionTypeId' => $this->typeId('FOLLOWUP'), 'subject' => 'آزمون تغییر موعد'];
+        $payload = ['partyId' => $party, 'personId' => $this->createCrmRelatedPerson($party), 'interactionTypeId' => $this->typeId('FOLLOWUP'), 'subject' => 'آزمون تغییر موعد'];
         $id = (int) $this->postJson('/crm/interactions', $payload + ['interactionDate' => '2099-06-15 17:20:00'])
             ->assertOk()->json('interactionId');
         $event = $this->linkedEvent($id);

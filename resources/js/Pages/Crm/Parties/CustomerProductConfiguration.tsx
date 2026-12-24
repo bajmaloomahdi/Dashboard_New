@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Radio, Select, Space, Spin, TreeSelect, Typography } from 'antd';
 import { crmApi } from '../../../Components/Crm/crmApi';
@@ -88,6 +89,10 @@ export default function CustomerProductConfiguration({ partyId, purchase, canMan
 
     return <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         <Typography.Title level={5}>{purchase ? 'محدودیت‌های خرید' : 'برندها و دسته‌بندی محصولات'}</Typography.Title>
+        <PartyTabActions>
+            {!loading && draft && canManage && <Button type="primary" loading={saving} disabled={!changed || !valid} onClick={() => void save()}>ذخیره تغییرات</Button>}
+            <Button disabled={loading || saving} onClick={() => void refresh()}>تازه‌سازی</Button>
+        </PartyTabActions>
         {purchase ? <Alert type="info" showIcon message="این تنظیمات برای تمام سفارش‌گیرندگان این مشتری اعمال می‌شود. در صورت فعال بودن هر دو محدودیت، هر دو شرط باید برقرار باشند." />
             : <Typography.Text type="secondary">این انتخاب‌ها برای اطلاعات تحلیلی CRM و شناخت بازار استفاده می‌شوند. جزئیات برندهای دارای ارتباط تجاری در گرید زیر قابل ثبت است.</Typography.Text>}
         {feedback && <Alert showIcon type={feedback.type} message={feedback.message} />}
@@ -108,9 +113,7 @@ export default function CustomerProductConfiguration({ partyId, purchase, canMan
                     style={{ width: '100%' }} placeholder="انتخاب برندها" value={draft.brands} options={brandOptions} disabled={!canManage || saving}
                     onChange={(values: number[]) => change({ brands: values })} />}
             </Card>
-            {canManage && <Button type="primary" loading={saving} disabled={!changed || !valid} onClick={() => void save()}>ذخیره تغییرات</Button>}
             {purchase && !valid && <Typography.Text type="warning">برای هر محدودیت فعال حداقل یک گزینه انتخاب کنید.</Typography.Text>}
         </>}
-        <Button disabled={loading || saving} onClick={() => void refresh()}>تازه‌سازی</Button>
     </Space>;
 }

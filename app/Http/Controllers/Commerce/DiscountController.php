@@ -18,6 +18,10 @@ class DiscountController
 
         return Inertia::render('Commerce/Discounts', [
             'canSimulate' => array_diff(OrderSimulatorController::REQUIRED_PERMISSIONS, $permissions) === [],
+            'canSearchParties' => in_array('CRM_VIEW', $permissions, true),
+            'provinces' => array_map(static fn ($row) => [
+                'ProvinceID' => (int) $row->ProvinceID, 'DisplayName' => $row->DisplayName,
+            ], DB::select('EXEC dbo.sp_Crm_GetProvinces')),
             'permissions' => array_values(array_filter($permissions, fn ($code) => str_starts_with($code, 'COMMERCE_DISCOUNT_'))),
         ]);
     }
@@ -72,13 +76,18 @@ class DiscountController
                     $fail('تاریخ پایان نامعتبر است.');
                 }
             }],
-            'sort' => 'sometimes|in:id,description,date', 'direction' => 'sometimes|in:ascend,descend',
+            'createdFrom' => 'nullable|date_format:Y-m-d',
+            'createdThrough' => 'nullable|date_format:Y-m-d'.($request->filled('createdFrom') ? '|after_or_equal:createdFrom' : ''),
+            'createdTime' => 'nullable|date_format:H:i:s',
+            'sort' => 'sometimes|in:id,description,date,created,createdTime', 'direction' => 'sometimes|in:ascend,descend',
         ]);
 
         return $this->call($request, 'GetCommerceDiscountDocuments', [
             $data['page'] ?? 1, $data['size'] ?? 20, $data['search'] ?? null, $this->json($data['statuses'] ?? []),
             $data['sort'] ?? 'id', (int) (($data['direction'] ?? 'descend') === 'descend'),
             $this->json($data['priorities'] ?? []), $this->json($data['endDates'] ?? []), $this->json($data['startDates'] ?? []),
+            ...((isset($data['createdFrom']) || isset($data['createdThrough']) || isset($data['createdTime']))
+                ? [$data['createdFrom'] ?? null, $data['createdThrough'] ?? null, $data['createdTime'] ?? null] : []),
         ], fn ($sets) => [
             'items' => $sets[0], 'total' => (int) $sets[1][0]->Total,
             'priorities' => array_column($sets[2], 'Priority'),
@@ -93,7 +102,7 @@ class DiscountController
         return $this->call($request, 'GetCommerceDiscountDocument', [$document], function ($sets) {
             abort_unless(isset($sets[0][0]), 404);
 
-            $rules = $this->decode($sets[1], ['Products', 'Types', 'Activities', 'RuleBrands', 'RuleCategories', 'RuleSuppliers']);
+            $rules = $this->decode($sets[1], ['Products', 'Types', 'Activities', 'RuleBrands', 'RuleCategories', 'RuleSuppliers', 'RuleProvinces']);
             foreach ($rules as $rule) {
                 if (isset($rule->MinAmount)) {
                     $rule->MinAmount = (string) $rule->MinAmount;
@@ -123,6 +132,7 @@ class DiscountController
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|distinct',
             'categories' => 'sometimes|list|max:100', 'categories.*' => 'integer|min:1|distinct',
             'suppliers' => 'sometimes|list|max:100', 'suppliers.*' => 'integer|min:1|distinct',
+            'provinces' => 'sometimes|nullable|list|max:100', 'provinces.*' => 'integer|min:1|distinct',
             'version' => 'required|integer|min:1', 'appliesTo' => 'required|in:LINE,ORDER',
             'brand' => 'nullable|integer|min:1', 'payment' => 'nullable|in:CASH,NON_CASH',
             'minQuantity' => 'nullable|integer|min:1', 'minAmount' => 'nullable|integer|min:1',
@@ -138,12 +148,15 @@ class DiscountController
             $this->json(array_map('intval', $data['products'])), $this->json(array_map('intval', $data['types'])),
             $this->json(array_map('intval', $data['activities'])),
         ];
-        if (isset($data['brands']) || isset($data['categories']) || isset($data['suppliers'])) {
+        if (isset($data['brands']) || isset($data['categories']) || isset($data['suppliers']) || isset($data['provinces'])) {
             $hasBrandOrCategory = isset($data['brands']) || isset($data['categories']);
             $arguments[] = $hasBrandOrCategory ? $this->json(array_map('intval', $data['brands'] ?? [])) : null;
             $arguments[] = $hasBrandOrCategory ? $this->json(array_map('intval', $data['categories'] ?? [])) : null;
-            if (isset($data['suppliers'])) {
-                $arguments[] = $this->json(array_map('intval', $data['suppliers']));
+            if (isset($data['suppliers']) || isset($data['provinces'])) {
+                $arguments[] = isset($data['suppliers']) ? $this->json(array_map('intval', $data['suppliers'])) : null;
+            }
+            if (isset($data['provinces'])) {
+                $arguments[] = $this->json(array_map('intval', $data['provinces']));
             }
         }
 
@@ -177,11 +190,19 @@ class DiscountController
             'search' => 'nullable|string|max:150', 'category' => 'nullable|integer|min:1',
             'brand' => 'nullable|integer|min:1', 'includeSelected' => 'sometimes|boolean',
             'includeSuppliers' => 'sometimes|boolean',
+            'suppliersOnly' => 'sometimes|boolean',
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|distinct',
             'categories' => 'sometimes|list|max:100', 'categories.*' => 'integer|min:1|distinct',
             'suppliers' => 'sometimes|list|max:100', 'suppliers.*' => 'integer|min:1|distinct',
             'selected' => 'sometimes|list|max:500', 'selected.*' => 'integer|min:1',
         ]);
+
+        if (!empty($data['suppliersOnly'])) {
+            $search = trim($data['search'] ?? '');
+            return $this->call($request, 'GetCommerceDiscountLookups',
+                [$search !== '' ? $search : null, null, '[]', null, 0, null, null, null, 0, 1, $search === '' ? 5 : 50],
+                fn ($sets) => ['suppliers' => $sets[0] ?? []]);
+        }
 
         $arguments = [
             $data['search'] ?? null, $data['category'] ?? null, $this->json($data['selected'] ?? []),
@@ -219,6 +240,12 @@ class DiscountController
             'items.*.unitPrice' => ['required', 'regex:/\A[0-9]{1,19}\z/'],
             'items.*.quantity' => 'required|integer|between:1,2147483647',
         ]);
+        $party = DB::selectOne('EXEC dbo.sp_Crm_GetParty @PartyID = ?', [$data['party']]);
+        if (!$party || (int) $party->IsActive !== 1 || !empty($party->CooperationEndedAt)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'party' => 'طرف‌حساب انتخاب‌شده یافت نشد یا امکان استفاده در پیش‌نمایش را ندارد.',
+            ]);
+        }
 
         return $this->call($request, 'ResolveCommerceDiscounts', [
             $data['party'], $data['brand'] ?? null, $data['date'], $data['payment'] ?? null, $this->json($data['items']),

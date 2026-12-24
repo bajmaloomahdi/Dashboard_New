@@ -249,6 +249,24 @@ class ProjectContractorTest extends TestCase
         $this->assertSame('تعاملِ ثبت‌شده از پروژه', $row->Subject);
     }
 
+    public function test_project_comment_saves_descriptions_with_their_files(): void
+    {
+        Storage::fake('public');
+        $projectId = $this->createProject();
+        $this->as(self::PLAIN_MEMBER)->post("/projects/{$projectId}/comments", [
+            'Comment' => 'نظر و فایل آزمایشی',
+            'attachments' => [
+                UploadedFile::fake()->createWithContent('project-first.txt', 'first bytes'),
+                UploadedFile::fake()->createWithContent('project-second.txt', 'second bytes'),
+            ],
+            'descriptions' => ['توضیح اول', '0'],
+        ], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('success', true);
+        $files = collect(DB::select('EXEC dbo.sp_GetProjectAttachmentsList ?', [$projectId]))->keyBy('FileName');
+        $this->assertSame('توضیح اول', $files['project-first.txt']->Description);
+        $this->assertSame('0', $files['project-second.txt']->Description);
+        $this->assertSame('second bytes', Storage::disk('public')->get($files['project-second.txt']->FilePath));
+    }
+
     public function test_project_interaction_saves_attachments_in_the_same_request(): void
     {
         Storage::fake('local');

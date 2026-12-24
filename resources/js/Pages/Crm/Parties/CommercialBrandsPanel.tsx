@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import LegacyBrandResolutionActions, { LegacyBrandResolutionModal, type LegacyBrandSelection } from './LegacyBrandResolutionModal';
 import { useState } from 'react';
 import { Alert, Button, Checkbox, Form, Modal, Select, Space, Tag, Typography } from 'antd';
@@ -118,13 +119,11 @@ export default function CommercialBrandsPanel({ party, canManage, canDelete, pro
 
     return (
         <Space direction="vertical" size={8} style={{ width: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <Typography.Title level={5} style={{ margin: 0 }}>{sectionTitle}</Typography.Title>
-                <Space wrap>
-                    <Button size="small" disabled={!filters.hasAny} onClick={filters.clear}>پاک‌کردن فیلترها</Button>
-                    {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => void open(null)} disabled={!relationshipOptions.length || busy}>{isCustomer ? 'افزودن برند' : 'افزودن ارتباط تجاری'}</Button>}
-                </Space>
-            </div>
+            <Typography.Title level={5} style={{ margin: 0 }}>{sectionTitle}</Typography.Title>
+            <PartyTabActions>
+                {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => void open(null)} disabled={!relationshipOptions.length || busy}>{isCustomer ? 'افزودن برند' : 'افزودن ارتباط تجاری'}</Button>}
+                <Button size="small" disabled={!filters.hasAny} onClick={filters.clear}>پاک‌کردن فیلترها</Button>
+            </PartyTabActions>
             <LegacyBrandResolutionActions partyId={party.PartyID} links={operationalLinks.filter(link => toBool(link.NeedsCommercialResolution))} canManage={canManage} onResolved={onChanged} />
             {legacyPreview && <LegacyBrandResolutionModal partyId={party.PartyID} selection={legacyPreview} onClose={() => setLegacyPreview(undefined)} onResolved={onChanged} />}
             {editing === undefined && error && <Alert type="error" showIcon message={error} />}

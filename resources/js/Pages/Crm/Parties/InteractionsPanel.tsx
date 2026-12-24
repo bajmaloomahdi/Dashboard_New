@@ -1,3 +1,5 @@
+import AttachmentQueue, { appendAttachmentDrafts, type AttachmentDraft } from '../../../Components/AttachmentQueue';
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import type { JSX } from 'react';
 import { Confirmation } from '../../../Components/Confirmation';
 import { compareGridValues } from '../../../Utils/gridSorting';
@@ -5,7 +7,7 @@ import { newestFirst } from '../../../Utils/newestFirst';
 import { messageRequestId } from '../../../Utils/messageRequestId';
 import PreferenceTable from '../../../Components/PreferenceTable';
 import { useRef, useState } from 'react';
-import { Button, Input, Select, Space, Tag, Typography, Alert, Empty, Checkbox, TimePicker, Tooltip, Upload } from 'antd';
+import { Button, Input, Select, Space, Tag, Typography, Alert, Empty, Checkbox, TimePicker, Tooltip } from 'antd';
 import {
     PlusOutlined, SaveOutlined, CloseOutlined, EditOutlined, CheckCircleOutlined, StopOutlined, CheckOutlined,
     RedoOutlined, PhoneOutlined, TeamOutlined, FileTextOutlined, ClockCircleOutlined, PaperClipOutlined, DeleteOutlined, UndoOutlined,
@@ -15,7 +17,10 @@ import dayjs, { Dayjs } from 'dayjs';
 import { crmApi } from '../../../Components/Crm/crmApi';
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import PersianDateInput from '../../../Components/PersianDateInput';
+import TimeInput from '../../../Components/TimeInput';
+import PartyAutocomplete from '../../../Components/PartyAutocomplete';
 import { toBool } from '../../../Utils/bool';
+import { crmPersonNameWithoutTitle, formatCrmPersonName } from '../../../Utils/crmPersonName';
 import { gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
 
@@ -44,13 +49,6 @@ interface InteractionAttachment {
     DownloadUrl: string;
 }
 
-/** فایلِ تازه‌انتخاب‌شده (هنوز ارسال نشده) + توضیحاتش */
-interface PendingAttachment {
-    uid: string;
-    file: File;
-    description: string;
-}
-
 interface Interaction {
     InteractionID: number;
     /** Code قدیمی (برایِ Fallbackِ رنگ/آیکن) — منبعِ اصلیِ عنوان اکنون InteractionTypeDisplayName است */
@@ -64,6 +62,7 @@ interface Interaction {
     ProjectTitle: string | null;
     PersonID: number | null;
     PersonName: string | null;
+    PersonTitleName?: string | null;
     OwnerUserID: number | null;
     OwnerName: string | null;
     /** کاربرِ ثبت‌کنندهٔ رکورد (UserID_InsertFirst) — متمایز از «مسئول»/Owner */
@@ -85,12 +84,11 @@ interface Interaction {
 interface InteractionsPanelProps {
     /** حالتِ طرف‌حساب: تعاملاتِ همین طرف‌حساب (مخاطب از relatedPersons انتخاب می‌شود) */
     partyId?: number;
-    /** حالتِ مخاطب (صفحهٔ مخاطب): همهٔ تعاملاتِ این مخاطب؛ طرف‌حساب اختیاری و از personParties */
+    /** حالت مخاطب: طرف‌حساب باید از رابطه‌های فعال همین مخاطب انتخاب شود. */
     personId?: number;
     items: Interaction[];
     relatedPersons?: { PersonID: number; DisplayName: string }[];
-    /** فقط حالتِ مخاطب: طرف‌حساب‌هایی که این مخاطب با آن‌ها رابطهٔ فعال دارد */
-    personParties?: { PartyID: number; DisplayName: string }[];
+    relatedPartyIds?: number[];
     users: { UserID: number; FullName: string }[];
     interactionTypes: InteractionTypeOption[];
     canManage: boolean;
@@ -127,7 +125,7 @@ const emptyDraft = (defaultTypeId: number | null = null) => ({
     time: dayjs() as Dayjs | null,
     status: 'DONE' as InteractionStatus,
     personId: null as number | null,
-    /** فقط حالتِ مخاطب: طرف‌حسابِ تعامل (null = تعاملِ مستقیمِ مخاطب) */
+    /** طرف‌حساب انتخاب‌شده در صفحه مخاطب */
     partyId: null as number | null,
     ownerUserId: null as number | null,
     description: '',
@@ -178,7 +176,7 @@ export const formatSize = (bytes: number | string) => {
  * می‌شود؛ اینجا فقط گزینه‌هایِ مجاز نشان داده می‌شود و تغییرِ وضعیت فقط از
  * دکمه‌هایِ «انجام شد/لغو» (فقط برایِ تعاملِ برنامه‌ریزی‌شده) انجام می‌شود.
  */
-export default function InteractionsPanel({ partyId, personId, items: initialItems, relatedPersons = [], personParties = [], users, interactionTypes, canManage, canDelete = false }: InteractionsPanelProps) {
+export default function InteractionsPanel({ partyId, personId, items: initialItems, relatedPersons = [], relatedPartyIds = [], users, interactionTypes, canManage, canDelete = false }: InteractionsPanelProps) {
     const isPersonMode = partyId === undefined && personId !== undefined;
     const [items, setItems] = useState<Interaction[]>(initialItems || []);
     const [typeFilter, setTypeFilter] = useState<number | null>(null);
@@ -204,7 +202,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
     const [busyId, setBusyId] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
     // پیوست‌ها: فایل‌هایِ جدیدِ در انتظار + پیوست‌هایِ موجودِ علامت‌خورده برایِ حذف (هر دو فقط با «ذخیره» اعمال می‌شوند)
-    const [pending, setPending] = useState<PendingAttachment[]>([]);
+    const [pending, setPending] = useState<AttachmentDraft[]>([]);
     const [existing, setExisting] = useState<InteractionAttachment[]>([]);
     const [removedIds, setRemovedIds] = useState<number[]>([]);
     const [attachmentDescriptions, setAttachmentDescriptions] = useState<Record<number, string>>({});
@@ -213,6 +211,15 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
     const isEdit = draft.id !== null;
     /** طرف‌حسابِ تعاملِ در حالِ ویرایش/ثبت: در حالتِ طرف‌حساب ثابت، در حالتِ مخاطب از فرم */
     const formPartyId: number | null = isPersonMode ? draft.partyId : partyId ?? null;
+    const formPersonId = isPersonMode ? personId : draft.personId;
+    const hasRelations = isPersonMode ? relatedPartyIds.length > 0 : relatedPersons.length > 0;
+    const validSelection = isPersonMode ? formPartyId !== null && relatedPartyIds.includes(formPartyId)
+        : formPersonId != null && relatedPersons.some(person => Number(person.PersonID) === formPersonId);
+    const originalInteraction = items.find(row => row.InteractionID === draft.id);
+    const followUpOrigin = items.find(row => row.InteractionID === draft.followUpOfId);
+    const noRelationMessage = isPersonMode
+        ? 'ابتدا برای این فرد، ارتباط معتبر با یک طرف‌حساب تعریف کنید.'
+        : 'ابتدا از تب «افراد مرتبط»، ارتباط معتبر با یک فرد تعریف کنید.';
     const partyProjects = formPartyId !== null ? projectsByParty[formPartyId] || [] : [];
     const notify = (type: NotificationType, message: string) => setNotification({ open: true, type, message });
 
@@ -243,13 +250,6 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
         setExisting(current);
         setRemovedIds([]);
         setAttachmentDescriptions({});
-    };
-
-    // چند فایل پشتِ‌سرِهم از beforeUpload می‌رسند؛ خطایِ یک فایل بقیه را متوقف نمی‌کند (سقفِ تعداد هنگامِ ذخیره بررسی می‌شود)
-    const addPending = (file: File) => {
-        const problem = checkAttachment(file);
-        if (problem) return setError(problem);
-        setPending((list) => [...list, { uid: `${Date.now()}-${Math.random().toString(36).slice(2)}`, file, description: '' }]);
     };
 
     const openCreate = () => {
@@ -290,7 +290,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
             interactionTypeId: row.InteractionTypeID,
             subject: row.Subject,
             date,
-            time: time ? dayjs(time, 'HH:mm') : null,
+            time: time ? dayjs(`${date}T${time}:00`) : null,
             status: row.Status,
             personId: row.PersonID,
             partyId: row.PartyID,
@@ -309,42 +309,25 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
         setFormOpen(true);
     };
 
-    /**
-     * اعمالِ تغییراتِ پیوست پس از ذخیرهٔ موفقِ تعامل: اول حذفِ علامت‌خورده‌ها، بعد ارسالِ فایل‌هایِ جدید
-     * (یک درخواستِ multipart؛ Backend همه یا هیچ‌کدام را ثبت می‌کند). خروجی: پیامِ خطا یا null.
-     */
-    const syncAttachments = async (interactionId: number): Promise<string | null> => {
-        const problems: string[] = [];
-        for (const [id, description] of Object.entries(attachmentDescriptions)) {
-            if (removedIds.includes(Number(id))) continue;
-            const response = await crmApi(`/crm/interactions/${interactionId}/attachments/${id}`, 'PUT', { description: description.trim() || null });
-            if (!response.ok || !response.success) problems.push(response.message);
-        }
-        for (const id of removedIds) {
-            const del = await crmApi(`/crm/interaction-attachments/${id}/delete`, 'POST');
-            if (!del.ok || !del.success) problems.push(del.message);
-        }
-        if (pending.length) {
-            const form = new FormData();
-            pending.forEach((p, i) => {
-                form.append(`attachments[${i}]`, p.file);
-                form.append(`descriptions[${i}]`, p.description.trim());
-            });
-            const up = await crmApi(`/crm/interactions/${interactionId}/attachments`, 'POST', form);
-            if (!up.ok || !up.success) {
-                problems.push(up.status === 413 ? 'حجمِ مجموعِ فایل‌ها از سقفِ مجازِ سرور بیشتر است.' : up.message);
-            }
-        }
-        return problems.length ? problems.join(' — ') : null;
-    };
-
     const onTypeChange = (id: number) => {
         const code = codeByTypeId(id);
         setDraft((d) => ({ ...d, interactionTypeId: id, status: code === 'NOTE' ? 'DONE' : code === 'FOLLOWUP' ? 'PLANNED' : d.status === 'CANCELED' ? 'DONE' : d.status }));
     };
 
+    const renderTimeField = (label: string, value: Dayjs | null, onChange: (time: Dayjs | null) => void) => isPersonMode ? (
+        <TimePicker format="HH:mm" style={{ width: 100 }} value={value} onChange={onChange} />
+    ) : (
+        <div style={{ width: 200, maxWidth: '100%' }}>
+            <TimeInput aria-label={label} value={value} onChange={onChange} />
+        </div>
+    );
+
     const handleSave = async () => {
         if (saving) return;
+        if (!hasRelations) return setError(noRelationMessage);
+        if (!formPartyId) return setError('انتخاب طرف‌حساب الزامی است.');
+        if (!formPersonId) return setError('انتخاب فرد مرتبط الزامی است.');
+        if (!validSelection) return setError('فرد انتخاب‌شده با این طرف‌حساب ارتباط معتبر ندارد.');
         if (!draft.subject.trim()) return setError('موضوع الزامی است.');
         if (!draft.date) return setError('تاریخ الزامی است.');
         const type = codeByTypeId(draft.interactionTypeId);
@@ -359,20 +342,28 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
             const ids = isEdit ? null : (requestIds.current ??= {
                 interaction: messageRequestId(), followUp: messageRequestId(),
             });
-            const res = await crmApi('/crm/interactions', 'POST', {
+            const originalTime = originalInteraction && splitDateTime(originalInteraction.InteractionDate);
+            const interactionDate = originalTime && originalTime.date === draft.date
+                && originalTime.time === draft.time?.format('HH:mm')
+                ? originalInteraction.InteractionDate : toApiDateTime(draft.date, draft.time);
+            const fields = {
                 interactionId: draft.id ?? undefined,
                 expectedVersion: draft.expectedVersion ?? undefined,
                 interactionTypeId: draft.interactionTypeId,
-                partyId: formPartyId ?? undefined,
-                personId: isPersonMode ? personId : draft.personId ?? undefined,
-                projectId: formPartyId !== null && draft.linkedToProject ? draft.projectId ?? undefined : undefined,
+                partyId: formPartyId,
+                personId: formPersonId,
+                projectId: originalInteraction && originalInteraction.ProjectID === (draft.linkedToProject ? draft.projectId : null)
+                    ? undefined : draft.linkedToProject ? draft.projectId : null,
                 subject: draft.subject.trim(),
-                description: draft.description.trim() || undefined,
-                outcome: draft.outcome.trim() || undefined,
-                interactionDate: toApiDateTime(draft.date, draft.time),
+                description: originalInteraction && draft.description === (originalInteraction.Description ?? '')
+                    ? undefined : draft.description.trim() || null,
+                outcome: originalInteraction && draft.outcome === (originalInteraction.Outcome ?? '')
+                    ? undefined : draft.outcome.trim() || null,
+                interactionDate,
                 status: isEdit ? undefined : draft.status,
-                followUpOfId: type === 'FOLLOWUP' ? draft.followUpOfId ?? undefined : undefined,
-                ownerUserId: draft.ownerUserId ?? undefined,
+                followUpOfId: originalInteraction && originalInteraction.FollowUpOfID === draft.followUpOfId
+                    ? undefined : type === 'FOLLOWUP' ? draft.followUpOfId : null,
+                ownerUserId: originalInteraction && originalInteraction.OwnerUserID === draft.ownerUserId ? undefined : draft.ownerUserId,
                 requestId: ids?.interaction,
                 followUp: ids && withFollowUp && followUp.date ? {
                     interactionTypeId: typeIdByCode('FOLLOWUP'),
@@ -381,15 +372,32 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                     interactionDate: toApiDateTime(followUp.date, followUp.time),
                     requestId: ids.followUp,
                 } : undefined,
+            };
+            const edits = existing.flatMap(file => {
+                const id = file.InteractionAttachmentID;
+                const description = attachmentDescriptions[id]?.trim() || null;
+                return id in attachmentDescriptions && !removedIds.includes(id) && description !== (file.Description ?? null)
+                    ? [{ id, description, expected: file.Description ?? null }] : [];
             });
+            let body: typeof fields | FormData = fields;
+            if (pending.length || removedIds.length || edits.length) {
+                const form = new FormData();
+                form.append('interaction', JSON.stringify(fields));
+                appendAttachmentDrafts(form, pending, 'attachments');
+                removedIds.forEach((id, index) => form.append('removedAttachmentIds[' + index + ']', String(id)));
+                edits.forEach((edit, index) => {
+                    const key = 'editedAttachments[' + index + ']';
+                    form.append(key + '[id]', String(edit.id));
+                    form.append(key + '[description]', edit.description ?? '');
+                    form.append(key + '[expected]', edit.expected ?? '');
+                });
+                body = form;
+            }
+            const res = await crmApi('/crm/interactions', 'POST', body);
             if (!res.ok || !res.success) return setError(res.message);
-
-            const attachmentError = await syncAttachments(Number(res.interactionId))
-                .catch(() => 'ارتباط هنگام ثبت پیوست قطع شد.');
             setFormOpen(false);
             await reload().catch(() => undefined);
-            if (attachmentError) notify('error', `تعامل ذخیره شد، اما ثبت یا حذف پیوست ناموفق بود. ${attachmentError}`);
-            else notify('success', res.message);
+            notify('success', res.message);
         } catch {
             setError('ارتباط هنگام ثبت قطع شد. برای بررسی نتیجه دوباره «ذخیره» را بزنید.');
         } finally {
@@ -429,7 +437,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
         if (typeFilter && i.InteractionTypeID !== typeFilter) return false;
         if (projectFilter && i.ProjectID !== projectFilter) return false;
         if (textFilterNormalized) {
-            const haystack = `${i.Subject} ${i.Description || ''} ${i.Outcome || ''}`.toLowerCase();
+            const haystack = `${i.Subject} ${i.Description || ''} ${i.Outcome || ''} ${formatCrmPersonName(i.PersonName, i.PersonTitleName)}`.toLowerCase();
             if (!haystack.includes(textFilterNormalized)) return false;
         }
         return true;
@@ -446,6 +454,15 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
         return list;
     })();
 
+    const personColumns: ColumnsType<Interaction> = [
+        { title: 'عنوان', dataIndex: 'PersonTitleName', key: 'PersonTitleName', render: (value: string | null) => value?.trim() || '—' },
+        {
+            title: 'فرد مرتبط', dataIndex: 'PersonName', key: 'personName',
+            render: (_, row) => row.PersonID && row.PersonName
+                ? <a href={`/crm/persons/${row.PersonID}?tab=interactions`}>{crmPersonNameWithoutTitle(row.PersonName, row.PersonTitleName) || '—'}</a>
+                : '—',
+        },
+    ];
     const columns: ColumnsType<Interaction> = [
         {
             title: 'تاریخ و ساعت',
@@ -486,6 +503,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                 );
             },
         },
+        ...(!isPersonMode ? personColumns : []),
         {
             title: 'موضوع',
             key: 'subject',
@@ -574,7 +592,6 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                     display: flex; align-items: center; gap: 8px; min-width: 0;
                     padding: 4px 8px; margin-bottom: 4px; border: 1px solid #f0f0f0; border-radius: 6px; background: #fafafa;
                 }
-                .crm-int-attach-row.is-new { background: #f6ffed; border-color: #d9f7be; }
                 .crm-int-attach-row.is-removed .crm-int-attach-name { text-decoration: line-through; color: #bfbfbf; }
                 .crm-int-attach-name { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
                 .crm-int-attach-size { flex: none; font-size: 12px; }
@@ -589,6 +606,11 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                     .crm-int-attach-input { flex-basis: 100%; }
                 }
             `}</style>
+            {partyId && canManage ? (
+                <PartyTabActions style={{ marginBottom: 12 }}>
+                    <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>تعاملِ جدید</Button>
+                </PartyTabActions>
+            ) : null}
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12, gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 <Space wrap align="end">
                     <div>
@@ -627,7 +649,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                         />
                     </div>
                 </Space>
-                {canManage ? (
+                {!partyId && canManage ? (
                     <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>تعاملِ جدید</Button>
                 ) : null}
             </div>
@@ -635,7 +657,19 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
             {formOpen ? (
                 <Space direction="vertical" style={{ width: '100%', marginBottom: 16 }} size={12}>
                     {error ? <Alert type="error" showIcon message={error} style={{ borderRadius: 8 }} /> : null}
-                    {draft.followUpOfSubject ? <Text type="secondary">پیگیریِ تعاملِ: {draft.followUpOfSubject}</Text> : null}
+                    {!hasRelations ? <Alert type="warning" showIcon message={noRelationMessage} /> : null}
+                    {draft.followUpOfSubject ? (
+                        <Space wrap>
+                            <Text type="secondary">پیگیریِ تعاملِ: {draft.followUpOfSubject}</Text>
+                            {followUpOrigin?.PersonName && <Text type="secondary">{formatCrmPersonName(followUpOrigin.PersonName, followUpOrigin.PersonTitleName)}</Text>}
+                            {isEdit && followUpOrigin?.PartyID != null && followUpOrigin.PartyID !== formPartyId ? (
+                                <Button size="small" disabled={saving}
+                                    onClick={() => setDraft(d => ({ ...d, followUpOfId: null, followUpOfSubject: null }))}>
+                                    جدا کردن از تعامل مبدأ
+                                </Button>
+                            ) : null}
+                        </Space>
+                    ) : null}
                     <Space style={{ width: '100%' }} wrap align="start">
                         <div>
                             <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>نوع</Text>
@@ -649,31 +683,36 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                         </div>
                         {isPersonMode ? (
                             <div>
-                                <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>طرف‌حساب (اختیاری)</Text>
-                                <Select
-                                    allowClear
-                                    showSearch
+                                <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>طرف‌حساب <Text type="danger">*</Text></Text>
+                                <PartyAutocomplete<number>
+                                    aria-label="طرف‌حساب مرتبط با مخاطب"
+                                    aria-required
+                                    searchUrl={`/crm/persons/${personId}/party-options`}
+                                    selectedOptions={items.filter(item => Number(item.PartyID) === draft.partyId && item.PartyName)
+                                        .map(item => ({ value: Number(item.PartyID), label: item.PartyName! }))}
                                     style={{ width: 210 }}
-                                    placeholder="بدونِ طرف‌حساب"
-                                    disabled={isEdit || draft.followUpOfId !== null}
+                                    disabled={saving || !hasRelations || (!isEdit && followUpOrigin?.PartyID != null)}
                                     value={draft.partyId ?? undefined}
-                                    onChange={(v) => setDraft((d) => ({ ...d, partyId: v ?? null, linkedToProject: false, projectId: null }))}
-                                    options={(personParties || []).map((p) => ({ value: p.PartyID, label: p.DisplayName }))}
-                                    filterOption={(input, option) => (option?.label as string)?.includes(input)}
-                                    notFoundContent="این فرد مرتبط با هیچ طرف‌حسابی رابطهٔ فعال ندارد"
+                                    onChange={(v) => {
+                                        setDraft(d => ({ ...d, partyId: v ?? null }));
+                                        if (draft.linkedToProject) void loadPartyProjects(v ?? null);
+                                    }}
                                 />
                             </div>
                         ) : (
                             <div>
-                                <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>فرد مرتبط</Text>
-                                <Select
-                                    allowClear
+                                <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>فرد مرتبط <Text type="danger">*</Text></Text>
+                                <PartyAutocomplete<number>
+                                    aria-label="فرد مرتبط با طرف‌حساب"
+                                    aria-required
+                                    searchUrl={`/crm/parties/${partyId}/related-person-options`}
+                                    entityLabel="فرد مرتبط"
                                     style={{ width: 190 }}
-                                    placeholder="با کدام فرد مرتبط؟"
+                                    placeholder="جست‌وجوی فرد مرتبط"
+                                    disabled={saving || !hasRelations}
                                     value={draft.personId ?? undefined}
                                     onChange={(v) => setDraft((d) => ({ ...d, personId: v ?? null }))}
-                                    options={(relatedPersons || []).map((p) => ({ value: p.PersonID, label: p.DisplayName }))}
-                                    notFoundContent="ابتدا از تبِ «افراد مرتبط» یک نفر را به این طرف‌حساب مرتبط کنید"
+                                    selectedOptions={relatedPersons.map(p => ({ value: Number(p.PersonID), label: p.DisplayName }))}
                                 />
                             </div>
                         )}
@@ -687,7 +726,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                         </div>
                         <div>
                             <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>ساعت</Text>
-                            <TimePicker format="HH:mm" style={{ width: 100 }} value={draft.time} onChange={(v) => setDraft((d) => ({ ...d, time: v }))} />
+                            {renderTimeField('ساعت تعامل', draft.time, (time) => setDraft((d) => ({ ...d, time })))}
                         </div>
                         {!isEdit && (draftTypeCode === 'CALL' || draftTypeCode === 'MEETING') ? (
                             <div>
@@ -766,36 +805,8 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
 
                     <div className="crm-int-attach">
                         <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>پیوست‌ها</Text>
-                        <Upload
-                            multiple
-                            showUploadList={false}
-                            disabled={saving}
-                            beforeUpload={(file) => {
-                                addPending(file);
-                                return false; // ارسال فقط همراهِ «ذخیره»
-                            }}
-                        >
-                            <Button size="small" icon={<PaperClipOutlined />} disabled={saving}>افزودنِ فایل</Button>
-                        </Upload>
-                        {pending.map((p) => (
-                            <div key={p.uid} className="crm-int-attach-row is-new">
-                                <PaperClipOutlined />
-                                <span className="crm-int-attach-name" title={p.file.name}>{p.file.name}</span>
-                                <Text type="secondary" className="crm-int-attach-size">{formatSize(p.file.size)}</Text>
-                                <Input
-                                    size="small"
-                                    className="crm-int-attach-input"
-                                    placeholder="توضیحاتِ پیوست (اختیاری)"
-                                    maxLength={ATTACH_MAX_DESCRIPTION}
-                                    value={p.description}
-                                    disabled={saving}
-                                    onChange={(e) => setPending((list) => list.map((x) => (x.uid === p.uid ? { ...x, description: e.target.value } : x)))}
-                                />
-                                <Tooltip title="حذف از فهرست">
-                                    <Button type="text" size="small" danger icon={<CloseOutlined />} disabled={saving} onClick={() => setPending((list) => list.filter((x) => x.uid !== p.uid))} />
-                                </Tooltip>
-                            </div>
-                        ))}
+                        <AttachmentQueue items={pending} onChange={setPending} onError={setError}
+                            validateFile={checkAttachment} maxFiles={ATTACH_MAX_FILES} maxDescription={ATTACH_MAX_DESCRIPTION} disabled={saving} />
                         {newestFirst(existing, (a) => a.Date_InsertFirst, (a) => a.InteractionAttachmentID).map((a) => {
                             const removed = removedIds.includes(a.InteractionAttachmentID);
                             return (
@@ -836,7 +847,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                                 <Space style={{ marginTop: 8 }} wrap>
                                     <Input placeholder="موضوعِ پیگیری" style={{ width: 240 }} value={followUp.subject} onChange={(e) => setFollowUp((f) => ({ ...f, subject: e.target.value }))} />
                                     <PersianDateInput size="middle" value={followUp.date} onChange={(v) => setFollowUp((f) => ({ ...f, date: v }))} />
-                                    <TimePicker format="HH:mm" style={{ width: 100 }} value={followUp.time} onChange={(v) => setFollowUp((f) => ({ ...f, time: v }))} />
+                                    {renderTimeField('ساعت پیگیری', followUp.time, (time) => setFollowUp((f) => ({ ...f, time })))}
                                     <Input.TextArea aria-label="توضیحات پیگیری" placeholder="توضیحات پیگیری" autoSize={{ minRows: 1, maxRows: 4 }} value={followUp.description} onChange={(e) => setFollowUp((f) => ({ ...f, description: e.target.value }))} />
                                 </Space>
                             ) : null}
@@ -845,7 +856,7 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
 
                     <Space style={{ justifyContent: 'flex-end', width: '100%' }}>
                         <Button icon={<CloseOutlined />} onClick={() => setFormOpen(false)} disabled={saving}>انصراف</Button>
-                        <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>ذخیره</Button>
+                        <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={!hasRelations} onClick={handleSave}>ذخیره</Button>
                     </Space>
                 </Space>
             ) : null}

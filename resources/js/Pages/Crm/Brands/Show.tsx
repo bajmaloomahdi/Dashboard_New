@@ -1,6 +1,6 @@
 import PreferenceTable from '../../../Components/PreferenceTable';
 import { useEffect, useState } from 'react';
-import { Card, Button, Descriptions, Tag, Typography, Empty, Space } from 'antd';
+import { Card, Button, Descriptions, Tag, Typography, Empty, Pagination, Space } from 'antd';
 import { router, usePage } from '@inertiajs/react';
 import { TagsOutlined, EditOutlined, ApartmentOutlined, BankOutlined, UserOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
@@ -17,6 +17,8 @@ import ImageGalleryPreview from '../../../Components/ImageGalleryPreview';
 import { FilterHeader, MultiSelectFilterInput, TextFilterInput, distinctOptions, filterHeaderCss, useColumnFilters } from '../../../Components/Crm/tableFilters';
 import { compareGridValues } from '../../../Utils/gridSorting';
 import { CooperationEndedTag } from '../../../Components/Crm/CooperationEnded';
+import ListViewToggle, { useListViewMode } from '../../../Components/Crm/ListViewToggle';
+import { GridThemeBoundary, GridThemeButton } from '../../../Components/GridTheme';
 
 const { Link, Text } = Typography;
 
@@ -48,17 +50,19 @@ const statusLabel = (active: BrandParty['PartyIsActive']) => toBool(active) ? '�
 const cooperationLabel = (row: BrandParty) => row.CooperationEndedAt ? 'قطع همکاری' : 'برقرار';
 
 export default function CrmBrandShow() {
-    const { brand: currentBrand, parties, canManage, canDelete = false } = usePage().props as unknown as {
+    const { brand: currentBrand, parties, canManage, canDelete = false, auth } = usePage().props as unknown as {
         brand: BrandDetail;
         parties: BrandParty[];
         canManage: boolean;
         canDelete?: boolean;
+        auth?: { user?: { UserID?: number; id?: number } };
     };
 
     const [editOpen, setEditOpen] = useState(false);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
     const [activeTab, setActiveTab] = useState<BrandPartyTab>('parties');
     const [page, setPage] = useState({ current: 1, pageSize: 20 });
+    const [viewMode, setViewMode] = useListViewMode(`crm.brands.parties.viewMode:${auth?.user?.UserID ?? auth?.user?.id ?? 'local'}`, 'grid');
 
     const isActive = toBool(currentBrand.IsActive);
 
@@ -155,6 +159,16 @@ export default function CrmBrandShow() {
             render: (_, r) => <Text>{Number(r.ActiveRowCount) || 0}</Text>,
         },
     ];
+    const pageRows = filters.filtered.slice((page.current - 1) * page.pageSize, page.current * page.pageSize);
+    const pagination = { ...page, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100], showTotal: (total: number) => `${total} طرف‌حساب` };
+    const clearFilters = <Button size="small" disabled={!filters.hasAny} onClick={() => {
+        filters.clear();
+        setPage(current => ({ ...current, current: 1 }));
+    }}>پاک‌کردن فیلترها</Button>;
+    const changeView = (mode: 'cards' | 'grid') => {
+        setLogoPreview(null);
+        setViewMode(mode);
+    };
 
     return (
         <MainLayout>
@@ -168,7 +182,7 @@ export default function CrmBrandShow() {
             `}</style>
             <PageHeader
                 icon={
-                    currentBrand.LogoUrl && !logoFailed ? (
+                    viewMode === 'cards' && currentBrand.LogoUrl && !logoFailed ? (
                         <button type="button" className="brand-show-logo is-zoomable" title="نمایشِ تصویرِ اصلی" aria-label="نمایشِ تصویرِ اصلیِ لوگو" onClick={() => setLogoPreview(0)}>
                             <img src={currentBrand.LogoUrl} alt={currentBrand.Name} onError={() => setLogoFailed(true)} />
                         </button>
@@ -221,23 +235,53 @@ export default function CrmBrandShow() {
 
             <ChipTabs items={tabDefs} activeKey={activeTab} onChange={key => { setActiveTab(key); setPage(current => ({ ...current, current: 1 })); }} />
 
+            <div style={{ marginBlockEnd: 16 }}><ListViewToggle value={viewMode} onChange={changeView} /></div>
             <Card style={STYLES.card}>
+                {viewMode === 'grid' ? (
                     <PreferenceTable gridKey="crm.brands.parties"
                         rowKey="PartyID"
                         columns={columns}
                         dataSource={filters.filtered}
-                        toolbar={<Button size="small" disabled={!filters.hasAny} onClick={() => { filters.clear(); setPage(current => ({ ...current, current: 1 })); }}>پاک‌کردن فیلترها</Button>}
+                        toolbar={clearFilters}
                         onChange={pagination => setPage(current => ({ current: pagination.current ?? 1, pageSize: pagination.pageSize ?? current.pageSize }))}
-                        pagination={{ ...page, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100], showTotal: total => `${total} طرف‌حساب` }}
+                        pagination={pagination}
                         scroll={{ x: true }}
                         locale={{ emptyText: <Empty description="این برند به هیچ طرف‌حسابی مرتبط نیست" /> }}
                     />
+                ) : (
+                    <GridThemeBoundary>
+                        <Space wrap style={{ marginBlockEnd: 12 }}>{clearFilters}<GridThemeButton /></Space>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBlockEnd: 16 }}>
+                            {columns.map(column => <div key={column.key}>{typeof column.title === 'function' ? null : column.title}</div>)}
+                        </div>
+                        {pageRows.length ? (
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 16 }}>
+                                {pageRows.map(party => (
+                                    <Card key={party.PartyID} size="small" title={
+                                        <Link onClick={() => router.visit(`/crm/parties/${party.PartyID}`)}>{party.PartyDisplayName}</Link>
+                                    }>
+                                        <Space wrap style={{ marginBlockEnd: 8 }}><Tag>{groupLabels[party.BrandPartyGroup]}</Tag><Tag>{natureLabel(party)}</Tag></Space>
+                                        <Descriptions column={1} size="small">
+                                            <Descriptions.Item label="وضعیت طرف‌حساب">{statusLabel(party.PartyIsActive)}</Descriptions.Item>
+                                            <Descriptions.Item label="وضعیت ارتباط">{statusLabel(party.BrandLinkIsActive)}</Descriptions.Item>
+                                            <Descriptions.Item label="وضعیت همکاری">{party.CooperationEndedAt
+                                                ? <CooperationEndedTag at={party.CooperationEndedAt} /> : 'برقرار'}</Descriptions.Item>
+                                            <Descriptions.Item label="ردیف‌های فعال">{Number(party.ActiveRowCount) || 0}</Descriptions.Item>
+                                        </Descriptions>
+                                    </Card>
+                                ))}
+                            </div>
+                        ) : <Empty description="طرف‌حسابی یافت نشد" />}
+                        {filters.filtered.length > 0 && <Pagination {...pagination} total={filters.filtered.length}
+                            onChange={(current, pageSize) => setPage({ current, pageSize })} style={{ marginBlockStart: 16 }} />}
+                    </GridThemeBoundary>
+                )}
             </Card>
 
             <BrandFormModal open={editOpen} onClose={() => setEditOpen(false)} editingBrand={currentBrand} onSuccess={handleEditSuccess} />
 
             <NotificationModal open={notification.open} type={notification.type} message={notification.message} onClose={() => setNotification((p) => ({ ...p, open: false }))} />
-            {currentBrand.LogoUrl && !logoFailed ? (
+            {viewMode === 'cards' && currentBrand.LogoUrl && !logoFailed ? (
                 <ImageGalleryPreview items={[{ src: currentBrand.LogoUrl, alt: currentBrand.Name }]} current={logoPreview} onChange={setLogoPreview} />
             ) : null}
         </MainLayout>

@@ -9,6 +9,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { crmApi } from '../../../Components/Crm/crmApi';
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import { toBool } from '../../../Utils/bool';
+import { crmPersonNameWithoutTitle } from '../../../Utils/crmPersonName';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
 
 const { Text } = Typography;
@@ -26,6 +27,7 @@ interface Contact {
     IsActive: boolean | number | string;
     RelatedPersonID: number | null;
     RelatedPersonName: string | null;
+    RelatedPersonTitleName?: string | null;
 }
 
 interface ContactsPanelProps {
@@ -206,11 +208,16 @@ export default function ContactsPanel({ partyId, personId, items: initialItems, 
         },
         { title: 'توضیحات', dataIndex: 'Description', key: 'Description', render: (v) => v || <Text type="secondary">—</Text> },
         ...(partyId ? [{
+            title: 'عنوان',
+            dataIndex: 'RelatedPersonTitleName',
+            key: 'RelatedPersonTitleName',
+            render: (v: string | null) => v?.trim() || '—',
+        }, {
             title: 'فرد مرتبط',
             key: 'relatedPerson',
             dataIndex: 'RelatedPersonName',
             render: (v: string | null, row: Contact) => v && row.RelatedPersonID
-                ? <a href={`/crm/persons/${row.RelatedPersonID}?tab=interactions`}>{v}</a>
+                ? <a href={`/crm/persons/${row.RelatedPersonID}?tab=interactions`}>{crmPersonNameWithoutTitle(v, row.RelatedPersonTitleName) || '—'}</a>
                 : v || <Text type="secondary">—</Text>,
         }] : []),
         {
@@ -263,7 +270,11 @@ export default function ContactsPanel({ partyId, personId, items: initialItems, 
     return (
         <div>
             {canManage ? (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+                <div
+                    dir={partyId ? 'rtl' : undefined}
+                    className={partyId ? 'crm-party-tab-actions' : undefined}
+                    style={{ display: 'flex', justifyContent: partyId ? 'flex-start' : 'flex-end', marginBottom: 12 }}
+                >
                     <Button type="primary" icon={<PlusOutlined />} onClick={() => { setDraft(emptyDraft); setError(null); setFormOpen(true); }}>
                         تماسِ جدید
                     </Button>

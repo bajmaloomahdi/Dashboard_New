@@ -16,6 +16,7 @@ import {
 import { usePage } from '@inertiajs/react';
 import MainLayout from '../../Layouts/MainLayout';
 import PageHeader from '../../Components/PageHeader';
+import { GridThemeBoundary, GridThemeButton } from '../../Components/GridTheme';
 import CalendarGrid from './CalendarGrid';
 import AgendaView from './AgendaView';
 import CalendarSidebar from './CalendarSidebar';
@@ -26,15 +27,15 @@ import ShareCalendarModal from './ShareCalendarModal';
 import type { CalendarEvent, CalendarPermission, ReminderOption } from '../../Types';
 import {
     addDays,
-    addJalaliMonths,
-    buildMonthGrid,
     buildWeekDays,
-    jalaliFullDayTitle,
-    jalaliMonthBounds,
-    jalaliMonthTitle,
-    jalaliParts,
     toApiDate,
 } from '../../Utils/jalaliCalendar';
+import CalendarDateLabel from './CalendarDateLabel';
+import {
+    CALENDAR_DISPLAY_OPTIONS, calendarDayTitle, calendarMonthBounds, calendarMonthCells,
+    calendarMonthTitle, calendarYear, gregorianTitleForJalaliMonth, loadCalendarDisplay,
+    moveCalendarMonth, saveCalendarDisplay, type CalendarDisplay,
+} from './calendarDisplay';
 import { toEnglishDigits } from '../../Utils/jalali';
 import AgendaFilters from './AgendaFilters';
 import { NOTIFY_DURATION_SECONDS, NOTIFY_HOOK_CONFIG } from '../../Utils/notify';
@@ -78,26 +79,28 @@ const AGENDA_FUTURE_MONTHS = 12;
 /** بازهٔ جست‌وجو: شش ماهِ گذشته تا یک سالِ آینده */
 const SEARCH_PAST_DAYS = 180;
 const SEARCH_FUTURE_DAYS = 365;
-const CALENDAR_YEAR_OPTIONS = Array.from({ length: 201 }, (_, index) => {
-    const year = 1300 + index;
+const yearOptions = (firstYear: number) => Array.from({ length: 202 }, (_, index) => {
+    const year = firstYear + index;
     return { value: year, label: String(year) };
 });
+const JALALI_YEAR_OPTIONS = yearOptions(1300).slice(0, 201);
+const GREGORIAN_YEAR_OPTIONS = yearOptions(1921);
 
-function computeRange(view: ViewMode, referenceDate: Date, workWeek: WorkWeekSettings, agendaFrom: string | null = null): { from: Date; to: Date } {
+function computeRange(view: ViewMode, referenceDate: Date, workWeek: WorkWeekSettings, agendaFrom: string | null, display: CalendarDisplay): { from: Date; to: Date } {
     if (view === 'month') {
-        const cells = buildMonthGrid(referenceDate);
+        const cells = calendarMonthCells(referenceDate, display);
         return { from: cells[0].date, to: cells[cells.length - 1].date };
     }
     if (view === 'agenda') {
         // «از تاریخ»: از همان روز تا یک سال بعد
         if (agendaFrom) {
             const start = startOfDay(new Date(`${agendaFrom}T00:00:00`));
-            return { from: start, to: jalaliMonthBounds(addJalaliMonths(start, AGENDA_FUTURE_MONTHS)).to };
+            return { from: start, to: calendarMonthBounds(moveCalendarMonth(start, AGENDA_FUTURE_MONTHS, display), display).to };
         }
         // بدونِ فیلتر: همهٔ رویدادها (حتی گذشته) از ابتدا — یک سالِ قبل تا یک سالِ بعد از ماهِ انتخابی
         return {
-            from: jalaliMonthBounds(addJalaliMonths(referenceDate, -AGENDA_PAST_MONTHS)).from,
-            to: jalaliMonthBounds(addJalaliMonths(referenceDate, AGENDA_FUTURE_MONTHS)).to,
+            from: calendarMonthBounds(moveCalendarMonth(referenceDate, -AGENDA_PAST_MONTHS, display), display).from,
+            to: calendarMonthBounds(moveCalendarMonth(referenceDate, AGENDA_FUTURE_MONTHS, display), display).to,
         };
     }
     if (view === 'workweek') {
@@ -213,9 +216,16 @@ export default function CalendarIndex() {
         currentUserId: number;
         viewingAccess?: string;
         canLinkCrm?: boolean;
+        newEventProject?: number | null;
         colorPalette?: { customColors?: string[]; colorNames?: Record<string, string> };
     };
     const { initialEvents, users, reminderOptions, permissions, viewableUsers, currentUserId, canLinkCrm = false } = props;
+    const [displaySelection, setDisplaySelection] = useState(() => ({ userId: currentUserId, mode: loadCalendarDisplay(currentUserId) }));
+    const calendarDisplay = displaySelection.userId === currentUserId ? displaySelection.mode : loadCalendarDisplay(currentUserId);
+    const changeCalendarDisplay = (mode: CalendarDisplay) => {
+        saveCalendarDisplay(currentUserId, mode);
+        setDisplaySelection({ userId: currentUserId, mode });
+    };
     const [colorNames, setColorNames] = useState(props.colorPalette?.colorNames ?? {});
     const can = (p: CalendarPermission) => permissions.includes(p);
 
@@ -365,7 +375,8 @@ export default function CalendarIndex() {
     const [agendaFrom, setAgendaFrom] = useState<string | null>(null);
     const [yearPickerOpen, setYearPickerOpen] = useState(false);
     const [agendaQuery, setAgendaQuery] = useState('');
-    const range = useMemo(() => computeRange(view, referenceDate, workWeek, agendaFrom), [view, referenceDate, workWeek, agendaFrom]);
+    const rangeCalendar = calendarDisplay === 'gregorian' && (view === 'month' || view === 'agenda') ? 'gregorian' : 'jalali';
+    const range = useMemo(() => computeRange(view, referenceDate, workWeek, agendaFrom, rangeCalendar), [view, referenceDate, workWeek, agendaFrom, rangeCalendar]);
     const requestSeq = useRef(0);
 
     /**
@@ -512,18 +523,31 @@ export default function CalendarIndex() {
     };
 
     const goPrev = () => {
-        if (view === 'month' || view === 'agenda') setReferenceDate((d) => addJalaliMonths(d, -1));
+        if (view === 'month' || view === 'agenda') setReferenceDate((d) => moveCalendarMonth(d, -1, calendarDisplay));
         else if (view === 'workweek') setReferenceDate((d) => addDays(d, -7));
         else setReferenceDate((d) => addDays(d, -1));
     };
     const goNext = () => {
-        if (view === 'month' || view === 'agenda') setReferenceDate((d) => addJalaliMonths(d, 1));
+        if (view === 'month' || view === 'agenda') setReferenceDate((d) => moveCalendarMonth(d, 1, calendarDisplay));
         else if (view === 'workweek') setReferenceDate((d) => addDays(d, 7));
         else setReferenceDate((d) => addDays(d, 1));
     };
     const goToday = () => setReferenceDate(startOfDay(new Date()));
 
     const canCreate = can('CALENDAR_CREATE') && !isReadOnly;
+    const [defaultProjectId, setDefaultProjectId] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (!canCreate || !props.newEventProject) return;
+        const url = new URL(window.location.href);
+        if (!url.searchParams.has('newEventProject')) return;
+        url.searchParams.delete('newEventProject');
+        window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+        setEditingEventId(null);
+        setDefaultSlotDate(new Date());
+        setDefaultProjectId(props.newEventProject);
+        setFormOpen(true);
+    }, [canCreate, props.newEventProject]);
 
     const handleCreate = () => {
         setEditingEventId(null);
@@ -553,6 +577,7 @@ export default function CalendarIndex() {
         setFormOpen(false);
         setEditingEventId(null);
         setDefaultSlotDate(null);
+        setDefaultProjectId(null);
         const url = new URL(window.location.href);
         if (url.searchParams.has('editEventId')) {
             url.searchParams.delete('editEventId');
@@ -604,17 +629,20 @@ export default function CalendarIndex() {
         refreshAll();
     };
 
-    const rangeTitle =
-        view === 'month' || view === 'agenda'
-            ? jalaliMonthTitle(referenceDate)
-            : view === 'day'
-              ? jalaliFullDayTitle(referenceDate)
-              : `${jalaliFullDayTitle(range.from)} — ${jalaliFullDayTitle(range.to)}`;
-    const referenceYear = jalaliParts(referenceDate).year;
+    const monthBased = view === 'month' || view === 'agenda';
+    const dateRangeTitle = (display: CalendarDisplay) => view === 'day'
+        ? calendarDayTitle(referenceDate, display)
+        : `${calendarDayTitle(range.from, display)} — ${calendarDayTitle(range.to, display)}`;
+    const rangeTitle = monthBased ? calendarMonthTitle(referenceDate, calendarDisplay) : dateRangeTitle(calendarDisplay);
+    const secondaryTitle = calendarDisplay === 'both'
+        ? monthBased ? gregorianTitleForJalaliMonth(referenceDate) : dateRangeTitle('gregorian')
+        : undefined;
+    const referenceYear = calendarYear(referenceDate, calendarDisplay);
     const filterCount = activeFilterCount(filters);
 
     const sidebar = (
         <CalendarSidebar
+            calendarDisplay={calendarDisplay}
             referenceDate={referenceDate}
             onPickDate={(d) => {
                 setReferenceDate(startOfDay(d));
@@ -651,6 +679,7 @@ export default function CalendarIndex() {
 
     return (
         <MainLayout>
+            <GridThemeBoundary>
             {msgHolder}
             <PageHeader
                 icon={<CalendarOutlined />}
@@ -716,26 +745,29 @@ export default function CalendarIndex() {
                     </Col>
                 )}
                 <Col flex="auto" className="cal-fill-col" style={{ minWidth: 0 }}>
-                    <Card style={{ marginBottom: 12, ...STYLES.filterCard }} styles={{ body: { padding: isMobile ? 10 : 14 } }}>
+                    <Card className="cal-toolbar-card" style={{ marginBottom: 12, ...STYLES.filterCard }} styles={{ body: { padding: isMobile ? 10 : 14 } }}>
                         <div className="cal-toolbar">
                             <Space wrap size={6} className="cal-toolbar-nav">
                                 <Button icon={<RightOutlined />} onClick={goPrev} aria-label="قبلی" />
                                 <Button onClick={goToday}>امروز</Button>
                                 <Button icon={<LeftOutlined />} onClick={goNext} aria-label="بعدی" />
                                 <Popover trigger="click" placement="bottom" open={yearPickerOpen} onOpenChange={setYearPickerOpen}
-                                    content={<Select aria-label="سال شمسی" value={referenceYear} options={CALENDAR_YEAR_OPTIONS}
+                                    content={<Select aria-label={calendarDisplay === 'gregorian' ? 'سال میلادی' : 'سال شمسی'} value={referenceYear}
+                                        options={calendarDisplay === 'gregorian' ? GREGORIAN_YEAR_OPTIONS : JALALI_YEAR_OPTIONS}
                                         style={{ width: 145 }} showSearch={{ filterOption: (input, option) => Boolean(option?.label.includes(toEnglishDigits(input))) }}
                                         onChange={(year) => {
-                                            const target = addJalaliMonths(referenceDate, (year - referenceYear) * 12);
+                                            const target = moveCalendarMonth(referenceDate, (year - referenceYear) * 12, calendarDisplay);
                                             setReferenceDate(startOfDay(target));
                                             setAgendaFrom(null);
                                             setYearPickerOpen(false);
                                         }} />}>
                                     <Button type="text" className="cal-toolbar-title" aria-label={`انتخاب سال · ${toEnglishDigits(rangeTitle)}`}>
-                                        {toEnglishDigits(rangeTitle)}
+                                        <CalendarDateLabel secondary={secondaryTitle}>{toEnglishDigits(rangeTitle)}</CalendarDateLabel>
                                     </Button>
                                 </Popover>
                             </Space>
+                            <Segmented aria-label="نوع تقویم" value={calendarDisplay} onChange={changeCalendarDisplay} options={CALENDAR_DISPLAY_OPTIONS} />
+                            <GridThemeButton />
                             {isMobile ? (
                                 <div className="cal-toolbar-mobile">
                                     {view !== 'agenda' && searchBox}
@@ -767,6 +799,7 @@ export default function CalendarIndex() {
                                 </div>
                                 {searchEvents !== null && (
                                     <AgendaView
+                                        calendarDisplay={calendarDisplay}
                                         events={searchResults}
                                         from={searchRange.from}
                                         to={searchRange.to}
@@ -779,10 +812,11 @@ export default function CalendarIndex() {
                             <Spin spinning={loading}>
                                 {view === 'agenda' ? (
                                     <>
-                                    <AgendaFilters agendaFrom={agendaFrom} setAgendaFrom={setAgendaFrom}
+                                    <AgendaFilters calendarDisplay={calendarDisplay} agendaFrom={agendaFrom} setAgendaFrom={setAgendaFrom}
                                         agendaQuery={agendaQuery} setAgendaQuery={setAgendaQuery}
                                         agendaStatuses={agendaStatuses} setAgendaStatuses={changeAgendaStatuses} />
                                     <AgendaView
+                                        calendarDisplay={calendarDisplay}
                                         events={agendaEvents}
                                         from={range.from}
                                         anchorNow
@@ -795,6 +829,7 @@ export default function CalendarIndex() {
                                     </>
                                 ) : (
                                     <CalendarGrid
+                                        calendarDisplay={calendarDisplay}
                                         view={view}
                                         referenceDate={referenceDate}
                                         events={visibleEvents}
@@ -832,6 +867,7 @@ export default function CalendarIndex() {
 
             <EventFormModal
                 key={currentUserId}
+                calendarDisplay={calendarDisplay}
                 initialCustomColors={props.colorPalette?.customColors ?? []}
                 initialColorNames={props.colorPalette?.colorNames ?? {}}
                 onPaletteSaved={setColorNames}
@@ -844,11 +880,13 @@ export default function CalendarIndex() {
                 eventId={editingEventId}
                 occurrence={editOccurrence}
                 defaultDate={defaultSlotDate}
+                defaultProjectId={defaultProjectId}
                 units={sources?.units ?? []}
                 canLinkCrm={canLinkCrm}
             />
 
             <EventDetailsModal
+                calendarDisplay={calendarDisplay}
                 open={detailsOpen}
                 eventId={detailsEventId}
                 occurrence={detailsOccurrence}
@@ -887,15 +925,17 @@ export default function CalendarIndex() {
                 .cal-main-card > .ant-card-body > .ant-spin-nested-loading,
                 .cal-main-card > .ant-card-body > .ant-spin-nested-loading > .ant-spin-container { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
                 .cal-toolbar { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; }
-                .cal-toolbar-title { font-weight: 700; font-size: 16px; margin-inline-start: 4px; }
+                .cal-toolbar-title { font-weight: 700; font-size: 16px; margin-inline-start: 4px; height: auto; white-space: normal; }
                 .cal-toolbar-mobile { display: flex; gap: 8px; width: 100%; align-items: center; }
                 .cal-toolbar-mobile .ant-input-affix-wrapper { flex: 1; min-width: 0; }
                 .cal-search-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 10px; font-weight: 600; }
                 .cal-search-hint { font-weight: 400; color: ${THEME.textLight}; font-size: 12px; }
+                [data-grid-theme='dark'] .cal-toolbar-card { background: #232036 !important; }
                 @media (max-width: 991px) {
                     .cal-toolbar-title { font-size: 14px; }
                 }
             `}</style>
+            </GridThemeBoundary>
         </MainLayout>
     );
 }

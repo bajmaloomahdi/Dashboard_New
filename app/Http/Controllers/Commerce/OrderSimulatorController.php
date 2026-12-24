@@ -29,10 +29,19 @@ class OrderSimulatorController
         $data = $request->validate([
             'productSearch' => 'nullable|string|max:150',
             'partySearch' => 'nullable|string|max:150',
+            'customersOnly' => 'sometimes|boolean',
             'brand' => 'nullable|integer|min:1',
             'selected' => 'sometimes|list|max:500',
             'selected.*' => 'integer|min:1',
         ]);
+
+        if (!empty($data['customersOnly'])) {
+            $search = trim($data['partySearch'] ?? '');
+            return $this->simulate(fn () => ['parties' => DB::select(
+                'EXEC dbo.sp_GetCommerceOrderSimulationLookups @Actor=?, @PartySearch=?, @CustomersOnly=1, @PartySize=?',
+                [$request->user()->getAuthIdentifier(), $search !== '' ? $search : null, $search === '' ? 5 : 50]
+            )]);
+        }
 
         return $this->simulate(fn () => array_combine(['products', 'parties', 'brands', 'units'], DB::selectResultSets(
             'EXEC dbo.sp_GetCommerceOrderSimulationLookups ?,?,?,?,?', [

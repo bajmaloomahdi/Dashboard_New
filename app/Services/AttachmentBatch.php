@@ -11,17 +11,19 @@ use Illuminate\Validation\ValidationException;
 
 final class AttachmentBatch
 {
-    public static function store(array $files, string $directory, callable $write): mixed
+    public static function store(array $files, string $directory, callable $write, array $descriptions = []): mixed
     {
         $prepared = [];
+        $descriptions = self::descriptionsFor($files, $descriptions);
         try {
-            foreach ($files as $file) {
+            foreach ($files as $key => $file) {
                 $extension = $file->guessExtension();
                 $name = Str::random(40) . ($extension ? '.' . $extension : '');
                 $prepared[] = self::prepare($file, $directory, $name, 'public') + [
                     'name' => $file->getClientOriginalName(),
                     'extension' => $file->getClientOriginalExtension(),
                     'size' => $file->getSize(),
+                    'description' => $descriptions[$key] ?? null,
                 ];
             }
 
@@ -32,6 +34,19 @@ final class AttachmentBatch
             }
             throw $error;
         }
+    }
+
+    public static function descriptionsFor(array $files, array $descriptions, string $field = 'descriptions'): array
+    {
+        if (array_diff_key($descriptions, $files) !== []) {
+            throw ValidationException::withMessages([$field => 'توضیح باید به یکی از فایل‌های انتخاب‌شده تعلق داشته باشد.']);
+        }
+
+        return array_map(static function (?string $value): ?string {
+            $value = trim($value ?? '');
+
+            return $value === '' ? null : $value;
+        }, $descriptions);
     }
 
     /** @return array{uploadId:string,path:string} */

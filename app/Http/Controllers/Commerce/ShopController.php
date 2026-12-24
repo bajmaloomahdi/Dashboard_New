@@ -121,9 +121,18 @@ class ShopController
         $data = $request->validate([
             'brand' => 'nullable|integer|min:1|max:2147483647',
             'customerSearch' => 'nullable|string|max:150',
+            'customersOnly' => 'sometimes|boolean',
             'productSearch' => 'nullable|string|max:150',
             'party' => 'nullable|integer|min:1|max:2147483647',
         ]);
+
+        if (!empty($data['customersOnly'])) {
+            $search = trim($data['customerSearch'] ?? '');
+            return $this->checkoutOperation(fn () => response()->json(['customers' => DB::select(
+                'EXEC dbo.sp_GetCommerceMarketerCheckoutOptions @Actor=?, @BrandID=?, @CustomerSearch=?, @CustomersOnly=1, @PartySize=?',
+                [$actor, $data['brand'] ?? null, $search !== '' ? $search : null, $search === '' ? 5 : 50]
+            )])->header('Cache-Control', 'no-store'));
+        }
 
         return $this->checkoutOperation(function () use ($actor, $data) {
             [$brands, $customers, $products, $units] = DB::selectResultSets(
@@ -143,10 +152,30 @@ class ShopController
     {
         $actor = (int) $request->user()->getAuthIdentifier();
         $this->requireCheckoutMenu($actor, 'commerce/received-orders');
-        return Inertia::render('Commerce/ReceivedOrders', $this->orderPage($request, $actor, 'RECEIVED'));
+        return Inertia::render('Commerce/ReceivedOrders', $this->orderPage($request, $actor, 'RECEIVED',
+            selectedPartyOptionsOnly: !$request->filled('orderIds')));
     }
 
-    protected function orderPage(Request $request, int $actor, string $mode, ?array $ids = null, bool $includeOptions = true): array
+    public function receivedOrderPartyOptions(Request $request)
+    {
+        $actor = (int) $request->user()->getAuthIdentifier();
+        $this->requireCheckoutMenu($actor, 'commerce/received-orders');
+        $filters = $request->validate(['kind' => 'required|in:customers,sellers,agents,suppliers']);
+        return $this->orderPartyOptions($request, $actor, 'RECEIVED', $filters['kind']);
+    }
+
+    protected function orderPartyOptions(Request $request, int $actor, string $mode, string $kind)
+    {
+        $data = $request->validate(['search' => 'nullable|string|max:150']);
+        $search = trim($data['search'] ?? '');
+        return $this->checkoutOperation(fn () => response()->json(['items' => array_map(
+            fn ($row) => ['value' => (int) $row->ID, 'label' => $row->Label],
+            DB::select('EXEC dbo.sp_GetCommerceOrderPage @Actor=?, @Mode=?, @PartyOptionKind=?, @PartyOptionSearch=?, @PartyOptionSize=?',
+                [$actor, $mode, $kind, $search !== '' ? $search : null, $search === '' ? 5 : 50])
+        )])->header('Cache-Control', 'no-store'));
+    }
+
+    protected function orderPage(Request $request, int $actor, string $mode, ?array $ids = null, bool $includeOptions = true, bool $selectedPartyOptionsOnly = false): array
     {
         $rules = [
             'search' => 'nullable|string|max:150', 'order' => 'nullable|string|max:30',
@@ -177,11 +206,15 @@ class ShopController
         $query['ids'] = $ids ?? $query['orderIds'] ?? [];
         unset($query['orderIds']);
         try {
-            [$count, $rows, $choices] = DB::selectResultSets('EXEC dbo.sp_GetCommerceOrderPage ?,?,?,?,?,?,?,?', [
+            $bindings = [
                 $actor, $mode, json_encode($query, JSON_THROW_ON_ERROR), $query['ids'] ? 1 : $page,
                 $query['ids'] ? 100 : $size, $filters['sort'] ?? 'order', $filters['direction'] ?? 'desc',
                 $query['ids'] && ($ids !== null || !$includeOptions) ? 0 : 1,
-            ]);
+            ];
+            $sql = $selectedPartyOptionsOnly
+                ? 'EXEC dbo.sp_GetCommerceOrderPage @Actor=?, @Mode=?, @Filters=?, @Page=?, @Size=?, @Sort=?, @Direction=?, @IncludeOptions=?, @SelectedPartyOptionsOnly=1'
+                : 'EXEC dbo.sp_GetCommerceOrderPage ?,?,?,?,?,?,?,?';
+            [$count, $rows, $choices] = DB::selectResultSets($sql, $bindings);
         } catch (QueryException $error) {
             if ((int) ($error->errorInfo[1] ?? 0) === 51330) {
                 abort(403, 'دسترسی مشاهده این سفارش‌ها را ندارید.');
@@ -519,6 +552,7 @@ class ShopController
             $item->units = $units->get($item->ProductID, collect())->values();
         }
 
+        $this->addOfferBadges($items, $actor);
         $logos = collect(DB::select('EXEC dbo.sp_Crm_GetBrands @SearchText=?, @IsActive=?', [null, 1]))->keyBy('BrandID');
         foreach ($brands as $brand) {
             $logo = $logos->get($brand->BrandID);
@@ -553,7 +587,7 @@ class ShopController
         [$items, $units] = DB::selectResultSets('EXEC dbo.sp_GetCommerceProduct ?', [$product]);
         $row = $items[0] ?? null;
         abort_unless($row && (int) $row->IsActive === 1, 404);
-        $offers = $this->productOffers($product);
+        $offers = $this->productOffers($product, $actor);
         [$types] = DB::selectResultSets('EXEC dbo.sp_GetPackagingTypes');
         $orderableTypes = collect($types)->filter(fn ($type) => (int) $type->IsActive === 1)->pluck('PackagingTypeID');
         $images = collect(DB::select('EXEC dbo.sp_GetCommerceProductFiles ?', [$product]))
@@ -575,12 +609,45 @@ class ShopController
         ]);
     }
 
-    protected function productOffers(int $product): array
+    protected function addOfferBadges(array $items, int $actor, string $channel = 'SHOP', ?int $party = null): void
     {
-        [$price, $gifts, $discounts] = array_pad(
-            DB::selectResultSets('EXEC dbo.sp_GetCommerceShopProductOffers ?', [$product]),
-            3, [],
-        );
+        if ($items === []) {
+            return;
+        }
+
+        $ids = array_values(array_unique(array_map(fn ($item) => (int) $item->ProductID, $items)));
+        try {
+            $badges = collect(DB::select('EXEC dbo.sp_GetCommerceShopProductOffers @BadgeProductIDs=?, @Actor=?, @CheckoutChannel=?, @CustomerPartyID=?', [
+                json_encode($ids, JSON_THROW_ON_ERROR), $actor, $channel, $party,
+            ]))->keyBy('ProductID');
+        } catch (QueryException $error) {
+            if ($channel !== 'SHOP' || (int) ($error->errorInfo[1] ?? 0) !== 51330) {
+                throw $error;
+            }
+            // An authorized staff catalog has no customer context for badges.
+            $badges = collect();
+        }
+        foreach ($items as $item) {
+            $badge = $badges->get($item->ProductID);
+            $item->HasGift = (bool) ($badge->HasGift ?? false);
+            $item->HasDiscount = (bool) ($badge->HasDiscount ?? false);
+        }
+    }
+
+    protected function productOffers(int $product, int $actor, string $channel = 'SHOP', ?int $party = null): array
+    {
+        try {
+            $offers = DB::selectResultSets('EXEC dbo.sp_GetCommerceShopProductOffers @ProductID=?, @Actor=?, @CheckoutChannel=?, @CustomerPartyID=?', [
+                $product, $actor, $channel, $party,
+            ]);
+        } catch (QueryException $error) {
+            if ($channel !== 'SHOP' || (int) ($error->errorInfo[1] ?? 0) !== 51330) {
+                throw $error;
+            }
+            // Product access was checked by the caller. The legacy lookup has no customer province.
+            $offers = DB::selectResultSets('EXEC dbo.sp_GetCommerceShopProductOffers @ProductID=?', [$product]);
+        }
+        [$price, $gifts, $discounts] = array_pad($offers, 3, []);
         abort_unless($price, 404);
         $offer = static fn ($rule): array => array_replace((array) $rule, [
             'Tiers' => json_decode($rule->Tiers, true, 512, JSON_THROW_ON_ERROR),

@@ -1,8 +1,10 @@
 import { Button, Checkbox, Input } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
-import PersianDateInput from '../../Components/PersianDateInput';
+import CalendarDateInput from './CalendarDateInput';
+import type { CalendarDisplay } from './calendarDisplay';
 
-export default function AgendaFilters({ agendaFrom, setAgendaFrom, agendaQuery, setAgendaQuery, agendaStatuses, setAgendaStatuses, searchPlaceholder = 'جستجو در رویدادها و کاربران مرتبط…' }: {
+export default function AgendaFilters({ calendarDisplay = 'jalali', agendaFrom, setAgendaFrom, agendaQuery, setAgendaQuery, agendaStatuses, setAgendaStatuses, searchPlaceholder = 'جستجو در رویدادها و کاربران مرتبط…', datePlaceholder = 'همهٔ رویدادها' }: {
+    calendarDisplay?: CalendarDisplay;
     agendaFrom: string | null;
     setAgendaFrom: (value: string | null) => void;
     agendaQuery: string;
@@ -10,13 +12,14 @@ export default function AgendaFilters({ agendaFrom, setAgendaFrom, agendaQuery, 
     agendaStatuses: string[];
     setAgendaStatuses: (value: string[]) => void;
     searchPlaceholder?: string;
+    datePlaceholder?: string;
 }) {
     return (
         <>
         <div className="cal-agenda-filters">
             <div className="cal-agenda-from">
                 <span>از تاریخ:</span>
-                <PersianDateInput value={agendaFrom} onChange={setAgendaFrom} size="middle" placeholder="همهٔ رویدادها" />
+                <CalendarDateInput calendar={calendarDisplay === 'gregorian' ? 'gregorian' : 'jalali'} value={agendaFrom} onChange={setAgendaFrom} size="middle" placeholder={datePlaceholder} />
                 {agendaFrom && (
                     <Button size="small" type="link" onClick={() => setAgendaFrom(null)}>
                         همه

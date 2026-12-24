@@ -12,7 +12,7 @@ import { useForm } from '@inertiajs/react';
 import PersianDateInput from '../../Components/PersianDateInput';
 import { getUserOptionLabel } from '../../Utils/userHelpers';
 import { toBool } from '../../Utils/bool';
-import { useCrmSearch } from '../Calendar/EventLinksFields';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 
 interface Project {
     DepartmentID?: number | string | null;
@@ -78,7 +78,6 @@ export default function ProjectFormModal({
 }: ProjectFormModalProps) {
     const [form] = Form.useForm();
     const isEdit = !!editingProject;
-    const partySearch = useCrmSearch('/crm/parties-list', 'PartyID', open && !isEdit && canLinkCrm);
 
     const [codeError, setCodeError] = useState<string>('');
     const [currentMembers, setCurrentMembers] = useState<Option[]>([]);
@@ -474,17 +473,15 @@ export default function ProjectFormModal({
                     <Row gutter={16}>
                         <Col xs={24} md={12}>
                             <Form.Item label="مالک پروژه" help={errors.OwnerPartyID} validateStatus={errors.OwnerPartyID ? 'error' : undefined}>
-                                <Select aria-label="مالک پروژه" allowClear showSearch filterOption={false}
-                                    placeholder="جست‌وجوی طرف‌حساب" options={partySearch.options} loading={partySearch.loading}
-                                    value={data.OwnerPartyID ?? undefined} onSearch={partySearch.search} onFocus={() => partySearch.search('')}
+                                <PartyAutocomplete<number> aria-label="مالک پروژه" searchUrl="/crm/party-options" disabled={processing || !open}
+                                    value={data.OwnerPartyID ?? undefined}
                                     onChange={(value) => setData('OwnerPartyID', value ?? null)} />
                             </Form.Item>
                         </Col>
                         <Col xs={24} md={12}>
                             <Form.Item label="پیمانکاران" help={errors.ContractorPartyIDs} validateStatus={errors.ContractorPartyIDs ? 'error' : undefined}>
-                                <Select aria-label="پیمانکاران" mode="multiple" allowClear showSearch filterOption={false}
-                                    placeholder="جست‌وجوی پیمانکاران" options={partySearch.options} loading={partySearch.loading}
-                                    value={data.ContractorPartyIDs} onSearch={partySearch.search} onFocus={() => partySearch.search('')}
+                                <PartyAutocomplete<number[]> aria-label="پیمانکاران" searchUrl="/crm/party-options" disabled={processing || !open}
+                                    mode="multiple" placeholder="جست‌وجوی پیمانکاران" value={data.ContractorPartyIDs}
                                     onChange={(value) => setData('ContractorPartyIDs', value)} />
                             </Form.Item>
                         </Col>

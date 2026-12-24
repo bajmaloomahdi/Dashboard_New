@@ -47,9 +47,10 @@ class GridColumnPreferenceController extends CrmApiController
         'crm.parties.list' => [
             'permission' => 'CRM_VIEW',
             'required' => ['name'],
+            'insertBefore' => ['PrimaryContactTitleName' => 'person'],
             'columns' => [
                 'row' => 'ردیف', 'name' => 'نام', 'nature' => 'ماهیت', 'identifier' => 'شناسه / کد ملی',
-                'type' => 'گروه', 'activity' => 'زیرگروه', 'person' => 'فرد مرتبط', 'contact' => 'تماس اصلی',
+                'type' => 'گروه', 'activity' => 'زیرگروه', 'PrimaryContactTitleName' => 'عنوان مخاطب', 'person' => 'فرد مرتبط', 'contact' => 'تماس اصلی',
                 'province' => 'استان', 'county' => 'شهرستان', 'city' => 'شهر', 'mobile' => 'موبایل', 'address' => 'آدرس اصلی', 'status' => 'وضعیت رکورد', 'cooperationStatus' => 'وضعیت همکاری', 'actions' => 'عملیات',
                 'createdBy' => 'ایجادکننده', 'createdAt' => 'تاریخ و ساعت ایجاد',
             ],
@@ -159,17 +160,35 @@ class GridColumnPreferenceController extends CrmApiController
             'permission' => 'WORKFLOW_VIEW', 'required' => ['definition'],
             'columns' => ['InstanceNumber' => 'شماره', 'definition' => 'فرایند', 'entity' => 'موجودیت', 'Status' => 'وضعیت', 'currentStep' => 'مرحله', 'StartedByName' => 'آغازگر', 'StartedAt' => 'تاریخ', 'actions' => 'عملیات', '__rowNumber' => 'ردیف'],
         ],
+        'commerce.discounts.documents' => [
+            'permission' => 'COMMERCE_DISCOUNT_VIEW', 'required' => ['id'],
+            'insertBefore' => ['created' => 'EndsOn', 'createdTime' => 'EndsOn'],
+            'columns' => ['id' => 'شماره بخشنامه', 'description' => 'شرح', 'date' => 'تاریخ شروع', 'created' => 'تاریخ ایجاد',
+                'createdTime' => 'ساعت ایجاد', 'EndsOn' => 'تاریخ پایان', 'Priorities' => 'اولویت قوانین', 'Status' => 'وضعیت', 'actions' => 'عملیات'],
+        ],
+        'commerce.gifts.documents' => [
+            'permission' => 'COMMERCE_GIFT_VIEW', 'required' => ['id'],
+            'insertBefore' => ['created' => 'EndsOn', 'createdTime' => 'EndsOn'],
+            'columns' => ['row' => 'ردیف', 'id' => 'شماره بخشنامه', 'description' => 'شرح', 'date' => 'تاریخ شروع', 'created' => 'تاریخ ایجاد',
+                'createdTime' => 'ساعت ایجاد', 'EndsOn' => 'تاریخ پایان', 'Priorities' => 'اولویت قوانین', 'Status' => 'وضعیت', 'actions' => 'عملیات'],
+        ],
         'crm.product-categories' => [
             'permission' => 'CRM_VIEW', 'required' => ['name'],
             'columns' => ['name' => 'نام', 'Code' => 'کد', 'SortOrder' => 'ترتیب', 'children' => 'زیرگروه', 'usage' => 'کاربرد', 'status' => 'وضعیت', 'actions' => 'عملیات'],
         ],
         'crm.persons.list' => [
             'permission' => 'CRM_VIEW', 'required' => ['name'],
-            'columns' => ['row' => 'ردیف', 'name' => 'نام', 'identifier' => 'شناسه', 'birth' => 'تولد', 'parties' => 'طرف‌حساب', 'contact' => 'تماس', 'province' => 'استان', 'county' => 'شهرستان', 'city' => 'شهر', 'mobile' => 'موبایل', 'address' => 'آدرس', 'status' => 'وضعیت', 'actions' => 'عملیات'],
+            'insertBefore' => ['TitleName' => 'name'],
+            'columns' => ['row' => 'ردیف', 'TitleName' => 'عنوان', 'name' => 'نام', 'identifier' => 'شناسه', 'birth' => 'تولد', 'parties' => 'طرف‌حساب', 'contact' => 'تماس', 'province' => 'استان', 'county' => 'شهرستان', 'city' => 'شهر', 'mobile' => 'موبایل', 'address' => 'آدرس', 'status' => 'وضعیت', 'actions' => 'عملیات'],
         ],
         'crm.persons.parties' => [
             'permission' => 'CRM_VIEW', 'required' => ['party'],
             'columns' => ['party' => 'طرف‌حساب', 'nature' => 'ماهیت', 'PositionName' => 'سمت', 'RoleNames' => 'نقش', 'status' => 'وضعیت'],
+        ],
+        'crm.brands.list' => [
+            'permission' => 'CRM_VIEW', 'required' => ['name'],
+            'columns' => ['name' => 'نام برند', 'description' => 'توضیحات', 'partyCount' => 'طرف‌حساب‌های فعال',
+                'status' => 'وضعیت', 'actions' => 'عملیات'],
         ],
         'crm.brands.parties' => [
             'permission' => 'CRM_VIEW', 'required' => ['party'],
@@ -182,11 +201,13 @@ class GridColumnPreferenceController extends CrmApiController
         ],
         'crm.parties.contacts' => [
             'permission' => 'CRM_VIEW', 'required' => ['value'],
-            'columns' => ['ContactTypeName' => 'نوع', 'value' => 'مقدار', 'Description' => 'توضیحات', 'relatedPerson' => 'مخاطب', 'status' => 'وضعیت', 'actions' => 'عملیات'],
+            'insertBefore' => ['RelatedPersonTitleName' => 'relatedPerson'],
+            'columns' => ['ContactTypeName' => 'نوع', 'value' => 'مقدار', 'Description' => 'توضیحات', 'RelatedPersonTitleName' => 'عنوان', 'relatedPerson' => 'مخاطب', 'status' => 'وضعیت', 'actions' => 'عملیات'],
         ],
         'crm.parties.relations' => [
             'permission' => 'CRM_VIEW', 'required' => ['person'],
-            'columns' => ['person' => 'فرد', 'primaryPhone' => 'تلفن', 'PositionName' => 'سمت', 'RoleNames' => 'نقش', 'status' => 'وضعیت', 'actions' => 'عملیات'],
+            'insertBefore' => ['PersonTitleName' => 'person'],
+            'columns' => ['PersonTitleName' => 'عنوان', 'person' => 'فرد', 'primaryPhone' => 'تلفن', 'PositionName' => 'سمت', 'RoleNames' => 'نقش', 'status' => 'وضعیت', 'actions' => 'عملیات'],
         ],
         'crm.parties.brand-categories' => [
             'permission' => 'CRM_VIEW', 'required' => ['category'],
@@ -284,7 +305,8 @@ class GridColumnPreferenceController extends CrmApiController
         ],
         'crm.parties.interactions' => [
             'permission' => 'CRM_VIEW', 'required' => ['subject'],
-            'columns' => ['date' => 'تاریخ', 'CreatedByName' => 'کاربر', 'type' => 'نوع', 'subject' => 'موضوع', 'party' => 'طرف‌حساب', 'project' => 'پروژه', 'Description' => 'توضیحات', 'Outcome' => 'نتیجه', 'actions' => 'عملیات'],
+            'insertBefore' => ['personName' => 'subject', 'PersonTitleName' => 'personName'],
+            'columns' => ['date' => 'تاریخ', 'CreatedByName' => 'کاربر', 'type' => 'نوع', 'PersonTitleName' => 'عنوان', 'personName' => 'فرد مرتبط', 'subject' => 'موضوع', 'party' => 'طرف‌حساب', 'project' => 'پروژه', 'Description' => 'توضیحات', 'Outcome' => 'نتیجه', 'actions' => 'عملیات'],
         ],
         'crm.persons.interactions' => [
             'permission' => 'CRM_VIEW', 'required' => ['subject'],
@@ -416,6 +438,12 @@ class GridColumnPreferenceController extends CrmApiController
 
         $saved = array_intersect_key(json_decode($row->VisibilityJson ?? '{}', true), $grid['columns']);
         $order = (int) ($row->SchemaVersion ?? 1) >= 2 ? array_map('strval', array_keys($saved)) : [];
+        foreach ($grid['insertBefore'] ?? [] as $column => $anchor) {
+            $position = array_search($anchor, $order, true);
+            if ($position !== false && !in_array($column, $order, true)) {
+                array_splice($order, $position, 0, [$column]);
+            }
+        }
         $visibility = array_fill_keys($grid['defaultHidden'] ?? [], false);
         $widths = [];
         foreach ($saved as $key => $column) {

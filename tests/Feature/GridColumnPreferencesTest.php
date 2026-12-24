@@ -103,6 +103,62 @@ class GridColumnPreferencesTest extends TestCase
         $this->getJson('/grid-column-preferences/workflow.instances')->assertForbidden();
     }
 
+    public function test_person_title_is_inserted_before_name_in_existing_grid_preferences(): void
+    {
+        $this->signIn();
+        $grid = 'crm.persons.list';
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [41])
+            ->andReturn([(object) ['PermissionCode' => 'CRM_VIEW']]);
+        DB::shouldReceive('selectOne')->once()
+            ->with('EXEC dbo.sp_UserGridColumnPreferences_Get ?, ?', [41, $grid])
+            ->andReturn((object) [
+                'VisibilityJson' => '{"mobile":{"visible":false,"width":200},"name":true,"row":true}',
+                'SchemaVersion' => 3, 'VersionToken' => '0000000000000011',
+            ]);
+        $this->getJson('/grid-column-preferences/'.$grid)->assertOk()
+            ->assertJsonPath('columns.TitleName', 'عنوان')
+            ->assertJsonPath('order', ['mobile', 'TitleName', 'name', 'row'])
+            ->assertJsonPath('visibility.mobile', false)
+            ->assertJsonPath('widths.mobile', 200)
+            ->assertJsonPath('version', '0000000000000011');
+
+        $saved = '{"name":true,"TitleName":false}';
+        DB::shouldReceive('selectOne')->once()
+            ->with('DECLARE @v binary(8) = CONVERT(binary(8), ?, 2); EXEC dbo.sp_UserGridColumnPreferences_Save ?, ?, ?, ?, @v;',
+                ['0000000000000011', 41, $grid, $saved, 2])
+            ->andReturn((object) ['VisibilityJson' => $saved, 'SchemaVersion' => 2]);
+        $this->putJson('/grid-column-preferences/'.$grid, [
+            'visibility' => ['TitleName' => false], 'order' => ['name', 'TitleName'], 'version' => '0000000000000011',
+        ])->assertOk()->assertJsonPath('visibility.TitleName', false)->assertJsonPath('order', ['name', 'TitleName']);
+    }
+
+    public function test_brand_list_grid_preferences_use_the_crm_permission_and_authenticated_owner(): void
+    {
+        $this->signIn();
+        $grid = 'crm.brands.list';
+        $url = '/grid-column-preferences/'.$grid;
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [41])
+            ->andReturn([(object) ['PermissionCode' => 'CRM_VIEW']]);
+        $saved = '{"name":true,"description":{"visible":false,"width":280}}';
+        DB::shouldReceive('selectOne')->once()
+            ->with('DECLARE @v binary(8) = CONVERT(binary(8), ?, 2); EXEC dbo.sp_UserGridColumnPreferences_Save ?, ?, ?, ?, @v;',
+                [null, 41, $grid, $saved, 3])
+            ->andReturn((object) ['VisibilityJson' => $saved, 'SchemaVersion' => 3]);
+        DB::shouldReceive('selectOne')->once()
+            ->with('EXEC dbo.sp_UserGridColumnPreferences_Get ?, ?', [41, $grid])
+            ->andReturn((object) ['VisibilityJson' => $saved, 'SchemaVersion' => 3]);
+
+        $this->putJson($url, [
+            'UserID' => 99, 'visibility' => ['description' => false],
+            'order' => ['name', 'description'], 'widths' => ['description' => 280], 'version' => null,
+        ])->assertOk();
+        $this->getJson($url)->assertOk()
+            ->assertJsonPath('columns.partyCount', 'طرف‌حساب‌های فعال')
+            ->assertJsonPath('order', ['name', 'description'])
+            ->assertJsonPath('widths.description', 280)
+            ->assertJsonPath('visibility.description', false);
+    }
+
     public function test_received_orders_read_save_and_reset_use_the_existing_store(): void
     {
         $this->signIn();

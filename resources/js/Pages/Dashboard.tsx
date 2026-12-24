@@ -20,6 +20,8 @@ import { router, usePage } from '@inertiajs/react';
 import MainLayout from '../Layouts/MainLayout';
 import CompanyLogo from '../Components/CompanyLogo';
 import ChipTabs from '../Components/ChipTabs';
+import { useMessageUnread } from '../Utils/useMessageUnread';
+import { WILL_NOT_DO_STATUS } from '../Utils/taskStatus';
 import { THEME, STYLES } from '../theme';
 import { toApiDate } from '../Utils/jalaliCalendar';
 
@@ -62,6 +64,7 @@ interface PriorityStat {
     PriorityName: string;
     PrioritySortOrder: number;
     MessageCount: number;
+    WillNotDoCount?: number | string | null;
 }
 
 /** یک اولویت فعال از `sp_GetMsgPriorities` (همان ساختار صفحه‌ی «نامه‌ها») */
@@ -586,9 +589,7 @@ export default function Dashboard() {
     const stats: PriorityStat[] = messagePriorityStats || [];
     const priorityList: MsgPriority[] = priorities || [];
 
-    // مجموع واقعی پیام‌های رسیدگی‌نشده‌ی کاربر (drivers مقدار را رشته می‌دهند ⇒ تبدیل صریح).
-    // مبنای badge تبِ «کارهای روزانه من»؛ اگر پیامی نباشد دقیقاً 0 است.
-    const unreadTotal = stats.reduce((sum, s) => sum + (Number(s.MessageCount ?? 0) || 0), 0);
+    const { total: unreadTotal } = useMessageUnread();
 
     const [activeKey, setActiveKey] = useState<string>(
         tabs.length ? String(tabs[0].MenuID) : ''
@@ -636,10 +637,15 @@ export default function Dashboard() {
                         title="پیام‌های من"
                         icon={<InboxOutlined />}
                         accent={THEME.primaryGradient}
-                        extraText="بر اساس اولویت"
+                        extraText="نیازمند رسیدگی · بر اساس اولویت"
                         onOpen={() => router.visit('/messages')}
                     >
                         <MyMessagesContent stats={stats} priorities={priorityList} />
+                        {stats[0]?.WillNotDoCount != null && (
+                            <Tag style={{ marginBlockStart: 12 }}>
+                                {WILL_NOT_DO_STATUS} · {Number(stats[0].WillNotDoCount).toLocaleString('fa-IR')}
+                            </Tag>
+                        )}
                     </Panel>
                 ),
             });
@@ -738,13 +744,12 @@ export default function Dashboard() {
     }));
 
     // آیتم‌های نوار تب به‌شکل چیپ — همان الگوی ChipTabs در «نامه‌ها» و «پروژه‌ها»
-    // badge تبِ «پیام‌های من / کارهای روزانه من» = تعداد واقعی پیام‌های رسیدگی‌نشده (می‌تواند 0 باشد)،
-    // نه تعداد پنجره‌ها. بقیه‌ی تب‌ها همان تعداد پنجره را نشان می‌دهند (0 ⇒ بدون badge).
+    // تب پیام‌ها از شمارندهٔ سربرگ استفاده می‌کند. تب‌های دیگر تعداد پنجره‌ها را نشان می‌دهند.
     const tabDefs = tabsData.map(({ tab, panels }) => ({
         key: String(tab.MenuID),
         label: tab.MenuTitle,
         icon: renderIcon(tab.Icon),
-        count: hasMessagesPanel(tab) ? unreadTotal : (panels.length || null),
+        count: (hasMessagesPanel(tab) ? unreadTotal : panels.length) || null,
     }));
 
     const activeTabData =

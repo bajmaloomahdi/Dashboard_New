@@ -51,6 +51,8 @@ class CrmProductCategoryController extends CrmApiController
             'parentCategoryId' => 'nullable|integer|exists:CrmProductCategories,ProductCategoryID',
             'displayName' => 'nullable|string|max:200',
             'sortOrder' => 'nullable|integer',
+            'showInShopAndVisitor' => 'sometimes|boolean',
+            'expectedVersion' => 'nullable|date',
         ]);
 
         return $this->runCrm(function () use ($validated) {

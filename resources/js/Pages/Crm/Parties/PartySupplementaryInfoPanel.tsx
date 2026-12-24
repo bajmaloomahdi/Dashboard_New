@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { useState } from 'react';
 import { Button, Descriptions, InputNumber, Select, Space, Tag, Typography, Alert } from 'antd';
 import { ProfileOutlined, EditOutlined, SaveOutlined, CloseOutlined } from '@ant-design/icons';
@@ -89,13 +90,15 @@ export default function PartySupplementaryInfoPanel({ partyId, info: initialInfo
 
     return (
         <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <div style={{ marginBottom: 12 }}>
                 <Text strong>
                     <ProfileOutlined style={{ marginInlineEnd: 6, color: '#667eea' }} />
                     اطلاعاتِ تکمیلیِ طرف‌حساب
                 </Text>
                 {canManage && !editing ? (
-                    <Button size="small" icon={<EditOutlined />} onClick={startEdit}>ویرایش</Button>
+                    <PartyTabActions style={{ marginTop: 8 }}>
+                        <Button size="small" icon={<EditOutlined />} onClick={startEdit}>ویرایش</Button>
+                    </PartyTabActions>
                 ) : null}
             </div>
 

@@ -32,6 +32,7 @@ interface PageHeaderProps {
     backLabel?: string;
     /** دکمه(های) عملیات سمت چپ هدر (مثلاً «پروژه جدید») */
     actions?: ReactNode;
+    actionsAtStart?: boolean;
 }
 
 /**
@@ -49,22 +50,25 @@ export default function PageHeader({
     backHref,
     backLabel = 'بازگشت',
     actions,
+    actionsAtStart = false,
 }: PageHeaderProps) {
+    const back = backHref ? (
+        <Button
+            icon={<ArrowLeftOutlined />}
+            onClick={() => router.visit(backHref)}
+            className="page-hero-back"
+        >
+            {backLabel}
+        </Button>
+    ) : <span />;
+    const actionGroup = actions ? <div className="page-hero-actions">{actions}</div> : null;
+
     return (
         <div className="page-hero">
             <div className="page-hero-topbar">
-                {backHref ? (
-                    <Button
-                        icon={<ArrowLeftOutlined />}
-                        onClick={() => router.visit(backHref)}
-                        className="page-hero-back"
-                    >
-                        {backLabel}
-                    </Button>
-                ) : (
-                    <span />
-                )}
-                {actions ? <div className="page-hero-actions">{actions}</div> : null}
+                {actionsAtStart && actionGroup}
+                {back}
+                {!actionsAtStart && actionGroup}
             </div>
 
             <div className="page-hero-body">

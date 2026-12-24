@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Card, Avatar, Typography, Space, Button, Input, Upload, List, Empty, Modal, Image } from 'antd';
+import { Card, Avatar, Typography, Space, Button, Input, List, Empty, Modal, Image } from 'antd';
 import {
     CommentOutlined,
     UserOutlined,
     PaperClipOutlined,
     SendOutlined,
-    UploadOutlined,
     FileOutlined,
     EyeOutlined,
 } from '@ant-design/icons';
@@ -16,7 +15,7 @@ import { requestForm } from '../Utils/formRequest';
 
 import NotificationModal, { NotificationType } from './NotificationModal';
 import RelatedAttachments, { highlightSearch } from './RelatedAttachments';
-import type { UploadFile } from 'antd/es/upload/interface';
+import AttachmentQueue, { appendAttachmentDrafts, type AttachmentDraft } from './AttachmentQueue';
 
 const { Text, Paragraph } = Typography;
 
@@ -87,7 +86,7 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
     const [loading, setLoading] = useState(false);
     const [text, setText] = useState('');
     const [search, setSearch] = useState('');
-    const [files, setFiles] = useState<UploadFile[]>([]);
+    const [files, setFiles] = useState<AttachmentDraft[]>([]);
     const [saving, setSaving] = useState(false);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({
         open: false,
@@ -130,9 +129,7 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
         try {
             const formData = new FormData();
             if (text.trim()) formData.append('Comment', text);
-            files.forEach((f) => {
-                if (f.originFileObj) formData.append('attachments[]', f.originFileObj as File);
-            });
+            appendAttachmentDrafts(formData, files, 'attachments');
 
             const data = await requestForm(`/projects/${projectId}/comments`, 'POST', formData);
             if (data.success) {
@@ -232,15 +229,8 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
                         maxLength={3000}
                         showCount
                     />
-                    <Space style={{ marginTop: 8, width: '100%', justifyContent: 'space-between' }}>
-                        <Upload
-                            multiple
-                            fileList={files}
-                            beforeUpload={() => false}
-                            onChange={({ fileList }) => setFiles(fileList)}
-                        >
-                            <Button icon={<UploadOutlined />}>افزودن ضمیمه</Button>
-                        </Upload>
+                    <Space orientation="vertical" style={{ marginTop: 8, width: '100%' }}>
+                        <AttachmentQueue items={files} onChange={setFiles} disabled={saving} />
                         <Button type="primary" icon={<SendOutlined />} loading={saving} style={STYLES.primaryButton} onClick={handleSubmit}>
                             {submitLabel}
                         </Button>

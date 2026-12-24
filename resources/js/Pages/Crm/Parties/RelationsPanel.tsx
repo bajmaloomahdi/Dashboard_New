@@ -1,3 +1,4 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { Confirmation } from '../../../Components/Confirmation';
 import PreferenceTable from '../../../Components/PreferenceTable';
 import { useState } from 'react';
@@ -12,6 +13,9 @@ import { crmSaveWithDuplicateConfirm } from '../../../Components/Crm/duplicateNa
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import PersianDateInput from '../../../Components/PersianDateInput';
 import { toBool } from '../../../Utils/bool';
+import { crmPersonNameWithoutTitle, formatCrmPersonName } from '../../../Utils/crmPersonName';
+import { compareGridValues } from '../../../Utils/gridSorting';
+import { FilterHeader, TextFilterInput, filterHeaderCss, useColumnFilters } from '../../../Components/Crm/tableFilters';
 import CrmDeleteButton from '../../../Components/Crm/CrmDeleteButton';
 
 const { Text } = Typography;
@@ -21,6 +25,7 @@ interface Relation {
     PartyID: number;
     PersonID: number;
     PersonName: string;
+    PersonTitleName?: string | null;
     PositionID: number | null;
     PositionName: string | null;
     RoleNames: string | null;
@@ -32,7 +37,7 @@ interface Relation {
     IsActive: boolean | number | string;
 }
 
-interface Person { PersonID: number; DisplayName: string; }
+interface Person { PersonID: number; DisplayName: string; TitleName?: string | null; }
 
 interface RelationsPanelProps {
     partyId: number;
@@ -70,6 +75,10 @@ const emptyNewPerson = {
 export default function RelationsPanel({ partyId, items: initialItems, positions, contactRoles, titles, canManage, canDelete = false, commercialAccountPermissions = noCommercialAccountPermissions }: RelationsPanelProps) {
     const [orderCustomer, setOrderCustomer] = useState<Relation>();
     const [items, setItems] = useState<Relation[]>(initialItems || []);
+    const filters = useColumnFilters<Relation>(items, {
+        PersonTitleName: { get: row => row.PersonTitleName, mode: 'text' },
+        person: { get: row => formatCrmPersonName(row.PersonName, row.PersonTitleName), mode: 'text' },
+    });
     const [formOpen, setFormOpen] = useState(false);
     const [draft, setDraft] = useState(emptyDraft);
     const [personOptions, setPersonOptions] = useState<Person[]>([]);
@@ -122,7 +131,7 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
             roleIds: rolesRes.ok && rolesRes.success ? (rolesRes.roleIds || []).map(Number) : [],
             isPrimaryContact: toBool(row.IsPrimaryContact),
         });
-        setPersonOptions([{ PersonID: row.PersonID, DisplayName: row.PersonName }]);
+        setPersonOptions([{ PersonID: row.PersonID, DisplayName: row.PersonName, TitleName: row.PersonTitleName }]);
         setCreatingNewPerson(false);
         setCreatingNewPosition(false);
         setNewPositionName('');
@@ -194,7 +203,11 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
             setError(res.message);
             return;
         }
-        const created: Person = { PersonID: res.personId, DisplayName: [newPerson.firstName.trim(), newPerson.lastName.trim()].filter(Boolean).join(' ') };
+        const created: Person = {
+            PersonID: res.personId,
+            DisplayName: [newPerson.firstName.trim(), newPerson.lastName.trim()].filter(Boolean).join(' '),
+            TitleName: titles.find(title => Number(title.TitleID) === Number(newPerson.titleId))?.DisplayName,
+        };
         setPersonOptions((opts) => [created, ...opts]);
         setDraft((d) => ({ ...d, personId: created.PersonID }));
         setCreatingNewPerson(false);
@@ -245,12 +258,22 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
 
     const columns: ColumnsType<Relation> = [
         {
-            title: 'شخص',
+            title: <FilterHeader label="عنوان"><TextFilterInput value={filters.values.PersonTitleName}
+                onChange={value => filters.setValue('PersonTitleName', value)} /></FilterHeader>,
+            dataIndex: 'PersonTitleName',
+            key: 'PersonTitleName',
+            sorter: (a, b) => compareGridValues(a.PersonTitleName, b.PersonTitleName),
+            render: (value: string | null) => value?.trim() || '—',
+        },
+        {
+            title: <FilterHeader label="فرد"><TextFilterInput value={filters.values.person}
+                onChange={value => filters.setValue('person', value)} /></FilterHeader>,
             key: 'person',
+            sorter: (a, b) => compareGridValues(a.PersonName, b.PersonName),
             render: (_, r) => (
                 <Space size={4}>
                     {toBool(r.IsPrimaryContact) ? <StarFilled style={{ color: '#F59E0B', fontSize: 12 }} /> : null}
-                    <a href={`/crm/persons/${r.PersonID}?tab=interactions`}>{r.PersonName}</a>
+                    <a href={`/crm/persons/${r.PersonID}?tab=interactions`}>{crmPersonNameWithoutTitle(r.PersonName, r.PersonTitleName) || '—'}</a>
                 </Space>
             ),
         },
@@ -308,12 +331,13 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
 
     return (
         <div>
-            {orderCustomer && <OrderCustomerAccess partyId={partyId} personId={Number(orderCustomer.PersonID)} relationId={Number(orderCustomer.RelationID)} name={orderCustomer.PersonName}
+            <style>{filterHeaderCss}</style>
+            {orderCustomer && <OrderCustomerAccess partyId={partyId} personId={Number(orderCustomer.PersonID)} relationId={Number(orderCustomer.RelationID)} name={formatCrmPersonName(orderCustomer.PersonName, orderCustomer.PersonTitleName)}
                 permissions={commercialAccountPermissions} onClose={() => { setOrderCustomer(undefined); void reload(); }} />}
             {canManage ? (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+                <PartyTabActions style={{ marginBottom: 12 }}>
                     <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>فردِ مرتبطِ جدید</Button>
-                </div>
+                </PartyTabActions>
             ) : null}
 
             {error && !formOpen ? <Alert type="error" showIcon message={error} closable onClose={() => setError(null)} style={{ marginBottom: 12, borderRadius: 8 }} /> : null}
@@ -335,7 +359,7 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
                                 loading={personSearching}
                                 filterOption={false}
                                 notFoundContent={personSearching ? undefined : 'شخصی یافت نشد'}
-                                options={personOptions.map((p) => ({ value: p.PersonID, label: p.DisplayName }))}
+                                options={personOptions.map((p) => ({ value: p.PersonID, label: formatCrmPersonName(p.DisplayName, p.TitleName) }))}
                                 disabled={!!draft.relationId}
                             />
                             {!draft.relationId ? (
@@ -453,7 +477,7 @@ export default function RelationsPanel({ partyId, items: initialItems, positions
                 </Space>
             ) : null}
 
-            <PreferenceTable gridKey="crm.parties.relations" rowKey="RelationID" columns={columns} dataSource={items} pagination={false} scroll={{ x: true }} locale={{ emptyText: <Empty description="فرد مرتبطی ثبت نشده است" /> }} />
+            <PreferenceTable gridKey="crm.parties.relations" rowKey="RelationID" columns={columns} dataSource={filters.filtered} pagination={false} scroll={{ x: true }} locale={{ emptyText: <Empty description={filters.hasAny ? 'فردی مطابق فیلتر یافت نشد' : 'فرد مرتبطی ثبت نشده است'} /> }} />
 
             <NotificationModal open={notification.open} type={notification.type} message={notification.message} onClose={() => setNotification((p) => ({ ...p, open: false }))} />
         </div>

@@ -13,6 +13,8 @@ class CommerceGiftsTest extends TestCase
     public function test_preview_binds_authenticated_actor_and_returns_separate_quantities(): void
     {
         $this->signIn();
+        DB::shouldReceive('selectOne')->once()->with('EXEC dbo.sp_Crm_GetParty @PartyID = ?', [17])
+            ->andReturn((object) ['IsActive' => 1, 'CooperationEndedAt' => null]);
         $items = [['productId' => 12, 'unitId' => 2, 'quantity' => 4], ['productId' => 13, 'unitId' => 1, 'quantity' => 60]];
         $delivery = [['ProductID' => 12, 'PurchaseQuantity' => '40', 'GiftQuantity' => '20', 'TotalDeliveryQuantity' => '60']];
         DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_ResolveCommerceGifts ?,?,?,?,?', [

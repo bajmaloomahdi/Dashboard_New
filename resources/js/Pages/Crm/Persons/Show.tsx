@@ -10,6 +10,7 @@ import ChipTabs from '../../../Components/ChipTabs';
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import { STYLES } from '../../../theme';
 import { toBool } from '../../../Utils/bool';
+import { formatCrmPersonName } from '../../../Utils/crmPersonName';
 import { gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay } from '../../../Utils/jalali';
 import PersonFormModal, { Person } from './PersonFormModal';
 import AddressesPanel from '../Parties/AddressesPanel';
@@ -63,11 +64,6 @@ export default function CrmPersonShow() {
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
     const [activeTab, setActiveTab] = useState<'profile' | 'history' | 'contacts' | 'addresses' | 'relations' | 'interactions' | 'projects' | 'events'>(() => new URLSearchParams(page.url.split('?')[1] ?? '').get('tab') === 'interactions' ? 'interactions' : 'profile');
 
-    // طرف‌حساب‌هایی که تعاملِ جدیدِ این مخاطب می‌تواند به آن‌ها مربوط شود (فقط رابطه‌هایِ فعال)
-    const personParties = (relations || [])
-        .filter((r) => toBool(r.IsActive))
-        .map((r) => ({ PartyID: Number(r.PartyID), DisplayName: r.PartyDisplayName as string }));
-
     const isActive = toBool(currentPerson.IsActive);
 
     const [eventCount, setEventCount] = useState<number | null>(null);
@@ -92,7 +88,7 @@ export default function CrmPersonShow() {
         <MainLayout>
             <PageHeader
                 icon={<TeamOutlined />}
-                title={currentPerson.DisplayName || '—'}
+                title={formatCrmPersonName(currentPerson.DisplayName, currentPerson.TitleName) || '—'}
                 subtitle="فرد مرتبط"
                 backHref="/crm/persons-page"
                 backLabel="بازگشت به افراد مرتبط"
@@ -200,8 +196,8 @@ export default function CrmPersonShow() {
                 <Card style={STYLES.card}>
                     <InteractionsPanel
                         personId={currentPerson.PersonID}
+                        relatedPartyIds={(relations || []).filter(r => toBool(r.IsActive)).map(r => Number(r.PartyID))}
                         items={interactions || []}
-                        personParties={personParties}
                         users={users || []}
                         interactionTypes={interactionTypes || []}
                         canManage={canManage}

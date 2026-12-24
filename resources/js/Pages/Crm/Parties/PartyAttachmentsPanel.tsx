@@ -1,14 +1,16 @@
+import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { Confirmation } from '../../../Components/Confirmation';
 import { newestFirst } from '../../../Utils/newestFirst';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Button, Space, Typography, Empty, Spin, Input, Tooltip } from 'antd';
 import {
-    PlusOutlined, DeleteOutlined, EditOutlined, CheckOutlined, CloseOutlined, PaperClipOutlined, DownloadOutlined,
+    DeleteOutlined, EditOutlined, CheckOutlined, CloseOutlined, PaperClipOutlined, DownloadOutlined,
     FileOutlined, FilePdfOutlined, FileWordOutlined, FileExcelOutlined, FilePptOutlined, FileZipOutlined, FileImageOutlined, FileTextOutlined,
 } from '@ant-design/icons';
 import { crmApi } from '../../../Components/Crm/crmApi';
 import NotificationModal, { NotificationType } from '../../../Components/NotificationModal';
 import { gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay } from '../../../Utils/jalali';
+import AttachmentQueue, { appendAttachmentDrafts, type AttachmentDraft } from '../../../Components/AttachmentQueue';
 
 const { Text } = Typography;
 
@@ -77,7 +79,7 @@ const fileIcon = (ext: string | null) => {
 
 /**
  * فایل‌هایِ پیوستِ طرف‌حساب (غیر از تصاویرِ Gallery) — تبِ «ضمائم و سایر ویژگی‌ها».
- * انتخابِ فایل = آپلودِ فوری (چندتایی در یک درخواست)؛ توضیحِ هر فایل بعداً با «ویرایش».
+ * توضیح هر فایل پیش از ثبت قابل ورود است.
  * دانلود همیشه با نامِ اصلیِ فایل و از Routeِ دارایِ دسترسی؛ حذف منطقی است (فایل رویِ سرور می‌ماند).
  */
 export default function PartyAttachmentsPanel({ partyId, items: initialItems, canManage }: PartyAttachmentsPanelProps) {
@@ -89,7 +91,7 @@ export default function PartyAttachmentsPanel({ partyId, items: initialItems, ca
     const [savingEdit, setSavingEdit] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
-    const fileInputRef = useRef<HTMLInputElement>(null);
+    const [pending, setPending] = useState<AttachmentDraft[]>([]);
 
     const notify = (type: NotificationType, message: string) => setNotification({ open: true, type, message });
 
@@ -98,35 +100,26 @@ export default function PartyAttachmentsPanel({ partyId, items: initialItems, ca
         if (res.ok && res.success) setFiles(res.items || []);
     };
 
-    const handleFilesSelected = async (fileList: FileList | null) => {
-        if (!fileList || fileList.length === 0) return;
-        const selected = Array.from(fileList);
-
-        if (selected.length > MAX_FILES) {
-            setError(`در هر بار حداکثر ${MAX_FILES} فایل قابلِ افزودن است.`);
-            return;
-        }
-        for (const f of selected) {
-            const problem = checkFile(f);
-            if (problem) {
-                setError(problem);
-                return;
-            }
-        }
-
+    const savePending = async () => {
+        if (!pending.length || uploading) return;
         setError(null);
         setUploading(true);
         const form = new FormData();
-        selected.forEach((f) => form.append('files[]', f));
-        const res = await crmApi(`/crm/parties/${partyId}/attachments`, 'POST', form);
-        setUploading(false);
-
-        if (!res.ok || !res.success) {
-            notify('error', res.status === 413 ? 'حجمِ مجموعِ فایل‌ها از سقفِ مجازِ سرور بیشتر است.' : res.message);
-            return;
+        appendAttachmentDrafts(form, pending, 'files');
+        try {
+            const res = await crmApi(`/crm/parties/${partyId}/attachments`, 'POST', form);
+            if (!res.ok || !res.success) {
+                notify('error', res.status === 413 ? 'حجمِ مجموعِ فایل‌ها از سقفِ مجازِ سرور بیشتر است.' : res.message);
+                return;
+            }
+            setPending([]);
+            notify('success', res.message);
+            await reload();
+        } catch {
+            notify('error', 'ارتباط با سرور برقرار نشد.');
+        } finally {
+            setUploading(false);
         }
-        notify('success', res.message);
-        await reload();
     };
 
     const handleDelete = async (attachmentId: number) => {
@@ -166,29 +159,20 @@ export default function PartyAttachmentsPanel({ partyId, items: initialItems, ca
     return (
         <div>
             <Space direction="vertical" style={{ width: '100%' }} size={12}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <Text strong>
-                        <PaperClipOutlined style={{ marginInlineEnd: 6, color: '#667eea' }} />
-                        فایل‌هایِ پیوست
-                    </Text>
-                    {canManage ? (
-                        <>
-                            <input
-                                ref={fileInputRef}
-                                type="file"
-                                multiple
-                                style={{ display: 'none' }}
-                                onChange={(e) => {
-                                    handleFilesSelected(e.target.files);
-                                    e.target.value = '';
-                                }}
-                            />
-                            <Button type="primary" size="small" icon={<PlusOutlined />} loading={uploading} onClick={() => fileInputRef.current?.click()}>
-                                افزودنِ فایل
-                            </Button>
-                        </>
-                    ) : null}
-                </div>
+                <Text strong>
+                    <PaperClipOutlined style={{ marginInlineEnd: 6, color: '#667eea' }} />
+                    فایل‌هایِ پیوست
+                </Text>
+                {canManage ? (
+                    <>
+                        <AttachmentQueue items={pending} onChange={setPending} onError={setError}
+                            validateFile={checkFile} maxFiles={MAX_FILES} maxDescription={MAX_DESCRIPTION} disabled={uploading} />
+                        {pending.length > 0 && <PartyTabActions>
+                            <Button size="small" type="primary" loading={uploading} onClick={savePending}>ثبت ضمیمه‌ها</Button>
+                            <Button size="small" disabled={uploading} onClick={() => { setPending([]); setError(null); }}>انصراف</Button>
+                        </PartyTabActions>}
+                    </>
+                ) : null}
 
                 {error ? <Text type="danger" style={{ fontSize: 12 }}>{error}</Text> : null}
                 <Text type="secondary" style={{ fontSize: 12 }}>

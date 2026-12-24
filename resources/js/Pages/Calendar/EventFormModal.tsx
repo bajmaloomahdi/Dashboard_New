@@ -1,21 +1,24 @@
 import { askConfirmation } from '../../Components/Confirmation';
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Form, Input, Select, Switch, Row, Col, Divider, Spin, Upload, Button, Checkbox, ColorPicker, Space, Tooltip, Tag } from 'antd';
-import { BgColorsOutlined, PaperClipOutlined, TagOutlined, UploadOutlined } from '@ant-design/icons';
+import { Modal, Form, Input, Select, Segmented, Switch, Row, Col, Divider, Spin, Upload, Button, Checkbox, ColorPicker, Space, Tooltip, Tag } from 'antd';
+import { BgColorsOutlined, PaperClipOutlined, TagOutlined } from '@ant-design/icons';
+import AttachmentQueue, { appendAttachmentDrafts, type AttachmentDraft } from '../../Components/AttachmentQueue';
 import dayjs, { Dayjs } from 'dayjs';
-import PersianDateInput from '../../Components/PersianDateInput';
+import CalendarDateInput from './CalendarDateInput';
+import { calendarNumericDate, type CalendarDisplay, type DateCalendar } from './calendarDisplay';
 import TimeInput from '../../Components/TimeInput';
 import NotificationModal, { NotificationType } from '../../Components/NotificationModal';
 import type { CalendarEvent, CalendarPermission, ReminderOption } from '../../Types';
 import { WEEKDAY_LABELS_FA, toApiDateTime } from '../../Utils/jalaliCalendar';
-import { gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
+import { parseServerDateTime } from '../../Utils/jalali';
 import { jalaliWeekIndex, parseWeekDays, recurrenceSummary } from './calendarUtils';
 import { normalizeForSearch } from '../../Utils/persianSearch';
 import { requestForm } from '../../Utils/formRequest';
-import EventAttachmentList, { EventAttachment, uploadEventAttachments } from './EventAttachments';
+import EventAttachmentList, { EventAttachment } from './EventAttachments';
 import EventLinksFields, { EventLink } from './EventLinksFields';
 
 const { TextArea } = Input;
+type AttachmentChange = { kind: 'remove' } | { kind: 'replace'; file: File; description: string } | { kind: 'description'; description: string };
 
 interface UserOption {
     UserID: number;
@@ -23,6 +26,7 @@ interface UserOption {
 }
 
 interface EventFormModalProps {
+    calendarDisplay: CalendarDisplay;
     open: boolean;
     onClose: (changed: boolean) => void;
     users: UserOption[];
@@ -32,6 +36,7 @@ interface EventFormModalProps {
     occurrence?: { start: string; end: string } | null;
     eventId: number | null; // null = ایجاد رویداد جدید
     defaultDate: Date | null;
+    defaultProjectId?: number | null;
     /** واحدهایی که کاربر عضوِ مستقیمِ آن‌هاست (CanManageEvents = اجازهٔ رویدادِ واحد) */
     units?: { UnitID: number; UnitName: string; CanManageEvents: boolean | number }[];
     /** پچِ ۱۳۸ — وصل کردنِ طرف‌حساب/فردِ مرتبط (CRM_VIEW) */
@@ -96,6 +101,7 @@ interface FormValues {
 }
 
 export default function EventFormModal({
+    calendarDisplay,
     open,
     onClose,
     users,
@@ -105,12 +111,15 @@ export default function EventFormModal({
     eventId,
     occurrence,
     defaultDate,
+    defaultProjectId,
     units = [],
     canLinkCrm = false,
     initialCustomColors,
     initialColorNames,
     onPaletteSaved,
 }: EventFormModalProps) {
+    const [dateCalendar, setDateCalendar] = useState<DateCalendar>('jalali');
+    const dateValidity = useRef<Partial<Record<'StartDate' | 'EndDate' | 'RecurrenceEndDate', boolean>>>({});
     const [links, setLinks] = useState<EventLink[]>([]);
     // پالتِ رنگ: رنگِ ساخته‌شده به فهرست افزوده می‌شود
     const [customColors, setCustomColors] = useState(initialCustomColors);
@@ -147,9 +156,10 @@ export default function EventFormModal({
     const [loadedEventId, setLoadedEventId] = useState<typeof eventId>(null);
     const seriesAnchor = useRef<string | null>(null);
     const loadedRecurrenceType = useRef('NONE');
-    // ضمیمه‌ها (پچِ ۱۱۷): فایل‌هایِ قبلیِ رویداد + فایل‌هایِ تازه که پس از ذخیره بارگذاری می‌شوند
     const [existingFiles, setExistingFiles] = useState<EventAttachment[]>([]);
-    const [newFiles, setNewFiles] = useState<File[]>([]);
+    const [newFiles, setNewFiles] = useState<AttachmentDraft[]>([]);
+    const [attachmentChanges, setAttachmentChanges] = useState<Partial<Record<number, AttachmentChange>>>({});
+    const [canManageAttachments, setCanManageAttachments] = useState(false);
     const isAllDay = Form.useWatch('IsAllDay', form);
     const colorValue = Form.useWatch('Color', form) as string | undefined;
     const selectedUnit = Form.useWatch('OrganizationalUnitID', form);
@@ -174,6 +184,64 @@ export default function EventFormModal({
     const isEdit = !!eventId;
     const canEditSchedule = permissions.includes('CALENDAR_EDIT');
     const canEditContent = permissions.includes('CALENDAR_EDIT_CONTENT');
+    const dateFieldsDisabled = isEdit && (!canEditSchedule || !!projectDeadlineId);
+    const canChangeAttachments = isEdit
+        ? canEditSchedule && canManageAttachments && loadedEventId === eventId
+        : permissions.includes('CALENDAR_CREATE');
+    const pendingChanges = Object.entries(attachmentChanges).flatMap(([id, change]) =>
+        change ? [{ id: Number(id), change }] : []);
+    const uploadCount = newFiles.length + pendingChanges.filter(({ change }) => change.kind === 'replace').length;
+    const clearAttachmentChange = (id: number) => setAttachmentChanges(previous => {
+        const next = { ...previous };
+        delete next[id];
+        return next;
+    });
+
+    const attachmentActions = (attachment: EventAttachment) => {
+        const id = Number(attachment.CalendarEventAttachmentID);
+        const change = attachmentChanges[id];
+        const confirmRemoval = async () => {
+            if (await askConfirmation({
+                title: 'حذف پیوست',
+                content: `«${attachment.FileName}» پس از ذخیرهٔ رویداد از فهرست پیوست‌ها حذف می‌شود.`,
+                okText: 'حذف پس از ذخیره',
+                cancelText: 'انصراف',
+            })) {
+                setAttachmentChanges(previous => ({ ...previous, [id]: { kind: 'remove' } }));
+            }
+        };
+        return (
+            <Space wrap style={{ marginTop: 6 }}>
+                {loadedRecurrenceType.current !== 'NONE' && (
+                    <Tag>{attachment.OriginalStart ? 'پیوست این نوبت' : 'پیوست کل سری'}</Tag>
+                )}
+                {change ? (
+                    <>
+                        <Tag color={change.kind === 'remove' ? 'red' : 'blue'}>
+                            {change.kind === 'remove' ? 'در انتظار حذف' : change.kind === 'description' ? 'توضیح در انتظار ذخیره' : `جایگزین پس از ذخیره: ${change.file.name}`}
+                        </Tag>
+                        {change.kind === 'replace' && <Input size="small" maxLength={500} disabled={saving}
+                            aria-label="توضیح فایل جایگزین" placeholder="توضیح فایل جایگزین" value={change.description}
+                            onChange={(event) => {
+                                const description = event.target.value;
+                                setAttachmentChanges(previous => ({ ...previous, [id]: { ...change, description } }));
+                            }} />}
+                        <Button size="small" disabled={saving} onClick={() => clearAttachmentChange(id)}>لغو تغییر</Button>
+                    </>
+                ) : (
+                    <>
+                        <Button size="small" danger disabled={saving} onClick={confirmRemoval}>حذف</Button>
+                        <Upload disabled={saving || uploadCount >= 10} showUploadList={false} beforeUpload={file => {
+                            setAttachmentChanges(previous => ({ ...previous, [id]: { kind: 'replace', file, description: attachment.Description ?? '' } }));
+                            return Upload.LIST_IGNORE;
+                        }}>
+                            <Button size="small" disabled={saving || uploadCount >= 10}>جایگزینی</Button>
+                        </Upload>
+                    </>
+                )}
+            </Space>
+        );
+    };
     // تاریخِ پایان فقط برایِ «تمام‌روز» نمایش داده می‌شود؛ رویدادِ ساعت‌دار همان روز تمام می‌شود (مگر رویدادِ چندروزهٔ قبلی در ویرایش)
     const [multiDayTimed, setMultiDayTimed] = useState(false);
     const showEndDate = !!isAllDay || multiDayTimed;
@@ -203,6 +271,10 @@ export default function EventFormModal({
 
     useEffect(() => {
         if (!open) return;
+        setDateCalendar(calendarDisplay === 'gregorian' ? 'gregorian' : 'jalali');
+        dateValidity.current = {};
+        setCanManageAttachments(false);
+        setAttachmentChanges({});
 
         if (!eventId) {
             setLinks([]); // پچِ ۱۳۸
@@ -212,7 +284,7 @@ export default function EventFormModal({
             const endTime = startTime.add(30, 'minute');
             form.setFieldsValue({
                 Title: '',
-                LinkedProjectIDs: [],
+                LinkedProjectIDs: defaultProjectId ? [defaultProjectId] : [],
                 LinkedPartyIDs: [],
                 LinkedPersonIDs: [],
                 Description: '',
@@ -264,8 +336,8 @@ export default function EventFormModal({
                 const evLinks: EventLink[] = data.links || [];
                 setLinks(evLinks);
                 const linkIds = (t: EventLink['LinkType']) => evLinks.filter((l) => l.LinkType === t).map((l) => Number(l.EntityID));
-                const start = new Date(ev.StartDateTime);
-                const end = new Date(ev.EndDateTime);
+                const start = parseServerDateTime(ev.StartDateTime);
+                const end = parseServerDateTime(ev.EndDateTime);
                 setMultiDayTimed(Number(ev.IsAllDay) !== 1 && toDateOnly(start) !== toDateOnly(end));
                 form.setFieldsValue({
                     Title: ev.Title,
@@ -298,6 +370,7 @@ export default function EventFormModal({
                     ),
                 });
                 setExistingFiles(data.attachments || []);
+                setCanManageAttachments(Number(ev.CanManage) === 1 && !data.managedByCrm);
                 setProjectDeadlineId(data.projectDeadlineID ?? null);
                 setLoadedEventId(eventId);
                 setNewFiles([]);
@@ -312,7 +385,7 @@ export default function EventFormModal({
             .finally(() => { if (!abort.signal.aborted) setLoadingDetail(false); });
         return () => abort.abort();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, eventId, defaultDate, occurrence?.start]);
+    }, [open, eventId, defaultDate, defaultProjectId, occurrence?.start]);
 
     function toDateOnly(d: Date): string {
         const pad = (n: number) => String(n).padStart(2, '0');
@@ -320,7 +393,7 @@ export default function EventFormModal({
     }
 
     function combine(dateStr: string | null, time: Dayjs | null): Date {
-        const base = dateStr ? new Date(dateStr) : new Date();
+        const base = dateStr ? parseServerDateTime(dateStr) : new Date();
         if (time) base.setHours(time.hour(), time.minute(), 0, 0);
         else base.setHours(0, 0, 0, 0);
         return base;
@@ -331,6 +404,13 @@ export default function EventFormModal({
         submitting.current = true;
         try {
             const values = await form.validateFields();
+            const invalidDate = dateValidity.current.StartDate === false
+                || (showEndDate && dateValidity.current.EndDate === false)
+                || (values.RecurrenceType !== 'NONE' && dateValidity.current.RecurrenceEndDate === false);
+            if (invalidDate) {
+                showNotification('error', 'تاریخ واردشده معتبر نیست. تاریخ شروع، پایان یا پایان تکرار را بررسی کنید.');
+                return;
+            }
             let singleOccurrence = false;
             if (isEdit && loadedRecurrenceType.current !== 'NONE') {
                 const applyToAll = await askConfirmation({
@@ -357,7 +437,7 @@ export default function EventFormModal({
                 return;
             }
             if (isEdit && occurrence && !singleOccurrence && seriesAnchor.current) {
-                const delta = new Date(seriesAnchor.current).getTime() - new Date(occurrence.start).getTime();
+                const delta = parseServerDateTime(seriesAnchor.current).getTime() - parseServerDateTime(occurrence.start).getTime();
                 startDate = new Date(startDate.getTime() + delta);
                 endDate = new Date(endDate.getTime() + delta);
             }
@@ -366,7 +446,7 @@ export default function EventFormModal({
             if (startsInPast && (values.RecurrenceType ?? 'NONE') === 'NONE' && (!isEdit || canEditSchedule)) {
                 const proceed = await askConfirmation({
                     title: 'زمانِ رویداد گذشته است',
-                    content: <div dir="rtl">زمانِ شروع ({gregorianToJalaliDateTimeDisplay(startDate)}) قبل از الان است و برایش یادآوری ارسال نمی‌شود. با همین زمان ذخیره شود؟</div>,
+                    content: <div dir="rtl">زمانِ شروع ({calendarNumericDate(startDate, dateCalendar)} {dayjs(startDate).format('HH:mm')}) قبل از الان است و برایش یادآوری ارسال نمی‌شود. با همین زمان ذخیره شود؟</div>,
                     okText: 'بله، ذخیره شود',
                     cancelText: 'اصلاحِ زمان',
                 });
@@ -444,35 +524,56 @@ export default function EventFormModal({
                         : values.ReminderOffsetMinutes,
                 };
 
-            if (singleOccurrence && (newFiles.length || Object.values(linkPayload).some(value => value !== undefined))) {
-                showNotification('error', 'تغییر پیوندها یا افزودن ضمیمه فقط برای کل سری امکان‌پذیر است.');
+            if (singleOccurrence && Object.values(linkPayload).some(value => value !== undefined)) {
+                showNotification('error', 'تغییر پیوندها فقط برای کل سری امکان‌پذیر است.');
                 return;
+            }
+            const occurrenceStart = singleOccurrence ? occurrence?.start ?? seriesAnchor.current : null;
+            if (singleOccurrence && !occurrenceStart) {
+                showNotification('error', 'نوبت رویداد مشخص نیست.');
+                return;
+            }
+            let attachmentRequest: FormData | undefined;
+            if (newFiles.length || pendingChanges.length) {
+                if (!canChangeAttachments) return;
+                const scope = occurrenceStart?.replace('T', ' ').slice(0, 19) ?? null;
+                const wrongScope = pendingChanges.some(({ id }) =>
+                    (existingFiles.find(attachment => Number(attachment.CalendarEventAttachmentID) === id)?.OriginalStart ?? null) !== scope);
+                if (wrongScope) {
+                    showNotification('error', 'برای تغییر پیوست کل سری، «ویرایش همهٔ نوبت‌ها» و برای پیوست این نوبت، «فقط همین نوبت» را انتخاب کنید.');
+                    return;
+                }
+                const multipart = new FormData();
+                multipart.append('event', JSON.stringify(occurrenceStart ? { ...payload, OriginalStart: occurrenceStart } : payload));
+                appendAttachmentDrafts(multipart, newFiles, 'files');
+                for (const { id, change } of pendingChanges) {
+                    if (change.kind === 'remove') multipart.append('removedAttachmentIds[]', String(id));
+                    else if (change.kind === 'description') multipart.append(`editedDescriptions[${id}]`, change.description);
+                    else {
+                        multipart.append(`replacementFiles[${id}]`, change.file);
+                        multipart.append(`replacementDescriptions[${id}]`, change.description);
+                    }
+                }
+                attachmentRequest = multipart;
             }
             // فقط مجوزِ موضوع/متن (بدونِ ویرایشِ زمان): مسیرِ جداگانهٔ همان دو فیلد
             setSaving(true);
-            const result = eventId
+            const result = attachmentRequest
+                ? await requestForm(`/calendar/events/save-with-attachments${eventId ? `/${eventId}` : ''}`, 'POST', attachmentRequest)
+                : eventId
                 ? singleOccurrence
-                    ? await requestForm(`/calendar/events/${eventId}/occurrence`, 'PUT', { ...payload, OriginalStart: occurrence?.start ?? seriesAnchor.current })
+                    ? await requestForm(`/calendar/events/${eventId}/occurrence`, 'PUT', { ...payload, OriginalStart: occurrenceStart })
                     : canEditSchedule
                     ? await requestForm(`/calendar/events/${eventId}`, 'PUT', payload)
                     : await requestForm(`/calendar/events/${eventId}/content`, 'POST', content)
                 : await requestForm('/calendar/events', 'POST', payload);
 
             if (result.success) {
-                // فایل‌هایِ ضمیمه پس از ثبت/ویرایشِ رویداد (همان رویداد)
-                const targetId = eventId || Number(result.eventId);
-                if (newFiles.length && targetId) {
-                    const up = await uploadEventAttachments(targetId, newFiles);
-                    if (!up.success) {
-                        showNotification('warning', `رویداد ذخیره شد، ولی ضمیمهٔ فایل ناموفق بود: ${up.message}`);
-                        setTimeout(() => onClose(true), 2500);
-                        return;
-                    }
-                }
                 showNotification('success', newFiles.length ? `${result.message} ${newFiles.length} فایل ضمیمه شد.` : result.message);
                 setTimeout(() => onClose(true), 500);
             } else {
-                showNotification('error', result.message);
+                const firstError = result.errors ? Object.values(result.errors).flat()[0] : null;
+                showNotification('error', typeof firstError === 'string' ? firstError : result.message);
             }
         } catch (error) {
             if (!(error && typeof error === 'object' && 'errorFields' in error)) {
@@ -489,7 +590,7 @@ export default function EventFormModal({
             <Modal
                 open={open}
                 title={eventId ? 'ویرایشِ رویداد' : 'رویداد جدید'}
-                onCancel={() => onClose(false)}
+                onCancel={() => { if (!submitting.current) onClose(false); }}
                 onOk={handleSubmit}
                 confirmLoading={saving}
                 okButtonProps={{ disabled: isEdit && (loadingDetail || loadedEventId !== eventId) }}
@@ -520,10 +621,22 @@ export default function EventFormModal({
                             <Switch disabled={isEdit && !!projectDeadlineId} />
                         </Form.Item>
 
+                        <Form.Item label="تقویم ورود تاریخ">
+                            <Segmented<DateCalendar>
+                                aria-label="تقویم ورود تاریخ"
+                                disabled={dateFieldsDisabled}
+                                value={dateCalendar}
+                                options={[{ value: 'jalali', label: 'شمسی' }, { value: 'gregorian', label: 'میلادی' }]}
+                                onChange={mode => {
+                                    dateValidity.current = {};
+                                    setDateCalendar(mode);
+                                }}
+                            />
+                        </Form.Item>
                         <Row gutter={12}>
                             <Col xs={24} sm={isAllDay ? 12 : 8}>
                                 <Form.Item name="StartDate" label="تاریخ شروع" rules={[{ required: true, message: 'الزامی است' }]}>
-                                    <PersianDateInput disabled={isEdit && !!projectDeadlineId} value={null as any} onChange={() => {}} />
+                                    <CalendarDateInput calendar={dateCalendar} disabled={dateFieldsDisabled} onValidityChange={valid => { dateValidity.current.StartDate = valid; }} />
                                 </Form.Item>
                             </Col>
                             {!isAllDay && (
@@ -536,7 +649,7 @@ export default function EventFormModal({
                             {/* تاریخِ پایان فقط برایِ تمام‌روز؛ مقدارش در فرم می‌ماند (پنهان) */}
                             <Col xs={24} sm={isAllDay ? 12 : 8} style={showEndDate ? undefined : { display: 'none' }}>
                                 <Form.Item name="EndDate" label="تاریخ پایان" rules={[{ required: true, message: 'الزامی است' }]}>
-                                    <PersianDateInput disabled={isEdit && !!projectDeadlineId} value={null as any} onChange={() => {}} />
+                                    <CalendarDateInput calendar={dateCalendar} disabled={dateFieldsDisabled} onValidityChange={valid => { dateValidity.current.EndDate = valid; }} />
                                 </Form.Item>
                             </Col>
                             {!isAllDay && (
@@ -630,18 +743,19 @@ export default function EventFormModal({
 
                         {/* ضمیمه‌ها — هم در ثبت، هم در ویرایش */}
                         <Form.Item label={<><PaperClipOutlined /> فایل‌هایِ ضمیمه</>} extra="حداکثر ۱۰ فایل در هر بار، هر فایل تا ۱۰ مگابایت؛ پس از ذخیره ثبت می‌شوند.">
-                            <Upload
-                                multiple
-                                beforeUpload={(file) => {
-                                    setNewFiles((list) => (list.length >= 10 ? list : [...list, file as unknown as File]));
-                                    return false; // بارگذاری پس از ذخیرهٔ رویداد
-                                }}
-                                onRemove={(file) => setNewFiles((list) => list.filter((f) => (f as any).uid !== file.uid))}
-                                fileList={newFiles.map((f) => ({ uid: (f as any).uid, name: f.name, status: 'done' as const, size: f.size }))}
-                            >
-                                <Button icon={<UploadOutlined />}>انتخابِ فایل</Button>
-                            </Upload>
-                            {existingFiles.length > 0 && <EventAttachmentList items={existingFiles} />}
+                            {canChangeAttachments && <AttachmentQueue items={newFiles} onChange={setNewFiles}
+                                maxFiles={10 - (uploadCount - newFiles.length)} disabled={saving}
+                                onError={(error) => { if (error) showNotification('error', error); }} />}
+                            {existingFiles.length > 0 && <EventAttachmentList items={existingFiles.map(attachment => {
+                                const change = attachmentChanges[Number(attachment.CalendarEventAttachmentID)];
+                                return change?.kind === 'description' ? { ...attachment, Description: change.description } : attachment;
+                            })} renderActions={canChangeAttachments ? attachmentActions : undefined}
+                                onSaveDescription={canChangeAttachments && !saving ? async (id, description) => {
+                                    const change = attachmentChanges[id];
+                                    if (change && change.kind !== 'description') return false;
+                                    setAttachmentChanges(previous => ({ ...previous, [id]: { kind: 'description', description } }));
+                                    return true;
+                                } : undefined} />}
                         </Form.Item>
 
                         {(manageableUnits.length > 0 || !!original?.unitId) && (
@@ -752,7 +866,7 @@ export default function EventFormModal({
                                     <Col xs={24} sm={12}>
                                         <Form.Item name="RecurrenceEndDate" label="پایان تکرار (الزامی)"
                                             rules={[{ required: true, message: 'تاریخ پایان تکرار را انتخاب کنید.' }]}>
-                                            <PersianDateInput value={null as any} onChange={() => {}} />
+                                            <CalendarDateInput calendar={dateCalendar} disabled={dateFieldsDisabled} onValidityChange={valid => { dateValidity.current.RecurrenceEndDate = valid; }} />
                                         </Form.Item>
                                     </Col>
                                     {recurrenceType !== 'NONE' && (

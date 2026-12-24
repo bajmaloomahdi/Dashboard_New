@@ -3,6 +3,7 @@
 namespace App\Services\GlobalSearch\Providers;
 
 use App\Services\GlobalSearch\AccessContext;
+use App\Services\Crm\CrmPersonLabel;
 use App\Services\GlobalSearch\Contracts\SearchProvider;
 use App\Services\GlobalSearch\PersianNormalizer;
 use App\Services\GlobalSearch\SearchGroupResult;
@@ -121,11 +122,18 @@ class CrmSearchProvider implements SearchProvider
         $type = (string) $r['ItemType'];
         $targetType = (string) $r['TargetType'];
         $targetId = (int) $r['TargetID'];
+        $title = (string) $r['Title'];
+        if ($targetType === 'person' && in_array($type, ['person', 'address', 'contact'], true)) {
+            $title = CrmPersonLabel::format($title, $r['PersonTitleName'] ?? null);
+        }
+        if ($targetType === 'person' && $type === 'interaction') {
+            $r['Sub1'] = CrmPersonLabel::format($r['Sub1'] ?? null, $r['PersonTitleName'] ?? null);
+        }
 
         return new SearchResultItem(
             type: $type,
             id: (int) $r['ItemID'],
-            title: (string) $r['Title'],
+            title: $title,
             subtitle: $this->subtitle($type, $r),
             url: $this->url($targetType, $targetId),
             badges: ((int) $r['IsInactive']) === 1 ? [self::INACTIVE_BADGE] : [],

@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Models\User;
 use App\Services\Commerce\ProductAccess;
+use App\Services\Message\UnreadMessages;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Middleware;
@@ -27,6 +28,7 @@ class HandleInertiaRequests extends Middleware
                 'menus' => [],
                 'unreadNotificationsCount' => 0,
                 'unreadCount' => 0,
+                'unreadMessageSummary' => UnreadMessages::EMPTY,
                 'flash' => [
                     'error' => fn () => $request->session()->get('error'),
                 ],
@@ -46,8 +48,9 @@ class HandleInertiaRequests extends Middleware
             'company' => fn () => $this->getCompany(),
 
             // تعداد پیام‌های خوانده‌نشده کاربر
-            'unreadNotificationsCount' => fn () => $user ? $this->getUnreadCount($userId) : 0,
-            'unreadCount'              => fn () => $user ? $this->getUnreadCount($userId) : 0,
+            'unreadNotificationsCount' => fn () => $this->getUnreadSummary($request)['total'],
+            'unreadCount'              => fn () => $this->getUnreadSummary($request)['total'],
+            'unreadMessageSummary'     => fn () => $this->getUnreadSummary($request),
 
             // اطلاعات کاربر جاری
             'auth' => [
@@ -76,20 +79,12 @@ class HandleInertiaRequests extends Middleware
         }
     }
 
-    private function getUnreadCount(int $userId): int
+    private function getUnreadSummary(Request $request): array
     {
-        if ($userId <= 0) {
-            return 0;
-        }
-
         try {
-            // تعدادِ پیام‌هایِ دارایِ تغییرِ خوانده‌نشده (پیامِ تازه، توضیح/ضمیمهٔ تازه، ارجاع، …) — نه تعدادِ ردیف‌هایِ اعلان
-            return count(array_filter(
-                DB::select('EXEC dbo.sp_GetUserNotifications @UserID = ?', [$userId]),
-                fn ($row) => ! (int) $row->IsRead,
-            ));
-        } catch (\Throwable $e) {
-            return 0;
+            return app(UnreadMessages::class)->summary($request);
+        } catch (\Throwable) {
+            return UnreadMessages::EMPTY;
         }
     }
 

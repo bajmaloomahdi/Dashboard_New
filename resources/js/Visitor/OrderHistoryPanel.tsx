@@ -29,7 +29,8 @@ type Props = {
     locked: boolean;
     canRepeat: (order: Order) => boolean;
     repeat: (orderId: string, brandId?: number) => Promise<void>;
-    seller?: { options: SellerOption[]; value: string; onChange: (value: string) => void };
+    seller?: { options: SellerOption[]; value: string; onChange: (value: string) => void;
+        search: string; onSearch: (value: string) => void; loading: boolean; error?: string };
     pagination?: { page: number; pageSize: number; total: number; onPage: (page: number) => void;
         status: string; onStatus: (value: string) => void };
 };
@@ -55,9 +56,14 @@ export default function OrderHistoryPanel({
         </div> : <>
             <label>جست‌وجوی سفارش<input value={search} placeholder={seller ? 'شماره سفارش یا نام فروشنده' : 'شماره، برند یا مشتری'}
                 onChange={event => onSearch(event.target.value)} /></label>
-            {seller && <label>فروشنده<select value={seller.value} onChange={event => seller.onChange(event.target.value)}>
-                <option value="">همه فروشندگان</option>{seller.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select></label>}
+            {seller && <>
+                <label>جست‌وجوی فروشنده<input value={seller.search} placeholder="نام یا کد فروشنده"
+                    onChange={event => seller.onSearch(event.target.value)} /></label>
+                <label>فروشنده<select value={seller.value} onChange={event => seller.onChange(event.target.value)}>
+                    <option value="">همه فروشندگان</option>{seller.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select></label>
+                <small role="status">{seller.loading ? 'در حال جست‌وجو…' : seller.error ?? (seller.options.length ? '' : 'فروشنده‌ای پیدا نشد.')}</small>
+            </>}
             <label>وضعیت سفارش<select value={pagination?.status ?? status} onChange={event =>
                 (pagination?.onStatus ?? setStatus)(event.target.value)}>
                 <option value="">همه وضعیت‌ها</option>

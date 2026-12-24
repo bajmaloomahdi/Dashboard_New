@@ -16,6 +16,7 @@ use Tests\TestCase;
 class MessageLiveNotificationTest extends TestCase
 {
     use CreatesPermissionlessUser, DatabaseTransactions, \Tests\Concerns\ConfirmsMessageView;
+    use \Tests\Concerns\CreatesWorkflowLetterStaff;
 
     private const USER_SENDER = 2;
 
@@ -72,5 +73,53 @@ class MessageLiveNotificationTest extends TestCase
     public function test_requires_login(): void
     {
         $this->getJson('/messages/notifications/recent')->assertUnauthorized();
+    }
+
+    public function test_inbox_header_and_dashboard_share_the_same_unseen_count_through_reply_forward_and_view(): void
+    {
+        $this->createWorkflowLetterStaff();
+        $sender = $this->starterId;
+        $recipient = $this->managerId;
+        $forwardTo = $sender;
+        $priority = DB::table('msgPriorities')->where('IsActive', 1)->min('msgPriorityID');
+        $send = function (int $type) use ($sender, $recipient, $priority): int {
+            $subject = 'UNREAD_P257_' . bin2hex(random_bytes(6));
+            $this->actingAs(User::findOrFail($sender))->post('/messages', [
+                'MessageTypeID' => DB::table('MessageTypes')->where('MessageTypeCode', $type)->value('MessageTypeID'),
+                'msgPriorityID' => $priority, 'Subject' => $subject, 'MessageText' => 'متن آزمون',
+                'RecipientType' => 1, 'RecipientUserIDs' => [$recipient],
+            ])->assertSessionHasNoErrors();
+            return (int) DB::table('Messages')->where('Subject', $subject)->soleValue('MessageID');
+        };
+        $assertCounts = function (int $userId, int $expected) {
+            $payload = $this->recent($userId);
+            $this->assertSame($expected, $payload['unreadCount']);
+            $page = $this->get('/messages')->assertOk()->viewData('page')['props'];
+            $this->assertSame($expected, array_sum(array_column($page['counts'], 'Total')));
+            $this->assertSame($expected, $page['unreadNotificationsCount']);
+            $this->assertSame($expected, $page['unreadMessageSummary']['total']);
+            $dashboard = $this->get('/dashboard')->assertOk()->viewData('page')['props'];
+            $this->assertSame($expected, $dashboard['unreadCount']);
+            $this->assertSame($expected, $dashboard['unreadNotificationsCount']);
+        };
+
+        $assertCounts($recipient, 0);
+        $letter = $send(101);
+        $assertCounts($recipient, 1);
+        $task = $send(102);
+        $assertCounts($recipient, 2);
+
+        $this->post("/messages/{$letter}/comment", ['Comment' => 'پاسخ به فرستنده'])->assertSessionHasNoErrors();
+        $senderNotices = $this->recent($sender);
+        $this->assertContains($letter, array_column($senderNotices['notifications'], 'MessageID'));
+        $assertCounts($sender, 0);
+
+        $this->actingAs(User::findOrFail($recipient));
+        $this->confirmMessageView($letter);
+        $assertCounts($recipient, 1);
+        $this->postJson("/messages/{$task}/forward", ['ToUserID' => $forwardTo])->assertOk()->assertJsonPath('success', true);
+        $assertCounts($forwardTo, 1);
+        $this->confirmMessageView($task);
+        $assertCounts($forwardTo, 0);
     }
 }

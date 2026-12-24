@@ -11,6 +11,7 @@ import persian from 'react-date-object/calendars/persian';
 import persianFa from 'react-date-object/locales/persian_fa';
 import MainLayout from '../../Layouts/MainLayout';
 import PageHeader from '../../Components/PageHeader';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 import QuantitySelect from '../../Components/QuantitySelect';
 import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali';
 
@@ -45,6 +46,7 @@ type RuleEvaluation = { Outcome: string; MatchedQuantity?: string; MatchedAmount
 type RuleDiagnostic = {
     RuleID: number; DocumentID: number; Priority: number; ModelTitle: string; VersionNumber: number; HeaderEligible: boolean;
     ActiveOK: boolean; DateOK: boolean; PaymentOK: boolean; BrandScopeOK: boolean; CustomerTypeOK: boolean; CustomerActivityOK: boolean;
+    ProvinceOK?: boolean; ProvinceMissing?: boolean;
     RequiredQuantity?: string; RequiredAmount?: string;
     ProductConditions: { ProductID: number; ProductName: string; SupplierOK: boolean; BrandOK: boolean; CategoryOK: boolean; ProductOK: boolean }[];
     Evaluations: RuleEvaluation[];
@@ -141,7 +143,6 @@ export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate
     const [lookupBrand, setLookupBrand] = useState<number>();
     const [lookupParty, setLookupParty] = useState<number>();
     const [productSearch, setProductSearch] = useState('');
-    const [partySearch, setPartySearch] = useState('');
     const [selectionRevision, setSelectionRevision] = useState(0);
     const defaults = useRef(new Map<number, number>());
     const [error, setError] = useState('');
@@ -164,12 +165,12 @@ export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate
     useEffect(() => {
         const controller = new AbortController();
         const timer = setTimeout(() => {
-            const params = new URLSearchParams({ productSearch, partySearch });
+            const params = new URLSearchParams({ productSearch });
             if (brand != null) params.set('brand', String(brand));
             if (selected) selected.split(',').forEach((id) => params.append('selected[]', id));
             const lookupRequest = checkout
                 ? checkoutApi.get<CheckoutOptions>('/options', {
-                    params: { brand, party: party?.value, customerSearch: partySearch, productSearch }, signal: controller.signal,
+                    params: { brand, party: party?.value, productSearch }, signal: controller.signal,
                 }).then(({ data }) => {
                     if (!controller.signal.aborted) {
                         for (const product of data.products) {
@@ -228,7 +229,7 @@ export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate
             }).catch((failure) => { if (!controller.signal.aborted) setLookupError(requestError(failure)); });
         }, 180);
         return () => { clearTimeout(timer); controller.abort(); };
-    }, [productSearch, partySearch, selected, brand, party?.value, form, selectionRevision, checkout]);
+    }, [productSearch, selected, brand, party?.value, form, selectionRevision, checkout]);
     useEffect(() => () => {
         request.current?.abort();
         if (autoTimer.current !== null) clearTimeout(autoTimer.current);
@@ -324,7 +325,6 @@ export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate
     const productOptions = productOptionsReady
         ? lookup.products.map((item) => ({ value: Number(item.ProductID), label: item.ProductCode + ' · ' + item.Name }))
         : [];
-    const partyOptions = lookup.parties.map((item) => ({ value: Number(item.PartyID), label: item.DisplayName }));
     const byLine = new Map(result?.lines.map((line) => [Number(line.LineID), line]));
     const byRule = new Map(result?.discounts.map((discount) => [Number(discount.RuleID), discount]));
     const percentageForLine = (lineId: number) => {
@@ -337,8 +337,11 @@ export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate
     };
 
     const partyField = <Form.Item name="party" label="مشتری" rules={required}>
-        <Select labelInValue showSearch filterOption={false} onSearch={setPartySearch} style={{ minWidth: 240 }}
-            placeholder="جست‌وجوی طرف‌حساب" options={withSelected(partyOptions, party)} />
+        <PartyAutocomplete<Option> labelInValue style={{ minWidth: 240 }}
+            searchUrl={(checkout ? '/commerce/checkout/options' : '/commerce/order-simulator/lookups')
+                + '?customersOnly=1' + (brand == null ? '' : `&brand=${brand}`)}
+            queryParam={checkout ? 'customerSearch' : 'partySearch'}
+            selectedOptions={party ? [party] : []} />
     </Form.Item>;
 
     const contents = <section dir="rtl">
@@ -361,7 +364,7 @@ export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate
                         <Space wrap align="baseline">
                             {!checkout && partyField}
                             <Form.Item name="brand" label="برند"><Select allowClear showSearch optionFilterProp="label" style={{ minWidth: 150 }}
-                                onChange={() => { if (checkout) { form.setFieldValue('party', undefined); setPartySearch(''); setProductSearch(''); } }}
+                                onChange={() => { if (checkout) { form.setFieldValue('party', undefined); setProductSearch(''); } }}
                                 options={lookup.brands.map((row) => ({ value: Number(row.BrandID), label: row.Name }))} /></Form.Item>
                             {checkout && partyField}
                             {checkout ? <Form.Item label="تاریخ سفارش"><Input aria-label="تاریخ سفارش" readOnly value={gregorianToJalaliDisplay(checkoutDate)} /></Form.Item>
@@ -419,7 +422,7 @@ export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate
                             <Space wrap style={{ marginTop: 12 }}>
                                 <Button icon={<PlusOutlined />} disabled={fields.length >= 500} onClick={() => { add({ quantity: 1 }); scheduleCalculation(); }}>افزودن قلم</Button>
                                 <Button type="primary" htmlType="submit" loading={busy}>محاسبه سفارش</Button>
-                                <Button onClick={() => { form.resetFields(); setProductSearch(''); setPartySearch(''); setReceipt(''); invalidate(); }}>بازنشانی</Button>
+                                <Button onClick={() => { form.resetFields(); setProductSearch(''); setReceipt(''); invalidate(); }}>بازنشانی</Button>
                                 {checkout && <Button disabled={!confirmation?.quote || busy} loading={confirming} onClick={() => void confirmOrder()}>تأیید و ثبت سفارش‌ها</Button>}
                             </Space>
                         </>}</Form.List>
@@ -455,6 +458,12 @@ function RuleDiagnostics({ calculation, preview }: { calculation: Calculation; p
     return <Card size="small" title="نتیجه قوانین برگه" style={{ width: '100%' }}><Space direction="vertical" style={{ width: '100%' }}>
         {rules.map(rule => <Card key={rule.RuleID} size="small" title={<Space wrap>قانون {number.format(rule.RuleID)} · {rule.ModelTitle} {rule.RuleID === preview.rule && <Tag color="blue">قانون انتخاب‌شده</Tag>}</Space>} extra={'اولویت ' + number.format(rule.Priority)}>
             <Space wrap>{check('فعال بودن', rule.ActiveOK)}{check('تاریخ', rule.DateOK)}{check('پرداخت', rule.PaymentOK)}{check('برند سفارش', rule.BrandScopeOK)}{check('نوع مشتری', rule.CustomerTypeOK)}{check('فعالیت مشتری', rule.CustomerActivityOK)}</Space>
+            {rule.ProvinceOK !== undefined && <Space wrap>
+                {check('استان مشتری', rule.ProvinceOK)}
+                {!toBool(rule.ProvinceOK) && <span>{toBool(rule.ProvinceMissing)
+                    ? 'استان نشانی اصلی مشتری ثبت نشده است.'
+                    : 'استان نشانی اصلی مشتری در شرایط این قانون نیست.'}</span>}
+            </Space>}
             <Table size="small" pagination={false} rowKey="ProductID" dataSource={rule.ProductConditions} columns={[
                 { title: 'کالا', dataIndex: 'ProductName' }, { title: 'تأمین‌کننده', render: (_, item) => check('تأمین‌کننده', item.SupplierOK) },
                 { title: 'برند', render: (_, item) => check('برند', item.BrandOK) }, { title: 'گروه کالا', render: (_, item) => check('گروه', item.CategoryOK) },

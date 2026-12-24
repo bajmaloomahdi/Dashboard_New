@@ -9,6 +9,7 @@ export const shopTheme = { name: 'اکو سیستم اقیانوس آبی', acce
 export const digits = new Intl.NumberFormat('fa-IR');
 export type Unit = { PackagingTypeID: number; Name: string };
 export type Product = { ProductID: number; ProductCode: string; Name: string; BrandName?: string; CategoryName?: string;
+    HasGift?: boolean; HasDiscount?: boolean;
     ShortName?: string | null; BaseSaleAmount?: string | null;
     ImageID?: number | null; units: Unit[]; Description?: string | null; Barcode?: string | null; images?: number[] };
 type CartLine = { product: Pick<Product, 'ProductID' | 'Name' | 'ImageID'>; unit: Unit; quantity: number };

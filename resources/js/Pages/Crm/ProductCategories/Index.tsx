@@ -116,6 +116,14 @@ export default function CrmProductCategoriesIndex() {
         { title: 'کد', dataIndex: 'Code', key: 'Code', width: 90, render: (v) => <Text type="secondary" dir="ltr">{v}</Text> },
         { title: 'ترتیب', dataIndex: 'SortOrder', key: 'SortOrder', width: 80, align: 'center' },
         {
+            title: 'نمایش در شاپ و اپ',
+            key: 'ShowInShopAndVisitor',
+            width: 145,
+            align: 'center',
+            render: (_, row) => toBool(row.ShowInShopAndVisitor ?? true)
+                ? <Tag color="success">روشن</Tag> : <Tag>خاموش</Tag>,
+        },
+        {
             title: 'زیرمجموعه',
             key: 'children',
             width: 100,

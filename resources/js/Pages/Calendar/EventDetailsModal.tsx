@@ -1,5 +1,5 @@
 import { requestForm as api } from '../../Utils/formRequest';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
     Modal,
     Descriptions,
@@ -13,7 +13,6 @@ import {
     Segmented,
     Divider,
     Checkbox,
-    Input,
 } from 'antd';
 import {
     EditOutlined,
@@ -29,10 +28,12 @@ import {
     UploadOutlined,
 } from '@ant-design/icons';
 import NotificationModal, { NotificationType } from '../../Components/NotificationModal';
-import { gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay } from '../../Utils/jalali';
+import CalendarDateLabel from './CalendarDateLabel';
+import { calendarNumericDate, type CalendarDisplay } from './calendarDisplay';
 import type { CalendarEventAttendee, CalendarPermission, ReminderOption } from '../../Types';
 import { parseDT, previousResponseText, recurrenceSummary } from './calendarUtils';
 import EventAttachmentList, { EventAttachment, saveEventAttachmentDescription, uploadEventAttachments } from './EventAttachments';
+import AttachmentQueue, { type AttachmentDraft } from '../../Components/AttachmentQueue';
 import { EventDetailTabs } from './EventComments';
 import type { EventLink } from './EventLinksFields';
 
@@ -64,6 +65,7 @@ interface EventDetail {
 }
 
 interface EventDetailsModalProps {
+    calendarDisplay?: CalendarDisplay;
     open: boolean;
     eventId: number | null;
     /** وقوعی که رویش کلیک شده (برایِ رویدادِ تکرارشونده)؛ جزئیاتِ سرور شروعِ خودِ سری است */
@@ -106,6 +108,7 @@ const RESPONSE_LABELS: Record<string, { label: string; color: string }> = {
 const NO_REMINDER = '__none__';
 
 export default function EventDetailsModal({
+    calendarDisplay = 'jalali',
     open,
     eventId,
     occurrence = null,
@@ -116,6 +119,19 @@ export default function EventDetailsModal({
     onEdit,
     onChanged,
 }: EventDetailsModalProps) {
+    const formatDate = (value: string, mode: CalendarDisplay, withTime: boolean) => {
+        const date = parseDT(value);
+        const label = calendarNumericDate(date, mode);
+        if (!withTime) return label;
+        const time = [date.getHours(), date.getMinutes()].map(number => String(number).padStart(2, '0')).join(':');
+        return `${label} ${time}`;
+    };
+    const dateLabel = (start: string, allDay: boolean, end?: string) => {
+        const label = (mode: CalendarDisplay) => end && !allDay
+            ? `${formatDate(start, mode, true)} تا ${formatDate(end, mode, true)}`
+            : formatDate(start, mode, !allDay);
+        return <CalendarDateLabel secondary={calendarDisplay === 'both' ? label('gregorian') : undefined}>{label(calendarDisplay)}</CalendarDateLabel>;
+    };
     const [loading, setLoading] = useState(false);
     const [changingStatus, setChangingStatus] = useState(false);
     // پچِ ۱۲۷: وضعیتِ همین وقوع (رویدادِ تکرارشونده) و گزینهٔ «اعمال به همهٔ تکرارها»
@@ -219,30 +235,21 @@ export default function EventDetailsModal({
     // ضمائم در تبِ «توضیحات و ضمائم» (با دسترسیِ دیدنِ توضیحات)؛ وگرنه مثلِ قبل در جزئیات
     const canViewComments = permissions.includes('CALENDAR_COMMENT_VIEW');
     // افزودنِ ضمیمه: همان قاعدهٔ سرور (ایجادکننده/مالک + مجوزِ ایجاد یا ویرایش)
-    const canAttach = canManage && (permissions.includes('CALENDAR_CREATE') || permissions.includes('CALENDAR_EDIT'));
-    const fileInputRef = useRef<HTMLInputElement>(null);
+    const canAttach = canManage && permissions.includes('CALENDAR_EDIT');
+    const canEditAttachmentDescription = canManage && (canAttach || permissions.includes('CALENDAR_CREATE'));
     const [uploading, setUploading] = useState(false);
-    // پچِ ۱۳۷: فایل‌هایِ انتخاب‌شده ابتدا با یک توضیحِ اختیاری نشان داده می‌شوند، بعد ثبت
-    const [pendingFiles, setPendingFiles] = useState<File[]>([]);
-    const [pendingNote, setPendingNote] = useState('');
+    const [pendingFiles, setPendingFiles] = useState<AttachmentDraft[]>([]);
     useEffect(() => {
         setPendingFiles([]);
-        setPendingNote('');
-    }, [eventId, open]);
-    const pickFiles = (list: FileList | null) => {
-        const files = Array.from(list || []);
-        if (fileInputRef.current) fileInputRef.current.value = '';
-        if (files.length) setPendingFiles(files);
-    };
+    }, [eventId, open, occurrence?.start]);
     const uploadPending = async () => {
         if (!eventId || !pendingFiles.length) return;
         setUploading(true);
-        const res = await uploadEventAttachments(eventId, pendingFiles, pendingNote, occurrence?.start.slice(0, 19));
+        const res = await uploadEventAttachments(eventId, pendingFiles, occurrence?.start.slice(0, 19));
         setUploading(false);
         if (res.success) {
             notify('success', res.message || 'فایل ضمیمه شد.');
             setPendingFiles([]);
-            setPendingNote('');
             reload();
             onChanged();
         } else {
@@ -269,30 +276,11 @@ export default function EventDetailsModal({
                 <Text strong>
                     <PaperClipOutlined /> ضمائم {attachments.length ? `(${attachments.length})` : ''}
                 </Text>
-                {canAttach ? (
-                    <>
-                        <input ref={fileInputRef} type="file" multiple hidden onChange={(e) => pickFiles(e.target.files)} />
-                        <Button size="small" icon={<UploadOutlined />} disabled={uploading} onClick={() => fileInputRef.current?.click()}>
-                            افزودن ضمیمه
-                        </Button>
-                    </>
-                ) : null}
             </div>
+            {canAttach && <AttachmentQueue items={pendingFiles} onChange={setPendingFiles} disabled={uploading} maxFiles={10}
+                onError={(error) => { if (error) notify('error', error); }} />}
             {pendingFiles.length ? (
-                <div style={{ marginBottom: 8, padding: 8, background: '#FAFAFF', border: '1px dashed #C7BFEF', borderRadius: 8 }}>
-                    <div style={{ fontSize: 12, marginBottom: 6, overflowWrap: 'anywhere' }}>
-                        <PaperClipOutlined /> {pendingFiles.map((f) => f.name).join('، ')}
-                    </div>
-                    <Input.TextArea
-                        value={pendingNote}
-                        onChange={(e) => setPendingNote(e.target.value)}
-                        rows={2}
-                        maxLength={500}
-                        showCount
-                        placeholder="توضیحِ ضمیمه (اختیاری)…"
-                        disabled={uploading}
-                    />
-                    <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 22 }}>
+                    <div style={{ display: 'flex', gap: 8, marginBlock: 8 }}>
                         <Button size="small" onClick={() => setPendingFiles([])} disabled={uploading}>
                             انصراف
                         </Button>
@@ -300,10 +288,9 @@ export default function EventDetailsModal({
                             ثبتِ ضمیمه
                         </Button>
                     </div>
-                </div>
             ) : null}
             {attachments.length ? (
-                <EventAttachmentList items={attachments} onSaveDescription={canAttach ? saveAttachmentNote : undefined} />
+                <EventAttachmentList items={attachments} onSaveDescription={canEditAttachmentDescription ? saveAttachmentNote : undefined} />
             ) : pendingFiles.length ? null : (
                 <Text type="secondary" style={{ fontSize: 12 }}>ضمیمه‌ای ثبت نشده است.</Text>
             )}
@@ -381,7 +368,7 @@ export default function EventDetailsModal({
                                 {event.RecurrenceType !== 'NONE' && (
                                     <Tag icon={<RetweetOutlined />} color="purple" style={{ borderRadius: 6 }}>
                                         {recurrenceSummary(event.RecurrenceType, event.RecurrenceInterval, parseDT(event.StartDateTime), event.RecurrenceWeekDays) || RECURRENCE_LABELS[event.RecurrenceType]}
-                                        {event.RecurrenceEndDate ? ` تا ${gregorianToJalaliDisplay(event.RecurrenceEndDate)}` : ''}
+                                        {event.RecurrenceEndDate ? ` تا ${formatDate(event.RecurrenceEndDate, calendarDisplay, false)}` : ''}
                                     </Tag>
                                 )}
                             </Space>
@@ -394,20 +381,16 @@ export default function EventDetailsModal({
                                 styles={{ label: { overflowWrap: 'anywhere' }, content: { minWidth: 0, overflowWrap: 'anywhere' } }}>
                                 {event.RecurrenceType !== 'NONE' && occurrence && occurrence.start.slice(0, 19) !== String(event.StartDateTime).slice(0, 19) && (
                                     <Descriptions.Item label={<><ClockCircleOutlined /> این وقوع</>}>
-                                        {Number(event.IsAllDay) === 1
-                                            ? gregorianToJalaliDisplay(occurrence.start) + ' (تمام‌روز)'
-                                            : `${gregorianToJalaliDateTimeDisplay(occurrence.start)} تا ${gregorianToJalaliDateTimeDisplay(occurrence.end)}`}
+                                        {dateLabel(occurrence.start, Number(event.IsAllDay) === 1, occurrence.end)}
+                                        {Number(event.IsAllDay) === 1 && ' (تمام‌روز)'}
                                     </Descriptions.Item>
                                 )}
                                 <Descriptions.Item label={<><ClockCircleOutlined /> {event.RecurrenceType !== 'NONE' ? 'شروعِ سری' : 'شروع'}</>}>
-                                    {Number(event.IsAllDay) === 1
-                                        ? gregorianToJalaliDisplay(event.StartDateTime) + ' (تمام‌روز)'
-                                        : gregorianToJalaliDateTimeDisplay(event.StartDateTime)}
+                                    {dateLabel(event.StartDateTime, Number(event.IsAllDay) === 1)}
+                                    {Number(event.IsAllDay) === 1 && ' (تمام‌روز)'}
                                 </Descriptions.Item>
                                 <Descriptions.Item label={<><ClockCircleOutlined /> {event.RecurrenceType !== 'NONE' ? 'پایانِ نخستین وقوع' : 'پایان'}</>}>
-                                    {Number(event.IsAllDay) === 1
-                                        ? gregorianToJalaliDisplay(event.EndDateTime)
-                                        : gregorianToJalaliDateTimeDisplay(event.EndDateTime)}
+                                    {dateLabel(event.EndDateTime, Number(event.IsAllDay) === 1)}
                                 </Descriptions.Item>
                                 {attachments.length > 0 && !canViewComments && (
                                     <Descriptions.Item label="ضمیمه‌ها">

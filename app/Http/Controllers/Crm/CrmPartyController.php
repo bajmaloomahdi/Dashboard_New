@@ -157,6 +157,26 @@ class CrmPartyController extends CrmApiController
         });
     }
 
+    public function options(Request $request)
+    {
+        $this->authorizeCrm(self::PERM_VIEW);
+        $input = $request->validate(['search' => 'nullable|string|max:200', 'ongoing' => 'sometimes|boolean']);
+        $search = trim($input['search'] ?? '');
+
+        return $this->runCrm(function () use ($search, $input) {
+            $parties = DB::select(
+                'EXEC dbo.sp_SearchCrmPartiesForContractor @SearchText = ?, @Size = ?, @RequireOngoingCooperation = ?',
+                [$search !== '' ? $search : null, $search === '' ? 5 : 50, (int) ($input['ongoing'] ?? false)]
+            );
+            $items = array_map(fn ($party) => [
+                'PartyID' => (int) $party->PartyID,
+                'DisplayName' => $party->TradeName ?: $party->OfficialName,
+            ], $parties);
+
+            return ['items' => $items];
+        });
+    }
+
     public function store(Request $request)
     {
         $this->authorizeCrm(self::PERM_MANAGE);
@@ -300,6 +320,62 @@ class CrmPartyController extends CrmApiController
         ]);
 
         return $this->customerConfigurationWrite(fn () => $this->parties->saveCommercialAgentCategoryPolicy($partyId, $input, $this->actorId()));
+    }
+
+    public function supplierCategoryPolicy(int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_VIEW);
+
+        return $this->supplierCategoryResponse(fn () => $this->parties->supplierCategoryPolicy($partyId, $this->actorId()));
+    }
+
+    public function previewSupplierCategoryPolicy(Request $request, int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_VIEW);
+        $input = $request->validate([
+            'categories' => 'present|array|list|max:500', 'categories.*' => 'integer|min:1|max:2147483647|distinct',
+        ]);
+
+        return $this->supplierCategoryResponse(fn () => $this->parties->supplierCategoryPolicy($partyId, $this->actorId(), $input['categories']));
+    }
+
+    public function saveSupplierCategoryPolicy(Request $request, int $partyId)
+    {
+        $this->authorizeCrm(self::PERM_MANAGE);
+        $input = $request->validate([
+            'categories' => 'present|array|list|max:500', 'categories.*' => 'integer|min:1|max:2147483647|distinct',
+            'version' => ['present', 'nullable', 'regex:/^0x[0-9a-fA-F]{16}$/D'],
+        ]);
+
+        return $this->supplierCategoryResponse(fn () => $this->parties->saveSupplierCategoryPolicy(
+            $partyId, $this->actorId(), $input['categories'], $input['version'],
+        ));
+    }
+
+    private function supplierCategoryResponse(\Closure $operation)
+    {
+        try {
+            $row = $operation();
+        } catch (\Illuminate\Database\QueryException $error) {
+            [$status, $message] = match ((int) ($error->errorInfo[1] ?? 0)) {
+                51024 => [422, 'تأمین‌کننده یا دسته‌بندی‌های انتخاب‌شده معتبر نیستند.'],
+                51026 => [409, 'تنظیمات تغییر کرده یا در حال ذخیره است. اطلاعات را تازه‌سازی کنید.'],
+                51031 => [403, 'شما دسترسی لازم برای این عملیات را ندارید.'],
+                default => throw $error,
+            };
+            return response()->json(['success' => false, 'message' => $message], $status);
+        }
+
+        abort_if(!$row, 404);
+        $success = (bool) ($row->Success ?? true);
+        return response()->json([
+            'success' => $success,
+            'message' => $row->Message ?? '',
+            'categories' => array_map('intval', array_column(json_decode($row->Categories ?? '[]', true, flags: JSON_THROW_ON_ERROR), 'id')),
+            'version' => $row->PolicyVersion ?? null,
+            'conflictCount' => (int) ($row->ConflictCount ?? 0),
+            'conflicts' => json_decode($row->Conflicts ?? '[]', true, flags: JSON_THROW_ON_ERROR),
+        ], $success ? 200 : 422);
     }
 
     private function requireBrandCommercialRole(int $partyId): void
@@ -589,7 +665,7 @@ class CrmPartyController extends CrmApiController
         return $this->runCrm(fn () => ['items' => $this->parties->listPartyAttachments($partyId)]);
     }
 
-    /** POST crm/parties/{partyId}/attachments — multipart: files[] */
+    /** POST crm/parties/{partyId}/attachments — multipart: files[] + descriptions[] */
     public function attachmentsStore(Request $request, int $partyId)
     {
         $this->authorizeCrm(self::PERM_MANAGE);
@@ -600,7 +676,8 @@ class CrmPartyController extends CrmApiController
                 throw new CrmValidationException('هیچ فایلی برایِ افزودن انتخاب نشده است.');
             }
 
-            $count = $this->parties->addPartyAttachments($partyId, $files, $this->actorId());
+            $input = $request->validate(['descriptions' => 'sometimes|array|max:10', 'descriptions.*' => 'nullable|string|max:500']);
+            $count = $this->parties->addPartyAttachments($partyId, $files, $this->actorId(), $input['descriptions'] ?? []);
 
             return ['message' => $count > 1 ? "{$count} فایل ثبت شد." : 'فایل ثبت شد.'];
         });

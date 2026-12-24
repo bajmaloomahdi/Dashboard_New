@@ -7,6 +7,8 @@ export interface ProductCategoryRow {
     DisplayName: string;
     SortOrder: number | string;
     IsActive: boolean | number | string;
+    ShowInShopAndVisitor?: boolean | number | string;
+    CategoryVersion?: string;
     Path: string;
     Level: number | string;
     ChildCount: number | string;

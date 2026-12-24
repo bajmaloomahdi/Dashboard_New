@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Crm;
 
 use App\Services\Crm\CrmMasterDataService;
 use App\Services\Crm\CrmPartyService;
+use App\Services\GlobalSearch\PersianNormalizer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -154,6 +155,36 @@ class CrmPersonController extends CrmApiController
     }
 
     /* ---------- رابطهٔ طرف‌حساب ↔ شخص ---------- */
+
+    public function partyOptions(Request $request, int $personId, PersianNormalizer $normalizer)
+    {
+        $this->authorizeCrm(self::PERM_VIEW);
+        $input = $request->validate(['search' => 'nullable|string|max:200']);
+        $search = $normalizer->normalize($input['search'] ?? '');
+
+        return $this->runCrm(function () use ($personId, $normalizer, $search) {
+            $items = [];
+            $limit = $search === '' ? 5 : 50;
+            foreach ($this->parties->listRelationsForPerson($personId) as $relation) {
+                if (!$relation->IsActive || isset($items[$relation->PartyID])) {
+                    continue;
+                }
+                if ($search !== '' && !str_contains($normalizer->normalize($relation->PartyDisplayName), $search)
+                    && !str_contains((string) $relation->PartyID, $search)) {
+                    continue;
+                }
+                $items[$relation->PartyID] = [
+                    'PartyID' => (int) $relation->PartyID,
+                    'DisplayName' => $relation->PartyDisplayName,
+                ];
+                if (count($items) >= $limit) {
+                    break;
+                }
+            }
+
+            return ['items' => array_values($items)];
+        });
+    }
 
     /** GET crm/relations?partyId= */
     public function relationsIndex(Request $request)

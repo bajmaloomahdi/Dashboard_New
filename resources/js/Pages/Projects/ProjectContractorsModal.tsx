@@ -1,11 +1,12 @@
 import { requestForm as api } from '../../Utils/formRequest';
 import PreferenceTable from '../../Components/PreferenceTable';
-import { useEffect, useRef, useState } from 'react';
-import { Modal, Select, Button, Tag, Space, Typography } from 'antd';
+import { useEffect, useState } from 'react';
+import { Modal, Button, Tag, Space, Typography } from 'antd';
 import { PlusOutlined, DeleteOutlined, ApartmentOutlined, SolutionOutlined } from '@ant-design/icons';
 import NotificationModal, { NotificationType } from '../../Components/NotificationModal';
 import { gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
 import { toBool } from '../../Utils/bool';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 
 interface Contractor {
     ProjectContractorID: number;
@@ -18,15 +19,6 @@ interface Contractor {
     PartyIsActive: boolean | number | null;
     IsActive: boolean | number;
     Date_InsertFirst: string;
-}
-
-interface PartyCandidate {
-    PartyID: number;
-    OfficialName: string | null;
-    TradeName: string | null;
-    IdentifierNumber: string | null;
-    PartyNature: string | null;
-    IsActive: boolean | number;
 }
 
 interface ProjectContractorsModalProps {
@@ -53,11 +45,8 @@ export default function ProjectContractorsModal({
     const [contractors, setContractors] = useState<Contractor[]>([]);
     const [loading, setLoading] = useState(false);
 
-    const [searchOptions, setSearchOptions] = useState<PartyCandidate[]>([]);
-    const [searching, setSearching] = useState(false);
     const [newParty, setNewParty] = useState<number | null>(null);
     const [saving, setSaving] = useState(false);
-    const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({
         open: false,
@@ -88,65 +77,15 @@ export default function ProjectContractorsModal({
         }
     };
 
-    /**
-     * نمایشِ ۵ طرف‌حسابِ اول همان‌لحظه که Modal باز می‌شود — صرفاً برایِ راهنماییِ بصریِ
-     * کاربر که این Select قابلِ‌جست‌وجوست؛ به‌معنایِ انتخاب یا افزوده‌شدن نیست و با شروعِ
-     * تایپ، با نتایجِ واقعیِ جست‌وجو (TOP 50) جایگزین می‌شود.
-     */
-    const loadInitialCandidates = async (currentContractors: Contractor[]) => {
-        if (!projectId) return;
-        setSearching(true);
-        try {
-            const res = await fetch(`/projects/${projectId}/contractors/search?search=`, {
-                headers: { 'X-Requested-With': 'XMLHttpRequest' },
-                credentials: 'same-origin',
-            });
-            const data = await res.json();
-            const parties: PartyCandidate[] = data.parties || [];
-            const active = currentContractors.filter((c) => toBool(c.IsActive));
-            setSearchOptions(parties.filter((p) => !active.some((c) => c.PartyID === p.PartyID)));
-        } catch {
-            setSearchOptions([]);
-        } finally {
-            setSearching(false);
-        }
-    };
-
     useEffect(() => {
         if (open && projectId) {
             setNewParty(null);
-            setSearchOptions([]);
-            (async () => {
-                const list = await loadContractors();
-                await loadInitialCandidates(list);
-            })();
+            void loadContractors();
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, projectId]);
 
     const activeContractors = contractors.filter((c) => toBool(c.IsActive));
-
-    const handleSearch = (text: string) => {
-        if (!projectId) return;
-        if (searchTimer.current) clearTimeout(searchTimer.current);
-        searchTimer.current = setTimeout(async () => {
-            setSearching(true);
-            try {
-                const res = await fetch(`/projects/${projectId}/contractors/search?search=${encodeURIComponent(text)}`, {
-                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
-                    credentials: 'same-origin',
-                });
-                const data = await res.json();
-                const parties: PartyCandidate[] = data.parties || [];
-                // طرف‌حساب‌هایی که همین الان پیمانکارِ فعالِ این پروژه‌اند، دوباره در نتیجه نشان داده نشوند.
-                setSearchOptions(parties.filter((p) => !activeContractors.some((c) => c.PartyID === p.PartyID)));
-            } catch {
-                setSearchOptions([]);
-            } finally {
-                setSearching(false);
-            }
-        }, 350);
-    };
 
     const handleAdd = async () => {
         if (!projectId || !newParty) {
@@ -159,8 +98,7 @@ export default function ProjectContractorsModal({
         if (result.success) {
             setNewParty(null);
             showNotification('success', result.message);
-            const list = await loadContractors();
-            await loadInitialCandidates(list);
+            await loadContractors();
         } else {
             showNotification('error', result.message);
         }
@@ -173,8 +111,7 @@ export default function ProjectContractorsModal({
         setSaving(false);
         if (result.success) {
             showNotification('success', result.message);
-            const list = await loadContractors();
-            await loadInitialCandidates(list);
+            await loadContractors();
         } else {
             showNotification('error', result.message);
         }
@@ -258,21 +195,14 @@ export default function ProjectContractorsModal({
                     برای افزودن پیمانکار، نام یا بخشی از نام طرف‌حساب را جست‌وجو کنید.
                 </Typography.Text>
                 <Space.Compact style={{ width: '100%' }}>
-                    <Select
-                        placeholder="جست‌وجویِ طرف‌حساب (نام یا شناسهٔ ملی/شناسه)..."
-                        showSearch
-                        virtual={false}
-                        filterOption={false}
-                        loading={searching}
+                    <PartyAutocomplete<number>
+                        aria-label="جست‌وجوی پیمانکار پروژه"
+                        searchUrl={`/projects/${projectId}/contractors/search`}
+                        disabled={!open || !projectId || loading || saving}
+                        excludeIds={activeContractors.map(contractor => Number(contractor.PartyID))}
                         style={{ flex: 1 }}
-                        value={newParty}
-                        onSearch={handleSearch}
-                        onChange={(v) => setNewParty(v)}
-                        notFoundContent={searching ? 'در حالِ جست‌وجو...' : 'موردی یافت نشد'}
-                        options={searchOptions.map((p) => ({
-                            value: p.PartyID,
-                            label: `${p.OfficialName || `#${p.PartyID}`}${p.IdentifierNumber ? ' — ' + p.IdentifierNumber : ''}`,
-                        }))}
+                        value={newParty ?? undefined}
+                        onChange={(value) => setNewParty(value ?? null)}
                     />
                     <Button
                         type="primary"

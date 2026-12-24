@@ -3,6 +3,7 @@ import Table from '../../../Components/GridTable';
 import { useEffect, useState } from 'react';
 import { crmApi, type CrmApiResult } from '../../../Components/Crm/crmApi';
 import { toBool } from '../../../Utils/bool';
+import PartyAutocomplete from '../../../Components/PartyAutocomplete';
 import CommercialOperatorAccess, { type CommercialAccountPermissions } from './CommercialOperatorAccess';
 
 const modes = {
@@ -31,8 +32,6 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
     const [data, setData] = useState(empty);
     const [draft, setDraft] = useState(newRule);
     const [customers, setCustomers] = useState<Customer[]>([]);
-    const [candidates, setCandidates] = useState<Customer[]>([]);
-    const [search, setSearch] = useState('');
     const [ready, setReady] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -57,21 +56,6 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
         return () => abort.abort();
     }, [readPath, canReadRules]);
 
-    useEffect(() => {
-        setCandidates([]);
-        if (!scope.sales || !scope.canConfigureRules || draft.mode !== 'SELECTED') return;
-        const abort = new AbortController();
-        const timer = setTimeout(() => {
-            const params = new URLSearchParams({ search, ...(permissions.view ? {} : { operation: '1' }) });
-            crmApi(path + '/candidates?' + params, 'GET', undefined, abort.signal).then((result) => {
-                if (abort.signal.aborted) return;
-                if (!result.ok) throw new Error(result.message);
-                setCandidates(result.items);
-            }).catch((failure) => { if (!abort.signal.aborted) setError(failure.message); });
-        }, 200);
-        return () => { clearTimeout(timer); abort.abort(); };
-    }, [draft.mode, path, search, scope.sales, scope.canConfigureRules, permissions.view]);
-
     async function change(endpoint: string, payload: { action: 'SAVE' | 'TOGGLE' | 'DELETE' | 'SETITEM' | 'REMOVE' | 'ASSIGN'; [key: string]: unknown }, reset = false) {
         setBusy(true);
         setError('');
@@ -83,7 +67,6 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
             if (reset) {
                 setDraft({ ...newRule(), brands: draft.brands, mode: draft.mode });
                 setCustomers([]);
-                setSearch('');
             }
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : 'عملیات انجام نشد.');
@@ -104,7 +87,6 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
             rule, criterion, key: rule.RuleID + '-' + criterion.kind + '-' + criterion.id,
         }))];
     });
-    const customerOptions = [...customers, ...candidates.filter((row) => !customers.some((selected) => Number(selected.PartyID) === Number(row.PartyID)))];
     const ruleReady = (draft.mode === 'SELECTED' && customers.length > 0) ||
         (draft.mode === 'CLASSIFIED' && (draft.types.length > 0 || draft.activities.length > 0)) || draft.mode === 'ALL';
     const customerRule = ruleReady && scope.canConfigureRules ? {
@@ -114,7 +96,6 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
     function refreshAfterSaving() {
         setDraft(newRule());
         setCustomers([]);
-        setSearch('');
         if (permissions.view || permissions.edit) void crmApi(readPath).then(apply).catch(failure => setError(failure.message));
     }
 
@@ -135,21 +116,19 @@ export default function OrderCustomerAccess({ partyId, personId, relationId, nam
                         onChange={brands => setDraft({ ...draft, brands })} />
                 </label>
                 <Radio.Group aria-label="روش دسترسی" value={draft.mode} disabled={busy || !ready}
-                    onChange={(event) => { setCustomers([]); setSearch(''); setDraft({ ...newRule(), brands: draft.brands, mode: event.target.value }); }}>
+                    onChange={(event) => { setCustomers([]); setDraft({ ...newRule(), brands: draft.brands, mode: event.target.value }); }}>
                     <Space direction="vertical">{Object.entries(modes).filter(([value]) => value !== 'OWN').map(([value, label]) => <Radio key={value} value={value}>{label}</Radio>)}</Space>
                 </Radio.Group>
                 {draft.mode === 'SELECTED' && <label style={{ display: 'block', width: '100%' }}>طرف‌حساب‌ها
-                    <Select<{ value: number; label: string }[]> aria-label="جست‌وجو و انتخاب طرف‌حساب‌ها"
+                    <PartyAutocomplete<{ value: number; label: string }[]> aria-label="جست‌وجو و انتخاب طرف‌حساب‌ها"
                     placeholder="نام طرف‌حساب را تایپ کنید و از فهرست انتخاب کنید"
+                    searchUrl={path + '/candidates' + (permissions.view ? '' : '?operation=1')}
                     style={{ width: '100%' }}
                     mode="multiple" labelInValue allowClear maxCount={500} disabled={busy || !ready}
-                    showSearch={{ onSearch: setSearch, filterOption: false }}
-                    notFoundContent="طرف‌حسابی پیدا نشد"
                     value={customers.map((row) => ({ value: Number(row.PartyID), label: row.DisplayName }))}
-                    options={customerOptions.map((row) => ({ value: Number(row.PartyID), label: row.DisplayName }))}
+                    selectedOptions={customers.map((row) => ({ value: Number(row.PartyID), label: row.DisplayName }))}
                     onChange={(selection) => {
                         setCustomers(selection.map(({ value, label }) => ({ PartyID: Number(value), DisplayName: label })));
-                        setSearch('');
                     }} />
                 </label>}
                 {draft.mode === 'CLASSIFIED' && <>

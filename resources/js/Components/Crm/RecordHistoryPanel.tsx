@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Empty, Tag } from 'antd';
 import Table from '../GridTable';
+import PartyTabActions from './PartyTabActions';
 import { crmApi } from './crmApi';
 import { gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
 
@@ -83,10 +84,13 @@ export default function RecordHistoryPanel({ entityType, entityId }: { entityTyp
         }
     }
     const visibleItems = [...operations.values()];
+    const retryAction = <Button onClick={() => setRetry(value => value + 1)}>تلاش دوباره</Button>;
 
     return <>
-        {error && <Alert type="error" showIcon message={error}
-            action={<Button onClick={() => setRetry(value => value + 1)}>تلاش دوباره</Button>} />}
+        {error && <>
+            <Alert type="error" showIcon message={error} action={entityType === 'party' ? undefined : retryAction} />
+            {entityType === 'party' && <PartyTabActions style={{ marginBlock: 8 }}>{retryAction}</PartyTabActions>}
+        </>}
         <Table<HistoryRow> rowKey="HistoryID" dataSource={visibleItems} loading={loading} pagination={false}
             size="small" scroll={{ x: 750 }} locale={{ emptyText: <Empty description="از زمان فعال‌سازی تاریخچه، تغییری ثبت نشده است." /> }}
             columns={[

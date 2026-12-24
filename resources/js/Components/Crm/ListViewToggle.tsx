@@ -21,12 +21,13 @@ export function useCardPage<T>(items: readonly T[]) {
  * نحوهٔ نمایشِ فهرست (کارت/جدول) — انتخابِ هر کاربر در مرورگرِ خودش (localStorage) به ازایِ هر صفحه
  * نگه داشته می‌شود؛ اگر ذخیره‌سازی در دسترس نباشد، پیش‌فرض «کارت» است.
  */
-export function useListViewMode(storageKey: string): [ListViewMode, (mode: ListViewMode) => void] {
+export function useListViewMode(storageKey: string, defaultMode: ListViewMode = 'cards'): [ListViewMode, (mode: ListViewMode) => void] {
     const [mode, setMode] = useState<ListViewMode>(() => {
         try {
-            return window.localStorage.getItem(storageKey) === 'grid' ? 'grid' : 'cards';
+            const stored = window.localStorage.getItem(storageKey);
+            return stored === 'grid' || stored === 'cards' ? stored : defaultMode;
         } catch {
-            return 'cards';
+            return defaultMode;
         }
     });
 

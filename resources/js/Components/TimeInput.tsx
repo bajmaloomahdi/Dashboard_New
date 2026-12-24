@@ -54,13 +54,14 @@ interface TimeInputProps {
     size?: 'small' | 'middle' | 'large';
     placeholder?: string;
     disabled?: boolean;
+    'aria-label'?: string;
 }
 
 /**
  * ورودیِ ساعت: فهرستِ ۱۵ دقیقه‌ای برایِ انتخاب، و تایپِ آزاد (مثلاً «942» → «09:42») که با خروج از فیلد یا Enter ثبت می‌شود.
  * مقدار Dayjs است (سازگار با Form.Item و فیلدهایِ TimePickerِ قبلی).
  */
-export default function TimeInput({ value, onChange, size = 'large', placeholder = 'مثلاً 942 یا 145 (13:45)', disabled }: TimeInputProps) {
+export default function TimeInput({ value, onChange, size = 'large', placeholder = 'مثلاً 942 یا 145 (13:45)', disabled, 'aria-label': label }: TimeInputProps) {
     const formatted = value && value.isValid() ? value.format('HH:mm') : '';
     const [text, setText] = useState(formatted);
     useEffect(() => setText(formatted), [formatted]);
@@ -96,6 +97,7 @@ export default function TimeInput({ value, onChange, size = 'large', placeholder
 
     return (
         <AutoComplete
+            aria-label={label}
             value={text}
             options={options}
             onChange={(v) => setText(v)}

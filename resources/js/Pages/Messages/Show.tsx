@@ -1,8 +1,12 @@
+import AttachmentQueue, { attachmentFileSize, type AttachmentDraft } from '../../Components/AttachmentQueue';
+import AttachmentDescription from '../../Components/AttachmentDescription';
+import { requestForm } from '../../Utils/formRequest';
 import { newestFirst } from '../../Utils/newestFirst';
 import PreferenceTable from '../../Components/PreferenceTable';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { messageRequestId } from '../../Utils/messageRequestId';
+import { invalidateMessageUnread } from '../../Utils/messageUnread';
 import { workflowLetterRequest } from '../../Utils/workflowLetterRequest';
 import {
     Card,
@@ -17,7 +21,6 @@ import {
     Select,
     Input,
     Alert,
-    Upload,
     Divider,
 } from 'antd';
 import {
@@ -30,7 +33,6 @@ import {
     SendOutlined,
     SaveOutlined,
     AuditOutlined,
-    UploadOutlined,
     CommentOutlined,
     UserAddOutlined,
     PictureOutlined,
@@ -43,6 +45,7 @@ import PageHeader from '../../Components/PageHeader';
 import ChipTabs from '../../Components/ChipTabs';
 import NotificationModal, { NotificationType } from '../../Components/NotificationModal';
 import DueDateBadge from '../../Components/DueDateBadge';
+import { WILL_NOT_DO_STATUS } from '../../Utils/taskStatus';
 import WorkflowTaskCard from '../../Components/Workflow/WorkflowTaskCard';
 import StartWorkflowModal from '../../Components/Workflow/StartWorkflowModal';
 import { THEME, STYLES } from '../../theme';
@@ -111,7 +114,11 @@ interface Attachment {
     FilePath: string;
     CreateDate: string;
     CreateUserName: string | null;
+    CreateUser: number;
+    Description?: string | null;
 }
+
+type CommentAttachment = Omit<Attachment, 'MessageAttachmentID'> & { MessageCommentAttachmentID: number };
 
 interface CommentItem {
     MessageCommentID: number;
@@ -119,6 +126,7 @@ interface CommentItem {
     UserName: string;
     Comment: string;
     CreateDate: string;
+    attachments?: CommentAttachment[];
 }
 
 interface StatusItem {
@@ -157,6 +165,7 @@ export default function MessageShow() {
         canComment,
         currentUserId,
         cartableSeenToken,
+        statusRevision,
         flash,
     } = usePage().props as any;
 
@@ -170,7 +179,7 @@ export default function MessageShow() {
             sent = true;
             void axios.post(`/messages/${msg.MessageID}/seen`, { token: cartableSeenToken }, {
                 signal: request.signal, headers: { Accept: 'application/json' },
-            }).catch(() => { sent = false; });
+            }).then(() => invalidateMessageUnread(Number(currentUserId))).catch(() => { sent = false; });
         };
         const frame = requestAnimationFrame(confirmView);
         document.addEventListener('visibilitychange', confirmView);
@@ -179,11 +188,15 @@ export default function MessageShow() {
             document.removeEventListener('visibilitychange', confirmView);
             request.abort();
         };
-    }, [msg.MessageID, cartableSeenToken]);
+    }, [msg.MessageID, cartableSeenToken, currentUserId]);
     const detailList: MessageDetail[] = details || [];
+    const lastDetail = detailList[detailList.length - 1];
+    const willNotDo = !isWfTask && lastDetail?.MessageStatusName === WILL_NOT_DO_STATUS;
     const copyList: CopyItem[] = copies || [];
     const attachmentList = newestFirst<Attachment>(attachments || [], (a) => a.CreateDate, (a) => a.MessageAttachmentID);
-    const statusList: StatusItem[] = statuses || [];
+    const statusList: StatusItem[] = (statuses || []).filter(
+        (status: StatusItem) => !willNotDo || status.MessageStatusName !== 'ارجاع',
+    );
     const userList: UserItem[] = users || [];
     const commentList = newestFirst<CommentItem>(comments || [], (c) => c.CreateDate, (c) => c.MessageCommentID);
     const priorityList: PriorityItem[] = priorities || [];
@@ -191,7 +204,7 @@ export default function MessageShow() {
     // فیلتر ضمیمه‌های عکس
     const imageAttachments = attachmentList.filter((a: Attachment) => {
         const ext = (a.FileExtension || '').toLowerCase();
-        return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].includes(ext);
+        return ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(ext);
     });
 
     const [notification, setNotification] = useState<{
@@ -232,7 +245,7 @@ export default function MessageShow() {
     });
 
     // فرم نظر
-    const { data: commentData, setData: setCommentData, post: postComment, processing: commentProcessing, errors: commentErrors, reset: resetComment } = useForm({
+    const { data: commentData, setData: setCommentData, post: postComment, processing: commentProcessing, errors: commentErrors, reset: resetComment, transform: transformComment } = useForm({
         Comment: '',
         comment_attachments: [] as File[],
     });
@@ -243,7 +256,7 @@ export default function MessageShow() {
         Description: '',
     });
 
-    const [commentFileList, setCommentFileList] = useState<any[]>([]);
+    const [commentFileList, setCommentFileList] = useState<AttachmentDraft[]>([]);
 
     const selectedStatus = statusList.find((s) => s.MessageStatusID === data.MessageStatusID);
     const isReferral = selectedStatus?.MessageStatusName === 'ارجاع';
@@ -302,19 +315,22 @@ export default function MessageShow() {
                 },
             });
         } else {
-            transform((fields) => fields);
-            post(`/messages/${msg.MessageID}/status`, { preserveScroll: true });
+            transform((fields) => ({ ...fields, ExpectedRevision: statusRevision }));
+            post(`/messages/${msg.MessageID}/status`, {
+                preserveScroll: true,
+                onSuccess: () => setData({ MessageStatusID: null, ToUserID: null, Description: '' }),
+            });
         }
     };
 
-    // آپلود ضمیمه نظر — فقط لیست آنتد
-    const beforeCommentUpload = () => false;
-
-    const handleCommentUploadChange = ({ fileList: newList }: any) => {
-        setCommentFileList(newList);
-        const files = newList.map((f: any) => f.originFileObj).filter(Boolean);
-        setCommentData('comment_attachments', files);
-    };
+    const descriptionEditor = (record: Attachment | CommentAttachment, url: string) => (
+        <AttachmentDescription value={record.Description} onSave={Number(record.CreateUser) === Number(currentUserId)
+            ? async (description, expectedDescription) => {
+                const result = await requestForm(url + '/description', 'PUT', { description, expectedDescription });
+                if (!result.success) throw new Error(result.message);
+                router.reload({ only: ['attachments', 'comments'] });
+            } : undefined} />
+    );
 
     // دکمه هوشمند نظر
     const getSubmitButtonText = () => {
@@ -334,6 +350,10 @@ export default function MessageShow() {
             showNotification('warning', 'توضیح یا ضمیمه را وارد کنید.');
             return;
         }
+        transformComment((fields) => ({
+            ...fields, comment_attachments: commentFileList.map(item => item.file),
+            comment_attachment_descriptions: commentFileList.map(item => item.description.trim()),
+        }));
         postComment(`/messages/${msg.MessageID}/comment`, {
             preserveScroll: true,
             forceFormData: true,
@@ -363,7 +383,7 @@ export default function MessageShow() {
             case 'در حال انجام': return 'processing';
             case 'انجام شده': return 'success';
             case 'عودت': return 'warning';
-            case 'انجام نخواهد شد': return 'error';
+            case WILL_NOT_DO_STATUS: return isWfTask ? 'error' : 'default';
             default: return 'default';
         }
     };
@@ -453,7 +473,7 @@ export default function MessageShow() {
                         ? [{
                             icon: <ClockCircleOutlined />,
                             label: 'مهلت اجرا',
-                            value: <DueDateBadge value={msg.DueDate} />,
+                            value: <DueDateBadge value={msg.DueDate} showRelative={!willNotDo} />,
                         }]
                         : []),
                 ]}
@@ -538,7 +558,7 @@ export default function MessageShow() {
                         <Col xs={24} md={8}>
                             <Input.TextArea
                                 rows={2}
-                                placeholder="توضیح (اختیاری)..."
+                                placeholder={selectedStatus?.MessageStatusName === WILL_NOT_DO_STATUS ? 'دلیل انجام نشدن (اختیاری)' : 'توضیح (اختیاری)...'}
                                 value={data.Description}
                                 onChange={(e) => setData('Description', e.target.value)}
                                 maxLength={1000}
@@ -845,14 +865,7 @@ export default function MessageShow() {
                                 />
                             </Col>
                             <Col xs={24} style={{ marginTop: 12 }}>
-                                <Upload
-                                    beforeUpload={beforeCommentUpload}
-                                    fileList={commentFileList}
-                                    onChange={handleCommentUploadChange}
-                                    multiple
-                                >
-                                    <Button icon={<UploadOutlined />}>ضمیمه فایل</Button>
-                                </Upload>
+                                <AttachmentQueue items={commentFileList} onChange={setCommentFileList} disabled={commentProcessing} />
                             </Col>
                         </Row>
                         <Row justify="end" className="msg-action-row" style={{ marginTop: 12 }}>
@@ -897,6 +910,20 @@ export default function MessageShow() {
                                         {c.Comment || ''}
                                     </Text>
                                 </div>
+                                {c.attachments?.map(file => {
+                                    const url = `/messages/${msg.MessageID}/comments/${c.MessageCommentID}/attachments/${file.MessageCommentAttachmentID}`;
+                                    const image = /^(png|jpe?g|gif|webp|bmp)$/i.test(file.FileExtension ?? '');
+                                    return <div key={file.MessageCommentAttachmentID} style={{ marginTop: 8 }}>
+                                        <Space wrap size={6}>
+                                            <PaperClipOutlined />
+                                            <a href={url}>{file.FileName}</a>
+                                            <Text type="secondary">{attachmentFileSize(Number(file.FileSize))} · {file.FileExtension ?? '—'}</Text>
+                                            {image && <a href={url} target="_blank" rel="noopener noreferrer">پیش‌نمایش</a>}
+                                        </Space>
+                                        <div>{descriptionEditor(file, url)}</div>
+                                    </div>;
+                                })}
+
                             </div>
                         ))}
                     </Space>
@@ -931,7 +958,7 @@ export default function MessageShow() {
                                 key: 'FileName',
                                 render: (name: string, record: Attachment) => {
                                     const ext = (record.FileExtension || '').toLowerCase();
-                                    const isImage = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].includes(ext);
+                                    const isImage = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].includes(ext);
 
                                     return isImage ? (
                                         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -1030,6 +1057,10 @@ export default function MessageShow() {
                                         </Text>
                                     </div>
                                 ),
+                            },
+                            {
+                                title: 'توضیح', key: 'Description', width: 220,
+                                render: (_, record: Attachment) => descriptionEditor(record, `/messages/${msg.MessageID}/attachments/${record.MessageAttachmentID}`),
                             },
                             {
                                 title: 'دانلود',

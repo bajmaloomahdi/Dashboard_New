@@ -576,7 +576,8 @@ class CrmCommercialOperatorAccessTest extends TestCase
             'EXEC dbo.sp_Crm_SaveProductCategory NULL, ?, ?, 0, 2',
             [$parent, 'Visitor test '.bin2hex(random_bytes(6))]
         )->ProductCategoryID;
-        $parent = $category(null);
+        $root = $category(null);
+        $parent = $category($root);
         $leafIds = [$category($parent), $category($parent)];
         $unusedLeaf = $category($parent);
         foreach ($products as $index => $product) {
@@ -596,12 +597,42 @@ class CrmCommercialOperatorAccessTest extends TestCase
             ->assertOk()->assertJsonCount(1)->assertJsonPath('0.CustomerCode', (string) $inside);
         $first = ['party' => $inside, 'size' => 1];
         $facets = $this->getJson($query($first))->assertOk()->assertJsonPath('total', 2)
-            ->assertJsonCount(1, 'items')->assertJsonCount(2, 'categoryOptions')->json('categoryOptions');
-        $this->assertEqualsCanonicalizing($leafIds, array_column($facets, 'ProductCategoryID'));
+            ->assertJsonCount(1, 'items')->assertJsonCount(4, 'categoryOptions')->json('categoryOptions');
+        $this->assertEqualsCanonicalizing([$root, $parent, ...$leafIds], array_column($facets, 'ProductCategoryID'));
+        $this->assertSame($root, collect($facets)->firstWhere('ProductCategoryID', $parent)['ParentCategoryID']);
+        $this->assertEqualsCanonicalizing($brandIds, collect($facets)->firstWhere('ProductCategoryID', $parent)['BrandIDs']);
         $this->assertSame([$brandIds[1]], collect($facets)->firstWhere('ProductCategoryID', $leafIds[1])['BrandIDs']);
+        $this->getJson($query($first + ['brands' => [$brandIds[1]], 'categories' => [$parent]]))
+            ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('items.0.ProductID', $products[1]);
         $this->getJson($query($first + ['brands' => [$brandIds[1]], 'categories' => [$leafIds[0]]]))
-            ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('items.0.ProductID', $products[1])
-            ->assertJsonCount(1, 'categories');
+            ->assertOk()->assertJsonPath('total', 0);
+
+        $this->actingAs(User::findOrFail(2));
+        $rows = collect($this->getJson('/crm/product-categories-list')->assertOk()->json('items'))->keyBy('ProductCategoryID');
+        foreach ([$parent, $leafIds[0]] as $hidden) {
+            $row = $rows->get($hidden);
+            $this->postJson('/crm/product-categories', [
+                'productCategoryId' => $hidden, 'displayName' => $row['DisplayName'], 'parentCategoryId' => $row['ParentCategoryID'],
+                'showInShopAndVisitor' => false, 'expectedVersion' => $row['CategoryVersion'],
+            ])->assertOk();
+        }
+        $shop = $this->getJson('/shop/catalog?'.http_build_query(['brands' => [$brandIds[0]], 'categories' => [$root]]))
+            ->assertOk()->assertJsonPath('total', 1);
+        $this->assertSame($products[0], (int) $shop->json('items.0.ProductID'));
+        $this->assertSame([$root], array_map('intval', array_column($shop->json('categories'), 'ProductCategoryID')));
+        $direct = $this->createUserWithoutRoles();
+        DB::statement("EXEC dbo.sp_SetUserCrmLink @UserID=?,@UserType='PARTY',@CrmPartyID=?,@ModifyUser=2", [$direct, $inside]);
+        $this->actingAs(User::findOrFail($direct));
+        $directCatalog = $this->getJson($query(['brands' => [$brandIds[0]], 'categories' => [$root]]))
+            ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('items.0.ProductID', $products[0]);
+        $this->assertSame([$root], array_map('intval', array_column($directCatalog->json('categories'), 'ProductCategoryID')));
+        $this->actingAs(User::findOrFail($actor));
+        $facets = collect($this->getJson($query($first + ['categories' => [$root]]))
+            ->assertOk()->assertJsonPath('total', 2)->json('categoryOptions'))->keyBy('ProductCategoryID');
+        $this->assertEqualsCanonicalizing([$root, $leafIds[1]], $facets->keys()->all());
+        $this->assertSame($root, $facets[$leafIds[1]]['ParentCategoryID']);
+        $this->getJson($query($first + ['brands' => [$brandIds[0]], 'categories' => [$root]]))
+            ->assertOk()->assertJsonPath('total', 1)->assertJsonPath('items.0.ProductID', $products[0]);
         $this->getJson($query($first + ['search' => $barcodes[0]]))->assertOk()->assertJsonPath('total', 0);
         $this->getJson($query(['party' => $outside]))->assertForbidden();
         $this->getJson($query($first + ['brands' => [2147483647]]))->assertForbidden();

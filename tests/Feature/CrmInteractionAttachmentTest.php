@@ -8,6 +8,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
+use Tests\Concerns\CreatesCrmRelatedPerson;
 use Tests\Concerns\CreatesPermissionlessUser;
 
 /**
@@ -21,7 +22,7 @@ use Tests\Concerns\CreatesPermissionlessUser;
  */
 class CrmInteractionAttachmentTest extends TestCase
 {
-    use CreatesPermissionlessUser, DatabaseTransactions;
+    use CreatesCrmRelatedPerson, CreatesPermissionlessUser, DatabaseTransactions;
 
     private const USER_FULL = 2;
 
@@ -59,7 +60,7 @@ class CrmInteractionAttachmentTest extends TestCase
     private function interaction(int $party): int
     {
         return (int) $this->as(self::USER_FULL)->postJson('/crm/interactions', [
-            'partyId' => $party, 'interactionTypeId' => $this->typeId('CALL'), 'subject' => 'تماسِ پیوست', 'interactionDate' => '2026-09-27 10:00:00',
+            'partyId' => $party, 'personId' => $this->createCrmRelatedPerson($party), 'interactionTypeId' => $this->typeId('CALL'), 'subject' => 'تماسِ پیوست', 'interactionDate' => '2026-09-27 10:00:00',
         ])->assertOk()->json('interactionId');
     }
 
@@ -115,6 +116,39 @@ class CrmInteractionAttachmentTest extends TestCase
             Storage::disk('local')->assertExists($row->FilePath);
         }
         $this->assertCount(2, $this->files());
+    }
+
+    public function test_saving_an_interaction_with_attachments_is_atomic_and_safe_to_retry(): void
+    {
+        $party = $this->party();
+        $interaction = [
+            'partyId' => $party, 'personId' => $this->createCrmRelatedPerson($party), 'interactionTypeId' => $this->typeId('CALL'),
+            'subject' => 'تعامل و ضمیمه با یک ذخیره', 'interactionDate' => '2026-09-27 10:00:00',
+            'requestId' => (string) \Illuminate\Support\Str::uuid(),
+        ];
+        $send = fn (array $body) => $this->as(self::USER_FULL)->post('/crm/interactions', [
+            'interaction' => json_encode($body, JSON_THROW_ON_ERROR),
+            'attachments' => [UploadedFile::fake()->createWithContent('note.txt', 'original bytes')],
+            'descriptions' => ['توضیح مستقل'],
+        ], ['Accept' => 'application/json']);
+        $response = $send($interaction);
+        $this->assertSame(200, $response->status(), $response->getContent());
+        $id = (int) $response->json('interactionId');
+        $send($interaction)->assertOk()->assertJsonPath('interactionId', $id);
+        $rows = $this->rows($id);
+        $this->assertCount(1, $rows);
+        $this->assertSame('توضیح مستقل', $rows[0]->Description);
+        $this->assertSame('original bytes', Storage::disk('local')->get($rows[0]->FilePath));
+
+        $foreign = $this->interaction($party);
+        $this->as(self::USER_FULL)->post('/crm/interactions', [
+            'interaction' => json_encode(array_replace($interaction, [
+                'interactionId' => $foreign, 'subject' => 'این تغییر باید برگردد',
+            ]), JSON_THROW_ON_ERROR),
+            'removedAttachmentIds' => [$rows[0]->InteractionAttachmentID],
+        ], ['Accept' => 'application/json'])->assertStatus(422);
+        $this->assertSame('تماسِ پیوست', DB::table('CrmInteractions')->where('InteractionID', $foreign)->value('Subject'));
+        $this->assertSame('توضیح مستقل', $this->rows($id)[0]->Description);
     }
 
     public function test_list_shows_attachments_without_physical_path(): void
@@ -240,7 +274,7 @@ class CrmInteractionAttachmentTest extends TestCase
         $this->upload($id, [UploadedFile::fake()->create('a.pdf', 1)])->assertOk();
 
         $this->as(self::USER_FULL)->postJson('/crm/interactions', [
-            'interactionId' => $id, 'partyId' => $party, 'interactionTypeId' => $this->typeId('CALL'), 'subject' => 'ویرایش‌شده', 'interactionDate' => '2026-09-27 11:00:00',
+            'interactionId' => $id, 'partyId' => $party, 'personId' => DB::table('CrmInteractions')->where('InteractionID', $id)->value('PersonID'), 'interactionTypeId' => $this->typeId('CALL'), 'subject' => 'ویرایش‌شده', 'interactionDate' => '2026-09-27 11:00:00',
         ])->assertOk();
 
         $this->assertCount(1, collect($this->items($party))->firstWhere('InteractionID', $id)['Attachments']);

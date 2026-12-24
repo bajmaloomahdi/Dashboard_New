@@ -5,9 +5,12 @@ namespace Tests\Feature\Push;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Tests\Concerns\CreatesCrmRelatedPerson;
 
 class CrmFollowUpPushTest extends PushTestCase
 {
+    use CreatesCrmRelatedPerson;
+
     public function test_revoking_crm_access_after_queueing_suppresses_the_reminder_and_protects_calendar_content(): void
     {
         $recipient = $this->createUserWithoutRoles();
@@ -123,6 +126,7 @@ class CrmFollowUpPushTest extends PushTestCase
 
         return (int) $this->postJson('/crm/interactions', [
             'partyId' => $party,
+            'personId' => $this->createCrmRelatedPerson($party),
             'interactionTypeId' => DB::table('CrmInteractionTypes')->where('Code', 'FOLLOWUP')->value('InteractionTypeID'),
             'subject' => 'پیگیری موقت آزمون Push',
             'description' => 'توضیحات ساختگی',

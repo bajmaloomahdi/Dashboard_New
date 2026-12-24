@@ -1,11 +1,12 @@
+import AttachmentQueue, { appendAttachmentDrafts, type AttachmentDraft } from '../../Components/AttachmentQueue';
 import { useState } from 'react';
-import { Modal, Select, Button, Input, Space, Typography, Alert, TimePicker, Checkbox, Upload, Tooltip } from 'antd';
-import { SaveOutlined, CloseOutlined, PaperClipOutlined } from '@ant-design/icons';
+import { Modal, Select, Button, Input, Space, Typography, Alert, TimePicker, Checkbox } from 'antd';
+import { SaveOutlined, CloseOutlined } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import { crmApi } from '../../Components/Crm/crmApi';
 import NotificationModal, { NotificationType } from '../../Components/NotificationModal';
 import PersianDateInput from '../../Components/PersianDateInput';
-import { ATTACH_MAX_DESCRIPTION, ATTACH_MAX_FILES, checkAttachment, formatSize } from '../Crm/Parties/InteractionsPanel';
+import { ATTACH_MAX_DESCRIPTION, ATTACH_MAX_FILES, checkAttachment } from '../Crm/Parties/InteractionsPanel';
 
 const { Text } = Typography;
 
@@ -18,6 +19,7 @@ interface InteractionTypeOption {
 interface ProjectContractorInteractionModalProps {
     open: boolean;
     onClose: () => void;
+    onSaved?: () => void;
     projectId: number;
     projectTitle: string;
     partyId: number;
@@ -54,6 +56,7 @@ const toApiDateTime = (date: string, time: Dayjs | null) => `${date} ${(time ?? 
 export default function ProjectContractorInteractionModal({
     open,
     onClose,
+    onSaved,
     projectId,
     projectTitle,
     partyId,
@@ -66,7 +69,7 @@ export default function ProjectContractorInteractionModal({
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     // پیوست‌هایِ در انتظار — همراهِ «ذخیره» در همان درخواست ارسال می‌شوند
-    const [pending, setPending] = useState<{ uid: string; file: File; description: string }[]>([]);
+    const [pending, setPending] = useState<AttachmentDraft[]>([]);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
 
     const draftTypeCode = interactionTypes.find((t) => t.InteractionTypeID === draft.interactionTypeId)?.Code;
@@ -75,12 +78,6 @@ export default function ProjectContractorInteractionModal({
         setDraft(emptyDraft(defaultTypeId));
         setError(null);
         setPending([]);
-    };
-
-    const addPending = (file: File) => {
-        const problem = checkAttachment(file);
-        if (problem) return setError(problem);
-        setPending((list) => [...list, { uid: `${Date.now()}-${Math.random().toString(36).slice(2)}`, file, description: '' }]);
     };
 
     const handleClose = () => {
@@ -115,10 +112,7 @@ export default function ProjectContractorInteractionModal({
             Object.entries(fields).forEach(([k, v]) => {
                 if (v !== undefined) form.append(k, String(v));
             });
-            pending.forEach((p, i) => {
-                form.append(`attachments[${i}]`, p.file);
-                form.append(`descriptions[${i}]`, p.description.trim());
-            });
+            appendAttachmentDrafts(form, pending, 'attachments');
             body = form;
         }
 
@@ -133,6 +127,7 @@ export default function ProjectContractorInteractionModal({
 
         reset();
         onClose();
+        onSaved?.();
         setNotification({ open: true, type: 'success', message: res.message });
     };
 
@@ -224,36 +219,8 @@ export default function ProjectContractorInteractionModal({
 
                     <div>
                         <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>پیوست‌ها</Text>
-                        <Upload
-                            multiple
-                            showUploadList={false}
-                            disabled={saving}
-                            beforeUpload={(file) => {
-                                addPending(file);
-                                return false; // ارسال فقط همراهِ «ذخیره»
-                            }}
-                        >
-                            <Button size="small" icon={<PaperClipOutlined />} disabled={saving}>افزودنِ فایل</Button>
-                        </Upload>
-                        {pending.map((p) => (
-                            <div key={p.uid} style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6, padding: '4px 8px', background: '#f6ffed', border: '1px solid #d9f7be', borderRadius: 6 }}>
-                                <PaperClipOutlined />
-                                <span style={{ maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.file.name}>{p.file.name}</span>
-                                <Text type="secondary" style={{ fontSize: 12, flex: 'none' }}>{formatSize(p.file.size)}</Text>
-                                <Input
-                                    size="small"
-                                    style={{ flex: '1 1 120px', minWidth: 0 }}
-                                    placeholder="توضیحاتِ پیوست (اختیاری)"
-                                    maxLength={ATTACH_MAX_DESCRIPTION}
-                                    value={p.description}
-                                    disabled={saving}
-                                    onChange={(e) => setPending((list) => list.map((x) => (x.uid === p.uid ? { ...x, description: e.target.value } : x)))}
-                                />
-                                <Tooltip title="حذف از فهرست">
-                                    <Button type="text" size="small" danger icon={<CloseOutlined />} disabled={saving} onClick={() => setPending((list) => list.filter((x) => x.uid !== p.uid))} />
-                                </Tooltip>
-                            </div>
-                        ))}
+                        <AttachmentQueue items={pending} onChange={setPending} onError={setError}
+                            validateFile={checkAttachment} maxFiles={ATTACH_MAX_FILES} maxDescription={ATTACH_MAX_DESCRIPTION} disabled={saving} />
                         <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 4 }}>
                             هر فایل حداکثر ۱۰ مگابایت، در هر بار حداکثر ۱۰ فایل؛ فایل‌هایِ اجرایی/اسکریپتی مجاز نیستند.
                         </Text>

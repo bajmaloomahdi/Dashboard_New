@@ -260,6 +260,10 @@ function CatalogRow({ product, lines, onChange, locked, scope, online, onDetail 
         <Picture id={product.ProductID} image={product.ImageID} scope={scope} name={name} />
         <div className="v-product-copy"><h3>{onDetail
             ? <button className="v-product-name" type="button" onClick={onDetail}>{name}</button> : name}</h3><small>کد کالا {product.ProductCode}</small>
+            {(product.HasGift || product.HasDiscount) && <div className="v-home-offers">
+                {product.HasGift && <span><GiftOutlined /> شرایط جایزه</span>}
+                {product.HasDiscount && <span>شرایط تخفیف</span>}
+            </div>}
             {product.BaseSaleAmount && <b className="v-price">{rial(product.BaseSaleAmount)} <small>قیمت پایه</small></b>}
             {!browsingOnly && (!scope || unit) && <button type="button" className="v-offer-toggle" aria-expanded={offersOpen}
                 onClick={() => setOffersOpen(open => !open)}><GiftOutlined /> تخفیف و جایزه</button>}
@@ -418,6 +422,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
     const [orderPage, setOrderPage] = useState(1);
     const [orderStatus, setOrderStatus] = useState('');
     const [orderSeller, setOrderSeller] = useState('');
+    const [orderSellerSearch, setOrderSellerSearch] = useState('');
     const [offer, setOffer] = useState<'gift' | 'discount' | ''>('');
     const [facets, setFacets] = useState<{ brands: Brand[]; categories: Category[] }>({ brands: [], categories: [] });
     const scope = operator && customer && (marketer || brand)
@@ -475,10 +480,19 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
         } : {
             search: orderSearch, status: orderStatus || undefined,
             sellers: !operator && orderSeller ? [orderSeller] : undefined,
+            remoteSellerOptions: !operator && !boot.managedCustomer ? 1 : undefined,
             from: orderDates.from ?? undefined, through: orderDates.through ?? undefined,
         }) } : { operation }, pagedHistory && !receiptOrderIds.length ? 220 : 0);
     const historyPage = !Array.isArray(history.data) ? history.data : undefined;
     const historyRows = Array.isArray(history.data) ? history.data : historyPage?.orders;
+    const orderSellers = useRead<{ items: { value: number; label: string }[] }>(
+        tab === 'orders' && !operator && !boot.managedCustomer && boot.mode === 'customer' && !receiptOrderIds.length
+            ? 'orders/seller-options' : null,
+        { search: orderSellerSearch.trim() }, 300, !online);
+    const sellerOptions = [...new Map([
+        ...(historyPage?.options?.sellers ?? []),
+        ...(orderSellers.data?.items ?? []).map(option => ({ value: String(option.value), label: option.label })),
+    ].map(option => [option.value, option])).values()];
     const inbox = useRead<Notification[]>(notifications && online ? 'notifications' : null);
     const lists = useRef<Record<string, number>>({});
     const filterCount = filters.brands.length + filters.categories.length;
@@ -828,7 +842,7 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                             }))}
                             <button type="button" onClick={() => applyFilters(emptyFilters)}>پاک کردن همه</button>
                         </div>}
-                        {filterOpen && <CatalogFilters value={filters} {...facets} flatCategories={marketer} total={catalogTotal}
+                        {filterOpen && <CatalogFilters value={filters} {...facets} brandScopedCategories={marketer} total={catalogTotal}
                             onClose={() => setFilterOpen(false)} onApply={applyFilters} />}
                     </>}
                     {buying && <div className="v-chips"><button aria-pressed={!category} onClick={() => { setPage(1); setCategory(0); }}>همه دسته‌ها</button>
@@ -856,7 +870,8 @@ function Visitor({ operation, changeOperation }: { operation: Operation; changeO
                         dates={orderDates.value} onDates={(value, from, through) => { setOrderDates({ value, from, through }); setOrderPage(1); }}
                         pagination={pagedHistory ? { page: orderPage, pageSize: historyPage?.pageSize ?? 25, total: historyPage?.total ?? 0,
                             onPage: setOrderPage, status: orderStatus, onStatus: value => { setOrderStatus(value); setOrderPage(1); } } : undefined}
-                        seller={!operator && !boot.managedCustomer ? { options: historyPage?.options?.sellers ?? [], value: orderSeller,
+                        seller={!operator && !boot.managedCustomer ? { options: sellerOptions, value: orderSeller,
+                            search: orderSellerSearch, onSearch: setOrderSellerSearch, loading: orderSellers.loading, error: orderSellers.error,
                             onChange: value => { setOrderSeller(value); setOrderPage(1); } } : undefined}
                         money={rial} issue={issue} locked={locked || !online} repeat={repeat}
                         canRepeat={order => !lines.length && (!operator || (availableBrands.some(entry => entry.BrandID === Number(order.details?.group.BrandID))

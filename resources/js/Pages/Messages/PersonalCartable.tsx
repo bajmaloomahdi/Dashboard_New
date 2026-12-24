@@ -8,6 +8,8 @@ import PageHeader from '../../Components/PageHeader';
 import PreferenceTable from '../../Components/PreferenceTable';
 import { FilterHeader, filterHeaderCss, MultiSelectFilterInput } from '../../Components/Crm/tableFilters';
 import { MessageChangeTag, MessageContentIndicators, SeenCountTag } from '../../Components/MessageReadBadges';
+import { useMessageUnread } from '../../Utils/useMessageUnread';
+import { WILL_NOT_DO_STATUS } from '../../Utils/taskStatus';
 
 const categories = { task: 'وظیفه‌ها', workflow: 'وظیفه‌های فرایندی', info: 'پیام‌های اطلاع‌رسانی' } as const;
 const paths = { inbox: '/messages', sent: '/messages/sent', archive: '/messages/archive' } as const;
@@ -48,6 +50,7 @@ export default function PersonalCartable(props: Props) {
 
 function CartableGrid(props: Props) {
     const { mode, category, filters, counts, messages, page, size, total } = props;
+    const unread = useMessageUnread();
     const [draft, setDraft] = useState(filters);
     const [loading, setLoading] = useState(false);
     const pending = useRef<PendingVisit | null>(null);
@@ -124,7 +127,12 @@ function CartableGrid(props: Props) {
         { key: 'CreateDate', dataIndex: 'CreateDate', title: 'تاریخ ارسال', width: 153, sorter: true, sortOrder: order('date'), render: date },
         { key: 'PriorityName', dataIndex: 'PriorityName', title: facet('priorities', 'اولویت'), width: 126, sorter: true, sortOrder: order('priority') },
         { key: 'MessageStatusName', title: facet('statuses', 'وضعیت'), width: 130, sorter: false,
-            render: (_, row) => <Space wrap size={4}>{row.MessageStatusName ?? '—'}{row.CanAct ? <Tag color="processing">قابل اقدام</Tag> : null}</Space> },
+            render: (_, row) => <Space wrap size={4}>
+                {category === 'task' && row.MessageStatusName === WILL_NOT_DO_STATUS
+                    ? <Tag>{row.MessageStatusName}</Tag>
+                    : row.MessageStatusName ?? '—'}
+                {row.CanAct ? <Tag color="processing">قابل اقدام</Tag> : null}
+            </Space> },
         { key: 'actions', title: 'جزئیات', width: 75, align: 'center', sorter: false,
             render: (_, row) => <Link href={'/messages/' + row.MessageID} aria-label="مشاهده جزئیات"><EyeOutlined /></Link> },
     ];
@@ -155,13 +163,16 @@ function CartableGrid(props: Props) {
 
     return <Card>
         <style>{filterHeaderCss}</style>
-        <Tabs activeKey={mode} items={(Object.keys(paths) as Mode[]).map(key => ({ key, label: labels[key] }))}
+        <Tabs activeKey={mode} items={(Object.keys(paths) as Mode[]).map(key => ({
+            key, label: <Space size={6}>{labels[key]}{key === 'inbox' && unread.total > 0 && <Badge count={digits.format(unread.total)} />}</Space>,
+        }))}
             onChange={key => visit(key as Mode, 'task', {})} />
-        <Tabs activeKey={category} items={(Object.keys(categories) as Category[]).map(key => ({
-            key, label: <Space size={6}>{categories[key]}
-                <Badge count={digits.format(counts.find(item => item.Category === key)?.Total ?? 0)} color="var(--ant-color-primary, #1677ff)" />
-            </Space>,
-        }))} onChange={key => visit(mode, key as Category, {})} />
+        <Tabs activeKey={category} items={(Object.keys(categories) as Category[]).map(key => {
+            const count = mode === 'inbox' ? unread.byCategory[key] : Number(counts.find(item => item.Category === key)?.Total ?? 0);
+            return { key, label: <Space size={6}>{categories[key]}
+                {count > 0 && <Badge count={digits.format(count)} color="var(--ant-color-primary, #1677ff)" />}
+            </Space> };
+        })} onChange={key => visit(mode, key as Category, {})} />
         <PreferenceTable<Message> gridKey={'messages.' + mode} rowKey="MessageID" columns={columns} dataSource={messages}
             loading={loading} onChange={onTableChange} scroll={{ x: 'max-content' }}
             pagination={{ current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100],

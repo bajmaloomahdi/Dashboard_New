@@ -59,10 +59,25 @@ class ProductController
         $input = $request->validate([
             'search' => 'nullable|string|max:150', 'party' => 'nullable|integer|min:1',
             'partyBrand' => 'nullable|integer|min:1',
+            'suppliersOnly' => 'sometimes|boolean',
+            'includeCategoryPolicy' => 'sometimes|boolean',
         ]);
-        [$parties, $brands, $categories, $filterBrands] = $this->write(fn () => DB::selectResultSets('EXEC dbo.sp_GetCommerceProductLookups ?,?,?,?', [
+        if (!empty($input['suppliersOnly'])) {
+            $search = trim($input['search'] ?? '');
+            return ['parties' => $this->write(fn () => DB::select(
+                'EXEC dbo.sp_GetCommerceProductLookups @Search=?, @Actor=?, @SuppliersOnly=1, @PartySize=?',
+                [$search !== '' ? $search : null, $actor, $search === '' ? 5 : 50]
+            ))];
+        }
+        $includePolicy = !empty($input['includeCategoryPolicy']);
+        $command = 'EXEC dbo.sp_GetCommerceProductLookups ?,?,?,?';
+        if ($includePolicy) {
+            $command = 'EXEC dbo.sp_GetCommerceProductLookups @Search=?, @Party=?, @PartyBrand=?, @Actor=?, @IncludeCategoryPolicy=1';
+        }
+        $sets = $this->write(fn () => DB::selectResultSets($command, [
             $input['search'] ?? null, $input['party'] ?? null, $input['partyBrand'] ?? null, $actor,
         ]));
+        [$parties, $brands, $categories, $filterBrands] = $sets;
         if ($categories !== []) {
             $paths = collect(DB::select('EXEC dbo.sp_Crm_GetProductCategories @SearchText = ?, @IsActive = ?', [null, 1]))
                 ->pluck('Path', 'ProductCategoryID');
@@ -70,7 +85,11 @@ class ProductController
                 $category->label = $paths->get($category->value) ?? $category->label;
             }
         }
-        return compact('parties', 'brands', 'categories', 'filterBrands');
+        $result = compact('parties', 'brands', 'categories', 'filterBrands');
+        if ($includePolicy) {
+            $result['requiresCategory'] = (bool) $sets[4][0]->RequiresCategory;
+        }
+        return $result;
     }
 
     public function templates(Request $request)
@@ -168,31 +187,62 @@ class ProductController
     public function upload(Request $request, int $product)
     {
         $actor = $this->actor($request, ProductAccess::EDIT);
-        $file = $request->validate([
-            'file' => ['bail', 'required', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'extensions:jpg,jpeg,png,webp',
-                function ($attribute, $file, $fail) {
-                    if ($file->getSize() >= 500 * 1024) {
-                        $fail('حجم تصویر باید کمتر از ۵۰۰ کیلوبایت باشد.');
-                    }
-                }],
+        $image = ['file', 'image', 'mimes:jpg,jpeg,png,webp', 'extensions:jpg,jpeg,png,webp',
+            function ($attribute, $file, $fail) {
+                if ($file->getSize() >= 500 * 1024) {
+                    $fail('حجم تصویر باید کمتر از ۵۰۰ کیلوبایت باشد.');
+                }
+            }];
+        $input = $request->validate([
+            'file' => ['bail', 'required_without:files', 'prohibits:files', ...$image],
+            'files' => 'required_without:file|array|min:1|max:10',
+            'files.*' => ['bail', 'required', ...$image],
+            'description' => 'sometimes|nullable|string|max:1000|prohibits:files',
+            'descriptions' => 'sometimes|array|max:10|prohibits:file',
+            'descriptions.*' => 'nullable|string|max:1000',
         ], [
             'file.image' => 'فقط تصویر JPG، JPEG، PNG یا WebP مجاز است.',
             'file.mimes' => 'فرمت‌های مجاز تصویر JPG، JPEG، PNG و WebP هستند.',
             'file.extensions' => 'پسوندهای مجاز jpg، jpeg، png و webp هستند.',
-        ])['file'];
-        $prepared = AttachmentBatch::prepare($file, 'commerce/products', $file->hashName(), 'local');
+            'files.*.image' => 'فقط تصویر JPG، JPEG، PNG یا WebP مجاز است.',
+            'files.*.mimes' => 'فرمت تصویر مجاز نیست.',
+            'files.*.extensions' => 'پسوند تصویر مجاز نیست.',
+        ]);
+        $files = $input['files'] ?? [$input['file']];
+        $descriptions = AttachmentBatch::descriptionsFor($files, $input['descriptions'] ?? (isset($input['file']) ? [$input['description'] ?? null] : []));
+        $prepared = [];
         try {
-            DB::transaction(function () use ($prepared, $product, $actor, $file) {
-                $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile ?,?,?,?,?,?,?,?,?', [
-                    $product, 'add', $actor, null, 1,
-                    mb_substr($file->getClientOriginalName(), 0, 255), $prepared['path'], $file->getMimeType(), $file->getSize(),
-                ]));
-                AttachmentBatch::commit($prepared['uploadId']);
+            foreach ($files as $key => $file) {
+                $prepared[$key] = AttachmentBatch::prepare($file, 'commerce/products', $file->hashName(), 'local');
+            }
+            DB::transaction(function () use ($prepared, $product, $actor, $files, $descriptions) {
+                foreach ($files as $key => $file) {
+                    $this->write(fn () => DB::selectOne('EXEC dbo.sp_SaveCommerceProductFile @ProductID=?, @Action=?, @Actor=?, @IsImage=1, @OriginalName=?, @StorageKey=?, @Mime=?, @Size=?, @Description=?', [
+                        $product, 'add', $actor, mb_substr($file->getClientOriginalName(), 0, 255), $prepared[$key]['path'],
+                        $file->getMimeType(), $file->getSize(), $descriptions[$key] ?? null,
+                    ]));
+                    AttachmentBatch::commit($prepared[$key]['uploadId']);
+                }
             });
         } catch (\Throwable $error) {
-            AttachmentBatch::discard([$prepared]);
+            AttachmentBatch::discard($prepared);
             throw $error;
         }
+        return $this->afterChange($request, $product);
+    }
+
+    public function updateFileDescription(Request $request, int $product, int $file)
+    {
+        $actor = $this->actor($request, ProductAccess::EDIT);
+        $input = $request->validate([
+            'description' => 'present|nullable|string|max:1000',
+            'expectedDescription' => 'present|nullable|string|max:1000',
+        ]);
+        $this->write(fn () => DB::selectOne(
+            'EXEC dbo.sp_SaveCommerceProductFile @ProductID=?, @Action=?, @Actor=?, @FileID=?, @Description=?, @ExpectedDescription=?',
+            [$product, 'description', $actor, $file, $input['description'], $input['expectedDescription']]
+        ));
+
         return $this->afterChange($request, $product);
     }
 
@@ -203,7 +253,7 @@ class ProductController
         abort_unless($row, 404);
         $headers = ['Content-Type' => $row->MimeType, 'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'private, no-store'];
         return (int) $row->IsImage === 1
-            ? AttachmentDownload::open('local', $row->StorageKey, null, $headers)
+            ? AttachmentDownload::open('local', $row->StorageKey, $row->OriginalName ?? null, $headers)
             : AttachmentDownload::open('local', $row->StorageKey, $row->OriginalName, $headers, 'attachment');
     }
 
@@ -254,6 +304,11 @@ class ProductController
             $number = (int) ($error->errorInfo[1] ?? 0);
             abort_if($number === 51177, 403);
             abort_if($number === 51174, 404);
+            abort_if($number === 51258, 409, 'توضیح فایل تغییر کرده است. صفحه را تازه‌سازی کنید.');
+            abort_if($number === 51026, 409, 'تنظیمات تأمین‌کننده در حال تغییر است. دوباره تلاش کنید.');
+            if ($number === 51176) {
+                throw ValidationException::withMessages(['ProductCategoryID' => 'یک دسته‌بندی معتبر در دامنه این تأمین‌کننده انتخاب کنید.']);
+            }
             $message = match ($number) {
                 2601, 2627 => 'این کد برای همین طرف‌حساب قبلاً ثبت شده است.',
                 51170 => 'کد و نام کالا الزامی است.',

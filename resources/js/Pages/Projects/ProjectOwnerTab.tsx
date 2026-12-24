@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Select, Space, Typography, Alert, theme } from 'antd';
 import { EditOutlined, SaveOutlined, CloseOutlined } from '@ant-design/icons';
 import NotificationModal, { NotificationType } from '../../Components/NotificationModal';
 import { requestForm } from '../../Utils/formRequest';
+import PartyAutocomplete from '../../Components/PartyAutocomplete';
 
 const { Text } = Typography;
 
@@ -19,12 +20,6 @@ export interface BrandOption {
     Name: string;
 }
 
-interface PartyCandidate {
-    PartyID: number;
-    OfficialName: string | null;
-    IdentifierNumber: string | null;
-}
-
 interface ProjectOwnerTabProps {
     projectId: number;
     owner: ProjectOwner | null;
@@ -33,12 +28,10 @@ interface ProjectOwnerTabProps {
     canManage: boolean;
 }
 
-async function getJson(url: string): Promise<any> {
-    const res = await fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' });
+async function getJson(url: string, signal: AbortSignal): Promise<any> {
+    const res = await fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin', signal });
     return res.json().catch(() => ({}));
 }
-
-const partyLabel = (p: PartyCandidate) => [p.OfficialName || `#${p.PartyID}`, p.IdentifierNumber].filter(Boolean).join(' — ');
 
 /**
  * تبِ «مالکِ پروژه»: طرف‌حساب (اختیاری) و برند. طرف‌حسابِ خالی = پروژهٔ داخلی و همهٔ برندها قابلِ
@@ -49,38 +42,31 @@ export default function ProjectOwnerTab({ projectId, owner: initialOwner, allBra
     const [editing, setEditing] = useState(false);
     const [partyId, setPartyId] = useState<number | null>(null);
     const [brandId, setBrandId] = useState<number | null>(null);
-    const [partyOptions, setPartyOptions] = useState<{ value: number; label: string }[]>([]);
     const [partyBrands, setPartyBrands] = useState<BrandOption[]>([]);
-    const [searching, setSearching] = useState(false);
     const [brandsLoading, setBrandsLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [notification, setNotification] = useState<{ open: boolean; type: NotificationType; message: string }>({ open: false, type: 'success', message: '' });
-    const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    const searchParties = async (text: string, keep?: { value: number; label: string } | null) => {
-        setSearching(true);
-        try {
-            const data = await getJson(`/projects/${projectId}/contractors/search?search=${encodeURIComponent(text)}`);
-            const list: { value: number; label: string }[] = (data.parties || []).map((p: PartyCandidate) => ({ value: p.PartyID, label: partyLabel(p) }));
-            if (keep && !list.some((o) => o.value === keep.value)) list.unshift(keep);
-            setPartyOptions(list);
-        } finally {
-            setSearching(false);
-        }
-    };
+    const brandsRequest = useRef<AbortController | null>(null);
+    useEffect(() => () => brandsRequest.current?.abort(), [projectId]);
 
     const loadPartyBrands = async (id: number | null) => {
+        brandsRequest.current?.abort();
+        setPartyBrands([]);
         if (id === null) {
-            setPartyBrands([]);
+            setBrandsLoading(false);
             return;
         }
+        const request = new AbortController();
+        brandsRequest.current = request;
         setBrandsLoading(true);
         try {
-            const data = await getJson(`/projects/${projectId}/owner/party-brands?partyId=${id}`);
-            setPartyBrands(data.brands || []);
+            const data = await getJson(`/projects/${projectId}/owner/party-brands?partyId=${id}`, request.signal);
+            if (!request.signal.aborted) setPartyBrands(data.brands || []);
+        } catch {
+            if (!request.signal.aborted) setError('بارگذاری برندهای طرف‌حساب انجام نشد.');
         } finally {
-            setBrandsLoading(false);
+            if (!request.signal.aborted) setBrandsLoading(false);
         }
     };
 
@@ -90,8 +76,6 @@ export default function ProjectOwnerTab({ projectId, owner: initialOwner, allBra
         setBrandId(owner?.OwnerBrandID ?? null);
         setError(null);
         setEditing(true);
-        const keep = currentParty !== null ? { value: currentParty, label: owner?.OwnerPartyName || `#${currentParty}` } : null;
-        searchParties('', keep);
         loadPartyBrands(currentParty);
     };
 
@@ -100,12 +84,6 @@ export default function ProjectOwnerTab({ projectId, owner: initialOwner, allBra
         setPartyId(id);
         setBrandId(null);
         loadPartyBrands(id);
-    };
-
-    const onPartySearch = (text: string) => {
-        if (searchTimer.current) clearTimeout(searchTimer.current);
-        const selected = partyOptions.find((o) => o.value === partyId) ?? null;
-        searchTimer.current = setTimeout(() => searchParties(text, selected), 350);
     };
 
     const brandOptions = (() => {
@@ -157,19 +135,15 @@ export default function ProjectOwnerTab({ projectId, owner: initialOwner, allBra
                     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 16 }}>
                         <div style={{ flex: '0 1 320px', minWidth: 0 }}>
                             <Text style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>طرف‌حساب</Text>
-                            <Select
-                                allowClear
-                                showSearch
+                            <PartyAutocomplete<number>
+                                aria-label="طرف‌حساب مالک پروژه"
+                                searchUrl={`/projects/${projectId}/contractors/search`}
+                                selectedOptions={owner?.OwnerPartyID ? [{ value: owner.OwnerPartyID, label: owner.OwnerPartyName || `#${owner.OwnerPartyID}` }] : []}
                                 virtual={false}
-                                filterOption={false}
                                 style={{ width: '100%' }}
                                 placeholder="انتخاب نشده (پروژهٔ داخلی)"
                                 value={partyId ?? undefined}
                                 onChange={onPartyChange}
-                                onSearch={onPartySearch}
-                                loading={searching}
-                                options={partyOptions}
-                                notFoundContent={searching ? 'در حالِ جست‌وجو...' : 'طرف‌حسابی یافت نشد'}
                             />
                         </div>
                         <div style={{ flex: '0 1 240px', minWidth: 0 }}>

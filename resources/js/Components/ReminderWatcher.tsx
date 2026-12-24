@@ -7,6 +7,10 @@ import { gregorianToJalaliDateTimeDisplay } from '../Utils/jalali';
 import { pollWhileVisible } from '../Utils/pollWhileVisible';
 import { messageRequestId } from '../Utils/messageRequestId';
 import { NOTIFY_DURATION_MS, NOTIFY_DURATION_SECONDS, NOTIFY_HOOK_CONFIG } from '../Utils/notify';
+import {
+    MESSAGE_UNREAD_INVALIDATED, MESSAGE_UNREAD_UPDATED, messageUnreadStorageKey,
+    notifyOtherMessageTabs, type MessageUnreadSummary,
+} from '../Utils/messageUnread';
 
 const POLL_MS = 20000;
 const SOUND_URL = '/sounds/notification.wav';
@@ -72,7 +76,6 @@ const ACTIVITY_TITLES: Record<EventNoticeLite['Kind'], string> = {
 const MESSAGE_POLL_MS = 30000;
 const MESSAGES_SEEN_KEY = 'raga360.messages.notified';
 /** شمارندهٔ زنگولهٔ سربرگ بدونِ رفتن به صفحهٔ دیگر به‌روز می‌شود (Header گوش می‌دهد) */
-export const UNREAD_COUNT_EVENT = 'raga360:unread-count';
 
 interface MessageNoticeLite {
     UserNotificationID: number;
@@ -149,6 +152,7 @@ function getXsrfToken(): string {
 export default function ReminderWatcher() {
     const { auth } = usePage().props as any;
     const isAuthed = !!auth?.user;
+    const messageUserId = Number(auth?.user?.UserID);
 
     const [notifApi, contextHolder] = antdNotification.useNotification(NOTIFY_HOOK_CONFIG);
 
@@ -448,20 +452,35 @@ export default function ReminderWatcher() {
     // نامه/وظیفهٔ تازه یا تغییر رویِ آن (توضیح، وضعیت، ارجاع، رونوشت) — اعلانِ داخلِ برنامه؛ نخستین بار در این مرورگر،
     // موارد قبلی بی‌صدا «دیده‌شده» می‌شوند (فقط شمارندهٔ زنگوله)
     const messagesStopped = useRef(false);
-    const pollMessages = useCallback(async () => {
-        if (!isAuthed || messagesStopped.current) return;
+    const messageRequest = useRef<AbortController | undefined>(undefined);
+    const previousMessageCounts = useRef<string | undefined>(undefined);
+    const pollMessages = useCallback(async (notifyTabs = true) => {
+        if (!messageUserId || messagesStopped.current) return;
+        messageRequest.current?.abort();
+        const controller = new AbortController();
+        messageRequest.current = controller;
         try {
             const res = await fetch('/messages/notifications/recent', {
                 headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
                 credentials: 'same-origin',
+                signal: controller.signal,
             });
+            if (controller.signal.aborted) return;
             if (res.status === 401 || res.status === 403 || res.status === 419) {
                 messagesStopped.current = true;
                 return;
             }
             if (!res.ok) return;
             const data = await res.json();
-            window.dispatchEvent(new CustomEvent(UNREAD_COUNT_EVENT, { detail: Number(data.unreadCount) || 0 }));
+            if (controller.signal.aborted) return;
+            const summary = data.unreadMessageSummary as MessageUnreadSummary;
+            if (summary) {
+                const signature = JSON.stringify(summary);
+                const previous = previousMessageCounts.current;
+                previousMessageCounts.current = signature;
+                window.dispatchEvent(new CustomEvent(MESSAGE_UNREAD_UPDATED, { detail: { userId: messageUserId, summary } }));
+                if (notifyTabs && previous !== undefined && previous !== signature) notifyOtherMessageTabs(messageUserId);
+            }
             const list: MessageNoticeLite[] = data.notifications || [];
             let firstRun = false;
             try {
@@ -503,12 +522,28 @@ export default function ReminderWatcher() {
         } catch {
             /* بی‌صدا — تلاشِ بعدی */
         }
-    }, [isAuthed, notifApi, playSound, noticeActions]);
+    }, [messageUserId, notifApi, playSound, noticeActions]);
 
     useEffect(() => {
-        if (!isAuthed) return;
-        return pollWhileVisible(pollMessages, MESSAGE_POLL_MS);
-    }, [isAuthed, pollMessages]);
+        if (!messageUserId) return;
+        messagesStopped.current = false;
+        previousMessageCounts.current = undefined;
+        const stop = pollWhileVisible(() => void pollMessages(), MESSAGE_POLL_MS);
+        const onLocal = (event: Event) => {
+            if ((event as CustomEvent<number>).detail === messageUserId) void pollMessages(false);
+        };
+        const onOtherTab = (event: StorageEvent) => {
+            if (event.key === messageUnreadStorageKey(messageUserId) && event.newValue !== null) void pollMessages(false);
+        };
+        window.addEventListener(MESSAGE_UNREAD_INVALIDATED, onLocal);
+        window.addEventListener('storage', onOtherTab);
+        return () => {
+            stop();
+            messageRequest.current?.abort();
+            window.removeEventListener(MESSAGE_UNREAD_INVALIDATED, onLocal);
+            window.removeEventListener('storage', onOtherTab);
+        };
+    }, [messageUserId, pollMessages]);
 
     // پچِ ۱۳۲: اعلان‌هایِ تعویق‌شده که زمانشان رسیده — یک‌بار نمایش (سرور «نمایش داده شد» را ثبت می‌کند) و دوباره قابلِ تعویق
     const snoozesStopped = useRef(false);

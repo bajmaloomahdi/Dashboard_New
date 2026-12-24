@@ -68,8 +68,9 @@ final class CommerceVisitorTest extends TestCase
             (object) ['ProductCategoryID' => '22', 'ParentCategoryID' => '21', 'DisplayName' => 'زیرگروه'],
         ]]);
         DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetVisitorPackagingFactors ?', ['[31]'])->andReturn([]);
-        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_GetCommerceShopProductOffers ?', [31])->andReturn([
-            [(object) ['BaseSaleAmount' => '500']], [(object) ['Tiers' => '[]', 'RestrictedCustomer' => '0']], [],
+        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetCommerceShopProductOffers @BadgeProductIDs=?, @Actor=?, @CheckoutChannel=?, @CustomerPartyID=?',
+            ['[31]', 42, 'SHOP', null])->andReturn([
+            (object) ['ProductID' => 31, 'HasGift' => 1, 'HasDiscount' => 0],
         ]);
         DB::shouldReceive('select')->once()->with('EXEC dbo.sp_Crm_GetBrands @SearchText=?, @IsActive=?', [null, 1])->andReturn([]);
         $filters = http_build_query(['search' => '12345', 'brands' => [11,12], 'categories' => [21,22],
@@ -103,7 +104,8 @@ final class CommerceVisitorTest extends TestCase
         DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetVisitorPackagingFactors ?', ['[30,31]'])->andReturn([
             (object) ['ProductID' => 31, 'PackagingTypeID' => 3, 'BaseUnits' => '12'],
         ]);
-        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetCommerceShopProductOffers ?,?,?', [null, '[31,30]', 42])->andReturn([
+        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetCommerceShopProductOffers @BadgeProductIDs=?, @Actor=?, @CheckoutChannel=?, @CustomerPartyID=?',
+            ['[31,30]', 42, 'SHOP', null])->andReturn([
             (object) ['ProductID' => 30, 'HasGift' => 0, 'HasDiscount' => 1],
             (object) ['ProductID' => 31, 'HasGift' => 1, 'HasDiscount' => 1],
         ]);
@@ -338,7 +340,7 @@ final class CommerceVisitorTest extends TestCase
         $outsideScope->errorInfo = ['42000', 51335, $outsideScope->getMessage()];
         DB::shouldReceive('selectResultSets')->once()->with($statement, $arguments)
             ->andThrow(new QueryException('sqlsrv', $statement, $arguments, $outsideScope));
-        DB::shouldReceive('selectResultSets')->never()->with('EXEC dbo.sp_GetCommerceShopProductOffers ?', [31]);
+        DB::shouldReceive('selectResultSets')->never()->with('EXEC dbo.sp_GetCommerceShopProductOffers @ProductID=?, @Actor=?, @CheckoutChannel=?, @CustomerPartyID=?', [31, 42, 'MARKETER', 54]);
 
         $this->getJson('/visitor/products/31/offers?brand=11&party=54&unit=1')->assertForbidden();
     }

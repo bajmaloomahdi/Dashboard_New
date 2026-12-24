@@ -152,6 +152,81 @@ final class CommerceVisitorTest extends TestCase
         $this->getJson('/visitor/products/31/images?brand=11&party=54')->assertNotFound();
     }
 
+    public function test_marketer_can_request_catalog_without_a_customer(): void
+    {
+        $this->signIn(person: 14);
+        DB::shouldReceive('select')->twice()->with('EXEC dbo.sp_GetUserMenus @UserID=?', [42])->andReturn([
+            (object) ['Url' => '/commerce/checkout'],
+        ]);
+        DB::shouldReceive('selectResultSets')->twice()->with('EXEC dbo.sp_GetVisitorOperatorScope ?', [42])
+            ->andReturn([[(object) ['BrandID' => 11, 'BrandName' => 'آزمایشی', 'SellerPartyID' => 80]], []]);
+        DB::shouldReceive('selectResultSets')->once()->with(
+            'EXEC dbo.sp_GetVisitorOperatorCatalog ?,?,?,?,?,?,?,?,?,?,?',
+            [42, 'MARKETER', null, null, 'AB-12', null, '2', 24, null, '["11"]', '["7"]'],
+        )->andReturn([[(object) ['Total' => 0]], [], [], [], [], []]);
+
+        $this->getJson('/visitor/catalog?'.http_build_query(['operation' => 'sales', 'search' => 'AB-12',
+            'brands' => [11], 'categories' => [7], 'page' => 2]))->assertOk()->assertJsonPath('total', 0);
+        $this->getJson('/visitor/catalog?operation=sales&offer=gift')->assertUnprocessable();
+    }
+
+    public function test_marketer_image_without_customer_still_requires_product_scope(): void
+    {
+        $this->signIn(person: 14);
+        DB::shouldReceive('select')->once()->with('EXEC dbo.sp_GetUserMenus @UserID=?', [42])->andReturn([
+            (object) ['Url' => '/commerce/checkout'],
+        ]);
+        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_GetVisitorOperatorScope ?', [42])
+            ->andReturn([[(object) ['BrandID' => 11, 'BrandName' => 'آزمایشی', 'SellerPartyID' => 80]], []]);
+        DB::shouldReceive('selectOne')->once()->with('EXEC dbo.sp_GetVisitorOperatorProduct ?,?,?,?,?', [42, 'MARKETER', 11, null, 31])
+            ->andReturn(null);
+        DB::shouldReceive('select')->never()->with('EXEC dbo.sp_GetCommerceProductFiles ?', [31]);
+
+        $this->getJson('/visitor/products/31/images?brand=11&operation=sales')->assertNotFound();
+    }
+
+    public function test_operator_brand_logo_is_restricted_to_the_selected_operation(): void
+    {
+        $this->signIn(person: 14);
+        DB::shouldReceive('select')->twice()->with('EXEC dbo.sp_GetUserMenus @UserID=?', [42])->andReturn([
+            (object) ['Url' => '/commerce/checkout'],
+        ]);
+        DB::shouldReceive('selectResultSets')->twice()->with('EXEC dbo.sp_GetVisitorOperatorScope ?', [42])->andReturn([
+            [(object) ['BrandID' => 11, 'BrandName' => 'برند فروش', 'SellerPartyID' => 80]],
+            [(object) ['BrandID' => 22, 'BrandName' => 'برند خرید', 'BuyerPartyID' => 80, 'BuyerName' => 'نماینده']],
+        ]);
+
+        $this->getJson('/visitor/brands/22/logo?operation=sales')->assertNotFound();
+        $this->getJson('/visitor/brands/11/logo?operation=purchase')->assertNotFound();
+    }
+
+    public function test_marketer_catalog_selection_checks_customer_packaging_and_current_price(): void
+    {
+        $this->signIn(person: 14);
+        DB::shouldReceive('select')->times(4)->with('EXEC dbo.sp_GetUserMenus @UserID=?', [42])->andReturn([
+            (object) ['Url' => '/commerce/checkout'],
+        ]);
+        DB::shouldReceive('selectResultSets')->twice()->with('EXEC dbo.sp_GetVisitorOperatorScope ?', [42])
+            ->andReturn([[(object) ['BrandID' => 11, 'BrandName' => 'آزمایشی', 'SellerPartyID' => 80]], []]);
+        $items = '[{"productId":31,"unitId":3,"quantity":2}]';
+        $statement = 'EXEC dbo.sp_GetCommerceCheckoutGroups @Actor=?, @Items=?, @PartyID=?, @Channel=?, @RequiredBrand=?, @RequiredProduct=?';
+        DB::shouldReceive('selectResultSets')->once()->with($statement, [42, $items, 54, 'MARKETER', 11, 31])
+            ->andReturn([[(object) ['CustomerPartyID' => 54, 'BrandID' => 11]], [(object) ['Position' => 2]]]);
+        DB::shouldReceive('selectResultSets')->once()->with('EXEC dbo.sp_ResolveCommerceProductPrice ?,?,?,?,?,?,?,?,?,?',
+            [42, null, null, null, null, 54, $items, 'MARKETER', 1, 11])
+            ->andReturn([[], [(object) ['ProductID' => 31, 'Position' => 2, 'PackageSaleAmount' => '45000']]]);
+        $scopeError = new PDOException('Customer purchase restrictions.');
+        $scopeError->errorInfo = ['42000', 51335, $scopeError->getMessage()];
+        $restricted = [42, $items, 55, 'MARKETER', 11, 31];
+        DB::shouldReceive('selectResultSets')->once()->with($statement, $restricted)
+            ->andThrow(new QueryException('sqlsrv', $statement, $restricted, $scopeError));
+
+        $parameters = ['brand' => 11, 'unitId' => 3, 'quantity' => 2];
+        $this->postJson('/visitor/products/31/validate-selection', $parameters + ['party' => 54])
+            ->assertOk()->assertExactJson(['unitPrice' => '45000']);
+        $this->postJson('/visitor/products/31/validate-selection', $parameters + ['party' => 55])->assertForbidden();
+    }
+
     public function test_password_change_json_uses_the_current_account_and_validates_both_passwords(): void
     {
         $this->postJson('/change-password', [])->assertUnauthorized();

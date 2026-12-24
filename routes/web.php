@@ -100,6 +100,7 @@ Route::prefix('visitor')->name('visitor.')->middleware('auth')->controller(Visit
     Route::get('/products/{product}/images', 'productImages')->whereNumber('product')->name('images');
     Route::get('/products/{product}/images/{file}', 'image')->whereNumber(['product', 'file'])->name('image');
     Route::get('/products/{product}/offers', 'offers')->whereNumber('product')->name('offers');
+    Route::post('/products/{product}/validate-selection', 'validateCatalogSelection')->whereNumber('product')->name('validate-selection');
     Route::post('/calculate', 'calculateCheckout')->name('calculate');
     Route::post('/confirm', 'confirmCheckout')->name('confirm');
     Route::post('/logout', [AuthController::class, 'logout'])->block()->name('logout');

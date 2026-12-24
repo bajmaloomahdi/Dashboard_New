@@ -93,8 +93,8 @@ h3 { font-size: 1rem; line-height: 1.5; }
 }
 .v-panel h2 { margin-bottom: 12px; }
 .v-panel p + p { margin-top: 8px; }
-.v-panel label { display: grid; gap: 4px; margin-block: 10px; font-weight: 600; }
-.v-panel label input, .v-panel label select, .v-product select {
+.v-panel label, .v-customer-search { display: grid; gap: 4px; margin-block: 10px; font-weight: 600; }
+.v-panel label input, .v-panel label select, .v-product select, .v-customer-search input {
     min-width: 0;
     min-height: 44px;
     border: 1px solid var(--v-border);
@@ -170,6 +170,15 @@ h3 { font-size: 1rem; line-height: 1.5; }
 }
 .v-brand-grid button img, .v-brand-grid button span { width: 51px; height: 40px; object-fit: contain; display: grid; place-items: center; color: #0867bd; font-size: 1.45rem; }
 .v-brand-grid.v-brand-rail { justify-content: safe center; gap: 8px; padding-inline: 0; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.v-brand-directory { margin: 10px clamp(12px, 3vw, 24px) 0; }
+.v-brand-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.v-brand-card { display: grid; grid-template-rows: auto 1fr; gap: 8px; min-width: 0; padding: 8px; border: 1px solid var(--v-border);
+    border-radius: 17px; background: #fff; box-shadow: var(--v-shadow); text-align: center; }
+.v-brand-card-image { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 3; overflow: hidden;
+    border-radius: 12px; background: #edf5fd; color: #07599f; font-size: clamp(2rem, 8vw, 3.5rem); }
+.v-brand-card-image img { position: absolute; inset: 0; width: 100%; height: 100%; padding: 12px; object-fit: contain; object-position: center; }
+.v-brand-card strong { align-self: center; overflow-wrap: anywhere; padding-inline: 2px; }
+@media (min-width: 600px) { .v-brand-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; } }
 .v-brand-rail button { flex: 0 0 calc((100% - 16px) / 3); min-width: 0; min-height: 112px; scroll-snap-align: start; overflow-wrap: anywhere; }
 .v-brand-rail button img, .v-brand-rail button span { width: 100%; max-width: 105px; height: 62px; font-size: 1.8rem; }
 .v-rail-controls { display: flex; align-items: center; gap: 2px; }
@@ -302,7 +311,7 @@ h3 { font-size: 1rem; line-height: 1.5; }
     transform: translateX(-50%);
     width: min(100%, 760px);
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(46px, .9fr);
     gap: 3px;
     padding: 7px 8px calc(7px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--v-border);
@@ -313,7 +322,7 @@ h3 { font-size: 1rem; line-height: 1.5; }
 .v-nav button { display: grid; justify-items: center; align-content: center; gap: 1px; min-height: 56px; border: 0; border-radius: 15px; background: transparent; color: #263d5e; }
 .v-nav button[aria-current=page] { background: #dfeeff; color: #005ab8; font-weight: 700; }
 .v-nav button > span { position: relative; font-size: 1.27rem; height: 23px; }
-.v-nav small { font-size: .72rem; white-space: nowrap; }
+.v-nav small { font-size: clamp(.64rem, 2.8vw, .72rem); line-height: 1.15; }
 .v-nav .v-cart-entry { background: #e7f3ff; border: 1px solid #b4d6f6; color: #005ab8; }
 .v-nav .v-cart-entry[aria-current=page] { background: #075eb6; border-color: #075eb6; color: #fff; }
 .v-nav .v-cart-entry[aria-current=page] b { background: #fff; color: #075eb6; }

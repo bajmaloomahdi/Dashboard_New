@@ -231,3 +231,28 @@ export function BrandRail({ brands, onSelect, onAll }: { brands: Brand[]; onSele
             </button>)}</div>
     </section>;
 }
+
+function BrandCard({ brand, onSelect }: { brand: Brand; onSelect: (id: number) => void }) {
+    const [imageFailed, setImageFailed] = useState(false);
+    return <button type="button" className="v-brand-card" onClick={() => onSelect(brand.BrandID)}>
+        <span className="v-brand-card-image" aria-hidden="true">
+            {brand.LogoUrl && !imageFailed
+                ? <img src={brand.LogoUrl} alt="" loading="lazy" decoding="async" onError={() => setImageFailed(true)} />
+                : <span>{brand.Name.trim().slice(0, 1)}</span>}
+        </span>
+        <strong>{brand.Name}</strong>
+    </button>;
+}
+
+export function BrandDirectory({ brands, onSelect }: { brands: Brand[]; onSelect: (id: number) => void }) {
+    const [search, setSearch] = useState('');
+    const term = filterText(search);
+    const visible = brands.filter(brand => filterText(brand.Name).includes(term));
+
+    return <section className="v-brand-directory">
+        <FilterSearch label="جست‌وجوی برند" value={search} onChange={setSearch} />
+        {visible.length > 0 ? <div className="v-brand-cards">{visible.map(brand =>
+            <BrandCard key={brand.BrandID} brand={brand} onSelect={onSelect} />)}</div>
+            : <p className="v-empty" role="status">{term ? 'برندی مطابق جست‌وجو پیدا نشد.' : 'برند قابل مشاهده‌ای وجود ندارد.'}</p>}
+    </section>;
+}

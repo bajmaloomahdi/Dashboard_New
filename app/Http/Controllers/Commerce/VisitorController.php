@@ -63,7 +63,7 @@ final class VisitorController extends ShopController
         $channel = $this->checkoutChannel($request);
         $input = $request->validate([
             'brand' => ($channel === 'PURCHASE' ? 'required' : 'nullable').'|integer|min:1|max:2147483647',
-            'party' => 'required|integer|min:1|max:2147483647',
+            'party' => ($channel === 'PURCHASE' ? 'required' : 'nullable').'|integer|min:1|max:2147483647',
             'search' => 'nullable|string|max:150',
             'category' => 'nullable|integer|min:1|max:2147483647',
             'brands' => 'sometimes|list|max:100', 'brands.*' => 'integer|min:1|max:2147483647|distinct',
@@ -73,9 +73,11 @@ final class VisitorController extends ShopController
             'size' => 'sometimes|integer|between:1,24',
             'offer' => 'nullable|in:gift,discount',
         ]);
+        abort_if($channel === 'MARKETER' && !isset($input['party']) && isset($input['offer']), 422,
+            'برای مشاهده پیشنهادهای فروش ابتدا مشتری را انتخاب کنید.');
         return $this->checkoutOperation(function () use ($actor, $input, $channel) {
             $brandId = isset($input['brand']) ? (int) $input['brand'] : null;
-            $parameters = [$actor, $channel, $brandId, (int) $input['party'], $input['search'] ?? null,
+            $parameters = [$actor, $channel, $brandId, isset($input['party']) ? (int) $input['party'] : null, $input['search'] ?? null,
                 $input['category'] ?? null, $input['page'] ?? 1, $input['size'] ?? 24,
                 isset($input['offer']) ? strtoupper($input['offer']) : null];
             $procedure = 'EXEC dbo.sp_GetVisitorOperatorCatalog ?,?,?,?,?,?,?,?,?';
@@ -94,7 +96,13 @@ final class VisitorController extends ShopController
 
             $result = [
                 'items' => $items, 'total' => (int) $count[0]->Total, 'categories' => $categories,
-                'brands' => array_map(fn ($brand) => ['BrandID' => (int) $brand->BrandID, 'Name' => $brand->Name], $brands),
+                'brands' => array_map(fn ($brand) => [
+                    'BrandID' => (int) $brand->BrandID,
+                    'Name' => $brand->Name,
+                    'LogoUrl' => empty($brand->HasLogo) ? null : route('visitor.logo', [
+                        'brand' => (int) $brand->BrandID, 'operation' => $channel === 'PURCHASE' ? 'purchase' : 'sales',
+                    ], false),
+                ], $brands),
             ];
             if ($channel === 'MARKETER' && $brandId === null) {
                 $result['categoryOptions'] = collect($leafBrands)->groupBy('ProductCategoryID')
@@ -105,6 +113,40 @@ final class VisitorController extends ShopController
                     ])->values()->all();
             }
             return $this->json($result);
+        });
+    }
+
+    public function validateCatalogSelection(Request $request, int $product)
+    {
+        $actor = $this->actor($request);
+        abort_unless($this->isMarketerCheckout($request) && $this->checkoutChannel($request) === 'MARKETER', 403);
+        $this->requireCheckoutMenu($actor, 'commerce/checkout');
+        abort_unless($product > 0 && $product <= 2147483647, 404);
+        $input = $request->validate([
+            'party' => 'required|integer|min:1|max:2147483647',
+            'brand' => 'required|integer|min:1|max:2147483647',
+            'unitId' => 'required|integer|min:1|max:2147483647',
+            'quantity' => 'required|integer|min:1|max:2147483647',
+        ]);
+        $party = (int) $input['party'];
+        $brand = (int) $input['brand'];
+        $items = json_encode([['productId' => $product, 'unitId' => (int) $input['unitId'],
+            'quantity' => (int) $input['quantity']]], JSON_THROW_ON_ERROR);
+
+        return $this->checkoutOperation(function () use ($actor, $product, $party, $brand, $items) {
+            [$groups, $lines] = DB::selectResultSets(
+                'EXEC dbo.sp_GetCommerceCheckoutGroups @Actor=?, @Items=?, @PartyID=?, @Channel=?, @RequiredBrand=?, @RequiredProduct=?',
+                [$actor, $items, $party, 'MARKETER', $brand, $product],
+            );
+            abort_unless(count($groups) === 1 && count($lines) === 1, 403, 'کالا برای مشتری انتخاب‌شده مجاز نیست.');
+            [, $units] = DB::selectResultSets('EXEC dbo.sp_ResolveCommerceProductPrice ?,?,?,?,?,?,?,?,?,?', [
+                $actor, null, null, null, null, $groups[0]->CustomerPartyID, $items, 'MARKETER', 1, $groups[0]->BrandID,
+            ]);
+            $unit = collect($units)->first(fn ($row) => (int) $row->ProductID === $product
+                && (int) $row->Position === (int) $lines[0]->Position);
+            abort_if($unit?->PackageSaleAmount === null, 422, 'برای این کالا و بسته‌بندی قیمت فروش معتبر وجود ندارد.');
+
+            return $this->json(['unitPrice' => (string) $unit->PackageSaleAmount]);
         });
     }
 
@@ -489,16 +531,26 @@ final class VisitorController extends ShopController
         $actor = $this->actor($request);
         abort_unless($product > 0 && $product <= 2147483647, 404);
         if ($this->isMarketerCheckout($request)) {
-            $scope = $this->validateOrderScope($request);
+            $channel = $this->checkoutChannel($request);
+            $scope = $request->validate([
+                'brand' => 'required|integer|min:1|max:2147483647',
+                'party' => ($channel === 'PURCHASE' ? 'required' : 'nullable').'|integer|min:1|max:2147483647',
+            ]);
             abort_unless(DB::selectOne('EXEC dbo.sp_GetVisitorOperatorProduct ?,?,?,?,?', [
-                $actor, $this->checkoutChannel($request), $scope['brand'], $scope['party'], $product,
+                $actor, $channel, $scope['brand'], $scope['party'] ?? null, $product,
             ]), 404);
         }
     }
 
     public function brandLogo(Request $request, int $brand, CrmPartyService $parties)
     {
-        $this->requireCustomerMode($request);
+        $context = $this->context($request);
+        if ($context['mode'] === 'operator') {
+            $brands = $this->checkoutChannel($request) === 'PURCHASE' ? $context['purchaseBrands'] : $context['brands'];
+            abort_unless(in_array($brand, array_column($brands, 'BrandID'), true), 404);
+        } else {
+            $this->requireCustomerMode($request);
+        }
         return parent::brandLogo($request, $brand, $parties);
     }
 
@@ -664,6 +716,7 @@ final class VisitorController extends ShopController
                 $context['operatorRoles'] = $roles;
                 $context['purchaseBrands'] = array_map(fn ($brand) => [
                     'BrandID' => (int) $brand->BrandID, 'Name' => $brand->BrandName,
+                    'LogoUrl' => route('visitor.logo', ['brand' => (int) $brand->BrandID, 'operation' => 'purchase'], false),
                 ], $purchaseBrands);
                 if ($purchaseBrands) {
                     $context['purchaseParty'] = [

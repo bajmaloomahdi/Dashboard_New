@@ -64,6 +64,18 @@ h3 { font-size: 1rem; line-height: 1.5; }
 .v-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 56px; }
 .v-logo { display: inline-flex; align-items: center; gap: 9px; font-size: clamp(.95rem, 3.9vw, 1.3rem); font-weight: 700; line-height: 1.5; min-width: 0; }
 .v-logo img { flex: 0 0 48px; width: 48px; aspect-ratio: 1; border-radius: 50%; }
+.v-logo-copy { display: grid; justify-items: center; min-width: 0; text-align: center; }
+.v-logo-slogan {
+    margin-block-start: 2px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: #04367680;
+    color: #fff;
+    font-size: clamp(.65rem, 2.7vw, .82rem);
+    font-weight: 600;
+    line-height: 1.55;
+    white-space: nowrap;
+}
 .v-icon { display: inline-grid; place-items: center; flex: 0 0 44px; min-width: 44px; height: 44px; border: 0; background: transparent; border-radius: 13px; font-size: 1.25rem; }
 .v-ocean .v-icon { color: white; }
 .v-greeting { padding-block: 11px 15px; }

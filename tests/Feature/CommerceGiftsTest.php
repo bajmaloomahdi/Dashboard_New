@@ -10,6 +10,23 @@ use Tests\TestCase;
 
 class CommerceGiftsTest extends TestCase
 {
+    public function test_tiered_model_validation_rejects_invalid_ranges_before_sql(): void
+    {
+        $this->signIn();
+        DB::shouldReceive('selectOne')->never();
+
+        foreach ([
+            [[['min' => 1, 'gift' => 1]], 'tiers.0.max'],
+            [[['min' => 1, 'max' => 0, 'gift' => 1]], 'tiers.0.max'],
+            [[['min' => 1, 'max' => 4.5, 'gift' => 1]], 'tiers.0.max'],
+            [[['min' => 2, 'max' => 1, 'gift' => 1]], 'tiers.0.max'],
+            [[['min' => 8, 'max' => 20, 'gift' => 1], ['min' => 1, 'max' => 8, 'gift' => 2]], 'tiers.0.min'],
+        ] as [$tiers, $field]) {
+            $this->postJson('/commerce/gifts/models', ['title' => 'Ranges', 'method' => 'TIERED', 'tiers' => $tiers])
+                ->assertUnprocessable()->assertJsonValidationErrors($field);
+        }
+    }
+
     public function test_preview_binds_authenticated_actor_and_returns_separate_quantities(): void
     {
         $this->signIn();

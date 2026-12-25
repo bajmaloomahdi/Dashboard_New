@@ -1,4 +1,4 @@
-import { DollarOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DollarOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { Head } from '@inertiajs/react';
 import { Alert, Button, Card, Col, Descriptions, Input, Modal, Row, Select, Space, Steps, Tabs, Tag, TreeSelect, message } from 'antd';
 import Table from '../../Components/GridTable';
@@ -15,8 +15,11 @@ import PageHeader from '../../Components/PageHeader';
 import MainLayout from '../../Layouts/MainLayout';
 import { dateToGregorianISO, gregorianToJalaliDateTimeDisplay, gregorianToJalaliDisplay, parseServerDateTime } from '../../Utils/jalali';
 import RialInput, { formatInteger, integerText } from './RialInput';
+import PricingExcelImport from './PricingExcelImport';
+import { downloadPricingExcelSample } from './pricingExcel';
 
 const url = '/commerce/pricing';
+const itemLimit = 2500;
 const api = axios.create({ headers: { Accept: 'application/json' } });
 registerIdleHttpClient(api);
 const statuses = { DRAFT: 'پیش‌نویس', PENDING_APPROVAL: 'در انتظار تأیید', APPROVED: 'تأییدشده', CANCELLED: 'ابطال‌شده' };
@@ -69,6 +72,15 @@ type Preview = {
 
 let lineKey = 0;
 const nextKey = () => ++lineKey;
+const editorItems = (detail?: Detail | null): Item[] => detail?.items.map(item => ({
+    key: nextKey(), productId: item.ProductID, priceType: item.PriceType, amount: item.Amount,
+    description: item.Description ?? undefined, ruleType: item.RuleType ?? undefined,
+    quantityOperator: item.QuantityOperator ?? undefined, minQuantity: item.MinQuantity ?? undefined,
+    customerTypes: item.CustomerTypes,
+})) ?? [];
+const editorLabels = (detail?: Detail | null): Record<number, Product> => Object.fromEntries(
+    detail?.items.map(item => [item.ProductID, { ProductID: item.ProductID, Name: item.ProductName, ProductCode: item.ProductCode }]) ?? [],
+);
 const options = (values: Record<string, string>) => Object.entries(values).map(([value, label]) => ({ value, label }));
 const currentDate = () => dateToGregorianISO(new Date()) ?? '';
 const date = (value?: string | null) => value ? gregorianToJalaliDisplay(value) : '—';
@@ -208,17 +220,11 @@ function PricingEditor({ initial, copy, permissions, onClose, onChanged }: {
     const [to, setTo] = useState(copy ? '' : initial?.document.EffectiveTo ?? '');
     const [description, setDescription] = useState(initial?.document.Description ?? '');
     const [notes, setNotes] = useState(initial?.document.Notes ?? '');
-    const [items, setItems] = useState<Item[]>(() => initial?.items.map((item) => ({
-        key: nextKey(), productId: item.ProductID, priceType: item.PriceType, amount: item.Amount,
-        description: item.Description ?? undefined, ruleType: item.RuleType ?? undefined,
-        quantityOperator: item.QuantityOperator ?? undefined, minQuantity: item.MinQuantity ?? undefined,
-        customerTypes: item.CustomerTypes,
-    })) ?? []);
-    const [labels, setLabels] = useState<Record<number, Product>>(() => Object.fromEntries(
-        initial?.items.map((item) => [item.ProductID, { ProductID: item.ProductID, Name: item.ProductName, ProductCode: item.ProductCode }]) ?? [],
-    ));
+    const [items, setItems] = useState(() => editorItems(initial));
+    const [labels, setLabels] = useState(() => editorLabels(initial));
     const [editHeader, setEditHeader] = useState(false);
     const [itemDialog, setItemDialog] = useState<number | null>();
+    const [excelOpen, setExcelOpen] = useState(false);
     const [rulesFor, setRulesFor] = useState<number>();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -230,13 +236,16 @@ function PricingEditor({ initial, copy, permissions, onClose, onChanged }: {
     const header = !doc || editHeader;
     const editing = (!doc || doc.Status === 'DRAFT') && permissions.includes('COMMERCE_PRICING_EDIT');
     const canApprove = permissions.includes('COMMERCE_PRICING_APPROVE');
-    const products = Array.from(new Set(items.map(({ productId }) => productId)));
-    const rows = products.map((id) => ({
-        id, product: labels[id],
-        base: items.find((item) => item.productId === id && item.priceType === 'SALE_BASE'),
-        consumer: items.find((item) => item.productId === id && item.priceType === 'CONSUMER'),
-        rules: items.filter((item) => item.productId === id && item.priceType === 'SALE_CONDITIONAL'),
-    }));
+    const grouped = new Map<number, { id: number; product?: Product; base?: Item; consumer?: Item; rules: Item[] }>();
+    for (const item of items) {
+        const row = grouped.get(item.productId) ?? { id: item.productId, product: labels[item.productId], rules: [] };
+        if (item.priceType === 'SALE_BASE') row.base = item;
+        else if (item.priceType === 'CONSUMER') row.consumer = item;
+        else row.rules.push(item);
+        grouped.set(item.productId, row);
+    }
+    const rows = [...grouped.values()];
+    const products = [...grouped.keys()];
     const invalidItems = rows.some(({ base, rules }) => !base?.amount || rules.some((item) => !isCompleteRule(item)));
 
     function change(next: Item[]) { setItems(next); setDirty(true); }
@@ -374,7 +383,13 @@ function PricingEditor({ initial, copy, permissions, onClose, onChanged }: {
                             children: <span style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{doc.Notes}</span> }] : []),
                     ]} />
                 </Card>
-                {editing && <Button type="primary" icon={<PlusOutlined />} disabled={busy || items.length >= 500} onClick={() => setItemDialog(null)}>افزودن کالا</Button>}
+                {editing && <Space wrap>
+                    <Button type="primary" icon={<PlusOutlined />} disabled={busy || items.length >= itemLimit} onClick={() => setItemDialog(null)}>افزودن کالا</Button>
+                    <Button icon={<UploadOutlined />} disabled={busy || dirty} onClick={() => setExcelOpen(true)}>ورود از اکسل</Button>
+                    <Button icon={<DownloadOutlined />} onClick={() => void downloadPricingExcelSample()
+                        .catch(() => setError('دریافت فایل نمونه انجام نشد.'))}>دریافت فایل نمونه اکسل</Button>
+                </Space>}
+                {editing && dirty && <span>برای ورود اکسل، تغییرات دستی را ذخیره کنید یا سند را دوباره باز کنید.</span>}
                 <Table rowKey="id" size="small" bordered pagination={false} tableLayout="fixed" scroll={{ x: 970 }}
                     columns={itemColumns} dataSource={rows} locale={{ emptyText: 'هنوز کالایی به سند اضافه نشده است.' }}
                     footer={() => 'تعداد کالا: ' + rows.length.toLocaleString('fa-IR')} />
@@ -400,12 +415,18 @@ function PricingEditor({ initial, copy, permissions, onClose, onChanged }: {
             }] : []),
         ]} />}
         {itemDialog !== undefined && <PricingItemDialog row={currentItem} excluded={products}
-            remaining={500 - items.length} onClose={() => setItemDialog(undefined)} onSave={saveItems} />}
+            remaining={itemLimit - items.length} onClose={() => setItemDialog(undefined)} onSave={saveItems} />}
         {currentRules && <PricingRulesDialog name={currentRules.product?.Name ?? ''} items={currentRules.rules}
             productId={currentRules.id} canAdd={editing && !!currentRules.base?.amount} editable={editing}
-            remaining={500 - items.length} onClose={() => setRulesFor(undefined)} onSave={(rules) => {
+            remaining={itemLimit - items.length} onClose={() => setRulesFor(undefined)} onSave={(rules) => {
                 change([...items.filter((item) => item.productId !== currentRules.id || item.priceType !== 'SALE_CONDITIONAL'), ...rules]);
                 setRulesFor(undefined);
+            }} />}
+        {excelOpen && doc && editing && !dirty && <PricingExcelImport<Detail>
+            api={api} url={url + '/' + doc.DocumentID} revision={doc.Revision} errorText={errorText}
+            onClose={() => setExcelOpen(false)} onImported={next => {
+                setDetail(next); setItems(editorItems(next)); setLabels(editorLabels(next)); setExcelOpen(false);
+                onChanged(); feedback.success('اقلام اکسل در پیش‌نویس ثبت شدند.');
             }} />}
         <Modal open={!!transition} centered title={transition === 'APPROVE' ? 'تأیید سند' : transition ? actions[transition] : undefined}
             okText="تأیید" cancelText="انصراف" confirmLoading={busy} okButtonProps={{ disabled: transition === 'CANCEL' && !transitionReason.trim() }}

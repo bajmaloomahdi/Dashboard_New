@@ -1,6 +1,6 @@
 import type { TableProps } from 'antd';
 import PreferenceTable from '../../Components/PreferenceTable';
-import { CreationDateFilter, CreationTimeFilter, creationDate, creationTime, emptyCreationFilters, provinceLabels, type RuleProvince } from './RuleDocumentCreation';
+import { DocumentAuditHeader, documentAuditColumns, emptyAuditFilters, provinceLabels, type DocumentAudit, type RuleProvince } from './RuleDocumentCreation';
 import OrderSimulator, { type RulePreview } from './OrderSimulator';
 import { DocumentFilterHeader, emptyDocumentFilters, type DocumentFilterOptions } from './DocumentFilterHeader';
 import { Head } from '@inertiajs/react';
@@ -46,7 +46,7 @@ function PersianDate({ value, onChange }: { value?: string; onChange?: (date: st
 type Choice = { value: number; label: string };
 type Model = { ModelID: number; ModelVersionID: number; Title: string; VersionNumber: number; Method: keyof typeof methods;
     Kind: keyof typeof kinds; Basis: string; IsActive: boolean; Tiers: { Threshold: number; DiscountValue: number }[] };
-type Document = { DocumentID: number; Description: string; StartsOn: string; EndsOn?: string; Notes?: string; Status: keyof typeof statuses; Priorities?: string | null; CreatedAt?: string | null };
+type Document = DocumentAudit & { DocumentID: number; Description: string; StartsOn: string; EndsOn?: string; Notes?: string; Status: keyof typeof statuses; Priorities?: string | null };
 type Rule = { RuleID: number; ModelVersionID: number; ModelTitle: string; VersionNumber: number; AppliesTo: keyof typeof places;
     RuleSuppliers?: RuleSupplier[]; RuleProvinces?: RuleProvince[]; RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
     BrandID?: number; PaymentMethod?: keyof typeof payments; MinQuantity?: number; MinAmount?: string | number; Priority: number; IsActive: boolean;
@@ -78,7 +78,7 @@ export default function Discounts({ permissions, canSimulate = false, canSearchP
     const [tab, setTab] = useState('documents');
     const [lookup, setLookup] = useState(empty);
     const [productSearch, setProductSearch] = useState('');
-    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], ...emptyDocumentFilters, ...emptyCreationFilters, sort: 'id', direction: 'descend' });
+    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], ...emptyDocumentFilters, ...emptyAuditFilters, sort: 'id', direction: 'descend' });
     const [filterOptions, setFilterOptions] = useState<DocumentFilterOptions>(emptyDocumentFilters);
     const [rulePriorities, setRulePriorities] = useState<string[]>([]);
     const [total, setTotal] = useState(0);
@@ -260,7 +260,7 @@ export default function Discounts({ permissions, canSimulate = false, canSearchP
                 <Space wrap style={{ marginBottom: 16 }}>
                     <Tag>{statuses[detail.document.Status]}</Tag>
                     {jalali(detail.document.StartsOn)} تا {jalali(detail.document.EndsOn)}
-                    <span>تاریخ ایجاد <bdi>{creationDate(detail.document.CreatedAt)}</bdi> · ساعت ایجاد <bdi>{creationTime(detail.document.CreatedAt)}</bdi></span>
+
                     {detail.document.Notes}
                     {canSimulate && detail.document.Status === 'DRAFT' && <Button onClick={() => setRulePreview({ kind: 'discount', document: detail.document.DocumentID })}>تست تمام قوانین برگه</Button>}
                     {draft && <><Button onClick={openHeader}>ویرایش سربرگ</Button><Button type="primary" onClick={() => openRule()}>افزودن قانون</Button></>}
@@ -271,6 +271,7 @@ export default function Discounts({ permissions, canSimulate = false, canSearchP
                         await api.post(path + '/status', { status: 'CANCELLED' }); await loadDocument(detail.document.DocumentID); refresh((n) => n + 1);
                     })}>ابطال بخشنامه</Button>}
                 </Space>
+                <DocumentAuditHeader document={detail.document} />
                 <Table rowKey="RuleID" size="small" scroll={{ x: 700 }} dataSource={detail.rules.filter((row) => !rulePriorities.length || rulePriorities.includes(String(row.Priority)))} columns={[
                     { title: 'مدل', render: (_, row) => row.ModelTitle + ' · نسخه ' + row.VersionNumber },
                     { title: 'محل اعمال', render: (_, row) => places[row.AppliesTo] },
@@ -291,24 +292,15 @@ export default function Discounts({ permissions, canSimulate = false, canSearchP
             </Card> : <Tabs activeKey={tab} onChange={(key) => { setTab(key); setProductSearch(''); }} items={[
                 { key: 'documents', label: 'بخشنامه‌ها', children: <Card>
                     <Space wrap>{can('EDIT') && <Button type="primary" onClick={openHeader}>بخشنامه جدید</Button>}
-                        <Button onClick={() => setQuery((old) => ({ ...old, page: 1, search: '', statuses: [], ...emptyDocumentFilters, ...emptyCreationFilters }))}>پاک‌کردن فیلترها</Button></Space>
-                    <PreferenceTable<Document> gridKey="commerce.discounts.documents" rowKey="DocumentID" size="small" dataSource={documents} scroll={{ x: 1030 }} onChange={onGridChange}
+                        <Button onClick={() => setQuery((old) => ({ ...old, page: 1, search: '', statuses: [], ...emptyDocumentFilters, ...emptyAuditFilters }))}>پاک‌کردن فیلترها</Button></Space>
+                    <PreferenceTable<Document> gridKey="commerce.discounts.documents" rowKey="DocumentID" size="small" dataSource={documents} scroll={{ x: 1830 }} onChange={onGridChange}
                         pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true }}
                         columns={[
                             { key: 'id', sorter: true, title: 'شماره بخشنامه', dataIndex: 'DocumentID', width: 110 },
                             { key: 'description', sorter: true, title: <FilterHeader label="شرح"><TextFilterInput value={query.search} onChange={(search) => setQuery((old) => ({ ...old, page: 1, search }))} /></FilterHeader>, dataIndex: 'Description' },
                             { key: 'date', sorter: true, title: documentFilter('startDates', 'تاریخ شروع'), dataIndex: 'StartsOn', render: jalali },
-                            {
-                            key: 'created', dataIndex: 'CreatedAt', width: 144, sorter: true,
-                            title: <CreationDateFilter value={query} onChange={value => setQuery(old => ({ ...old, ...value, page: 1 }))} />,
-                            render: value => <bdi>{creationDate(value)}</bdi>,
-                        },
-                        {
-                            key: 'createdTime', dataIndex: 'CreatedAt', width: 146, sorter: true,
-                            title: <CreationTimeFilter value={query.createdTime} onChange={createdTime => setQuery(old => ({ ...old, createdTime, page: 1 }))} />,
-                            render: value => <bdi>{creationTime(value)}</bdi>,
-                        },
-                        { key: 'EndsOn', sorter: false, title: documentFilter('endDates', 'تاریخ پایان'), dataIndex: 'EndsOn', render: jalali },
+                            ...documentAuditColumns<Document>(query, filters => setQuery(old => ({ ...old, ...filters, page: 1 }))),
+                            { key: 'EndsOn', sorter: false, title: documentFilter('endDates', 'تاریخ پایان'), dataIndex: 'EndsOn', render: jalali },
                             { key: 'Priorities', sorter: false, title: documentFilter('priorities', 'اولویت قوانین'), dataIndex: 'Priorities',
                                 render: (value: string | null) => value ? value.split(',').map((item) => money(item)).join('، ') : '—' },
                             { key: 'Status', sorter: false, title: <FilterHeader label="وضعیت"><MultiSelectFilterInput label="وضعیت" value={query.statuses} options={options(statuses)} onChange={(statuses) => setQuery((old) => ({ ...old, page: 1, statuses }))} /></FilterHeader>,

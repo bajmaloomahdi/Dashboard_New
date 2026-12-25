@@ -132,6 +132,26 @@ class GridColumnPreferencesTest extends TestCase
         ])->assertOk()->assertJsonPath('visibility.TitleName', false)->assertJsonPath('order', ['name', 'TitleName']);
     }
 
+    public function test_document_audit_columns_preserve_saved_width_and_visibility(): void
+    {
+        $this->signIn();
+        DB::shouldReceive('select')->with('EXEC sp_GetUserPermissions @UserID = ?', [41])
+            ->andReturn([(object) ['PermissionCode' => 'COMMERCE_DISCOUNT_VIEW'], (object) ['PermissionCode' => 'COMMERCE_GIFT_VIEW']]);
+        foreach (['commerce.discounts.documents', 'commerce.gifts.documents'] as $grid) {
+            DB::shouldReceive('selectOne')->once()
+                ->with('EXEC dbo.sp_UserGridColumnPreferences_Get ?, ?', [41, $grid])
+                ->andReturn((object) [
+                    'VisibilityJson' => '{"createdTime":{"visible":false,"width":200},"EndsOn":true,"id":true}',
+                    'SchemaVersion' => 3, 'VersionToken' => '0000000000000011',
+                ]);
+            $this->getJson('/grid-column-preferences/'.$grid)->assertOk()
+                ->assertJsonPath('order', ['createdTime', 'created', 'createdBy', 'approved', 'approvedTime', 'approvedBy', 'EndsOn', 'id'])
+                ->assertJsonPath('columns.approvedBy', 'تأییدکننده')
+                ->assertJsonPath('visibility.createdTime', false)->assertJsonPath('widths.createdTime', 200)
+                ->assertJsonPath('version', '0000000000000011');
+        }
+    }
+
     public function test_brand_list_grid_preferences_use_the_crm_permission_and_authenticated_owner(): void
     {
         $this->signIn();

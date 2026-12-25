@@ -201,6 +201,9 @@ Route::middleware('auth')->group(function () {
         Route::post('/preview', 'preview');
         Route::post('/', 'save');
         Route::get('/{document}', 'show')->whereNumber('document');
+        Route::get('/{document}/import-suppliers', 'importSuppliers')->whereNumber('document');
+        Route::post('/{document}/import-preview', 'previewImport')->whereNumber('document');
+        Route::post('/{document}/import', 'commitImport')->whereNumber('document');
         Route::put('/{document}', 'save')->whereNumber('document');
         Route::post('/{document}/status', 'status')->whereNumber('document');
     });

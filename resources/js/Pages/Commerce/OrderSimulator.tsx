@@ -1,5 +1,6 @@
 import { Head } from '@inertiajs/react';
 import { toBool } from '../../Utils/bool';
+import { giftPurchaseQuantityLabel } from '../../Utils/giftTierQuantity';
 import { CalculatorOutlined, PlusOutlined, ShoppingCartOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Select, Space, Tabs, Tag } from 'antd';
 import Table from '../../Components/GridTable';
@@ -42,7 +43,7 @@ type Discount = { RuleID: number; DocumentID: number; ModelVersionID: number; Ti
 type Allocation = { RuleID: number; LineID: number; LineBasis: string; AllocatedRial: string | null };
 type GiftParticipation = { RuleID: number; ProductID: number; PurchaseQuantity: string };
 export type RulePreview = { kind: 'gift' | 'discount'; document: number; rule?: number };
-type RuleEvaluation = { Outcome: string; MatchedQuantity?: string; MatchedAmount?: string; RequiredQuantity?: string; RequiredAmount?: string; TierID?: number; Threshold?: string; DefinedValue?: string; GiftProductID?: number };
+type RuleEvaluation = { Outcome: string; MatchedQuantity?: string; MatchedAmount?: string; RequiredQuantity?: string; RequiredAmount?: string; TierID?: number; Threshold?: string; MaxThreshold?: string; DefinedValue?: string; GiftProductID?: number };
 type RuleDiagnostic = {
     RuleID: number; DocumentID: number; Priority: number; ModelTitle: string; VersionNumber: number; HeaderEligible: boolean;
     ActiveOK: boolean; DateOK: boolean; PaymentOK: boolean; BrandScopeOK: boolean; CustomerTypeOK: boolean; CustomerActivityOK: boolean;
@@ -107,7 +108,7 @@ type ConditionKind = 'price' | 'gift' | 'discount';
 type ConditionData = {
     document: { Description?: string; StartsOn?: string; EndsOn?: string; EffectiveFrom?: string; EffectiveTo?: string };
     model?: { Title: string; VersionNumber: number; Method: string; Basis?: string; Kind?: string;
-        Tiers: { MinQuantity?: string; GiftQuantity?: string; Threshold?: string; DiscountValue?: string }[] };
+        Tiers: { MinQuantity?: string; MaxQuantity?: string | number | null; GiftQuantity?: string; Threshold?: string; DiscountValue?: string }[] };
     rule: {
         Scope?: 'SINGLE' | 'BASKET' | 'GROUP'; AppliesTo?: 'LINE' | 'ORDER'; Priority?: number; PaymentMethod?: string;
         BrandID?: number; CategoryName?: string; PurchaseUnit?: string; GiftProductName?: string; GiftUnit?: string;
@@ -448,6 +449,7 @@ export default function OrderSimulator({ checkoutDate, preview }: { checkoutDate
 const outcomeLabels: Record<string, string> = {
     APPLIED: 'قانون اعمال شد', NO_MATCH: 'هیچ قلم مشمول تمام شروط نیست', NO_REMAINING_MATCH: 'قلم مشمول باقی نمانده است؛ شروط و اولویت قوانین را بررسی کنید',
     PRIORITY: 'قانون با اولویت بالاتر اقلام را مصرف کرده است', BELOW_TIER: 'حد نصاب پله محقق نشده است', MIN_QUANTITY: 'حداقل تعداد محقق نشده است',
+    OUTSIDE_TIER_RANGES: 'تعداد خرید خارج از بازه‌های تعریف‌شده است',
     MIN_AMOUNT: 'حداقل مبلغ محقق نشده است', ZERO_BASE: 'مبنای محاسبه صفر است', ZERO_DISCOUNT: 'تخفیف محاسبه‌شده صفر است', PACKAGING_UNAVAILABLE: 'بسته‌بندی خرید یا جایزه معتبر نیست',
 };
 
@@ -475,7 +477,9 @@ function RuleDiagnostics({ calculation, preview }: { calculation: Calculation; p
                 { key: 'base', label: 'مبلغ مشمول (ریال)', children: amount(evaluation.MatchedAmount) },
                 { key: 'minQty', label: 'حداقل تعداد (عدد)', children: amount(evaluation.RequiredQuantity ?? rule.RequiredQuantity) },
                 { key: 'minAmount', label: 'حداقل مبلغ (ریال)', children: amount(evaluation.RequiredAmount ?? rule.RequiredAmount) },
-                { key: 'tier', label: 'پله اعمال‌شده', children: evaluation.TierID ? number.format(evaluation.TierID) + ' · آستانه ' + amount(evaluation.Threshold) : '—' },
+                { key: 'tier', label: 'پله اعمال‌شده', children: evaluation.TierID ? number.format(evaluation.TierID) + ' · ' + (evaluation.MaxThreshold != null
+                    ? giftPurchaseQuantityLabel(evaluation.Threshold, evaluation.MaxThreshold, 'TIERED') + ' عدد'
+                    : 'آستانه ' + amount(evaluation.Threshold)) : '—' },
             ]} />)}
             {calculation.discounts.filter(row => preview.kind === 'discount' && row.RuleID === rule.RuleID).map(row => <Tag key={row.RuleID} color="green">{row.Kind === 'PERCENT' ? decimal.format(Number(row.DefinedValue)) + '٪ · ' : ''}{amount(row.DiscountRial)} ریال تخفیف</Tag>)}
             {calculation.awards.filter(row => preview.kind === 'gift' && row.RuleID === rule.RuleID).map(row => <Tag key={row.GiftProductID} color="green">{row.GiftProductName} · {amount(row.GiftQuantity)} {row.GiftUnit}</Tag>)}
@@ -645,7 +649,7 @@ function ConditionModal({ kind, document, rule, close }: { kind: ConditionKind; 
             const methods: Record<string, string> = { FIXED: 'ثابت', PER_UNIT: 'به‌ازای واحد', TIERED: 'پلکانی', MULTIPLE: 'ضریبی' };
             fields.push(['مدل و نسخه', model.Title + ' · ' + model.VersionNumber], ['روش محاسبه', methods[model.Method]]);
             fields.push(['پله‌ها و نسبت‌ها', model.Tiers.map((tier) => kind === 'gift'
-                ? amount(tier.MinQuantity) + ' خرید ← ' + amount(tier.GiftQuantity) + ' جایزه'
+                ? giftPurchaseQuantityLabel(tier.MinQuantity, tier.MaxQuantity, model.Method) + ' خرید ← ' + amount(tier.GiftQuantity) + ' جایزه'
                 : amount(tier.Threshold) + (model.Basis === 'AMOUNT' ? ' ریال' : ' عدد') + ' ← ' +
                     (model.Kind === 'PERCENT' ? decimal.format(Number(tier.DiscountValue)) + '٪' : amount(String(tier.DiscountValue).split('.')[0]) + ' ریال')).join('، ')]);
         }

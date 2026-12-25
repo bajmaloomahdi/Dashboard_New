@@ -79,15 +79,29 @@ class DiscountController
             'createdFrom' => 'nullable|date_format:Y-m-d',
             'createdThrough' => 'nullable|date_format:Y-m-d'.($request->filled('createdFrom') ? '|after_or_equal:createdFrom' : ''),
             'createdTime' => 'nullable|date_format:H:i:s',
-            'sort' => 'sometimes|in:id,description,date,created,createdTime', 'direction' => 'sometimes|in:ascend,descend',
+            'createdBySearch' => 'nullable|string|max:200',
+            'approvedFrom' => 'nullable|date_format:Y-m-d',
+            'approvedThrough' => 'nullable|date_format:Y-m-d'.($request->filled('approvedFrom') ? '|after_or_equal:approvedFrom' : ''),
+            'approvedTime' => 'nullable|date_format:H:i:s',
+            'approvedBySearch' => 'nullable|string|max:200',
+            'sort' => 'sometimes|in:id,description,date,created,createdTime,createdBy,approved,approvedTime,approvedBy',
+            'direction' => 'sometimes|in:ascend,descend',
         ]);
+
+        $auditFilters = [];
+        foreach (['createdFrom', 'createdThrough', 'createdTime', 'createdBySearch',
+            'approvedFrom', 'approvedThrough', 'approvedTime', 'approvedBySearch'] as $index => $key) {
+            if (isset($data[$key])) {
+                $auditFilters = array_pad($auditFilters, $index, null);
+                $auditFilters[] = $data[$key];
+            }
+        }
 
         return $this->call($request, 'GetCommerceDiscountDocuments', [
             $data['page'] ?? 1, $data['size'] ?? 20, $data['search'] ?? null, $this->json($data['statuses'] ?? []),
             $data['sort'] ?? 'id', (int) (($data['direction'] ?? 'descend') === 'descend'),
             $this->json($data['priorities'] ?? []), $this->json($data['endDates'] ?? []), $this->json($data['startDates'] ?? []),
-            ...((isset($data['createdFrom']) || isset($data['createdThrough']) || isset($data['createdTime']))
-                ? [$data['createdFrom'] ?? null, $data['createdThrough'] ?? null, $data['createdTime'] ?? null] : []),
+            ...$auditFilters,
         ], fn ($sets) => [
             'items' => $sets[0], 'total' => (int) $sets[1][0]->Total,
             'priorities' => array_column($sets[2], 'Priority'),

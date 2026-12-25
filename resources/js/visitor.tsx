@@ -8,6 +8,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import { createRoot } from 'react-dom/client';
 import type { DateObject } from 'react-multi-date-picker';
 import { messageRequestId } from './Utils/messageRequestId';
+import { giftPurchaseQuantityLabel } from './Utils/giftTierQuantity';
 import { OrderBreakdown, payableForAllBrands, type OrderCalculation as Result } from './Visitor/OrderBreakdown';
 import { captureInstallPrompt } from './Visitor/installPrompt';
 import { queueQuote } from './Visitor/quoteTiming';
@@ -45,7 +46,7 @@ type HomeCatalog = Pick<Catalog, 'brands' | 'categories'> & Record<'initial' | '
 type OfferTerms = { RuleID: number; PaymentMethod?: 'CASH' | 'NON_CASH'; RestrictedCustomer: boolean };
 type ProductOffers = {
     gifts: (OfferTerms & { Scope: string; Method: string; PurchaseUnit: string; GiftUnit: string; GiftProduct: string;
-        Tiers: { MinQuantity: number; GiftQuantity: number }[] })[];
+        Tiers: { MinQuantity: number; GiftQuantity: number; MaxQuantity?: number | null }[] })[];
     discounts: (OfferTerms & { AppliesTo: string; Method: string; Kind: string; Basis: string; MinAmount?: string; MinQuantity?: string;
         Tiers: { Threshold: string; DiscountValue: string }[] })[];
 };
@@ -125,7 +126,13 @@ function useRead<T>(path: string | null, params: object = {}, delay = 0, paused 
 }
 
 function Logo() {
-    return <span className="v-logo"><img src="/visitor-assets/raga-192.png" alt="" /><span>{appName}</span></span>;
+    return <span className="v-logo">
+        <img src="/visitor-assets/raga-192.png" alt="" />
+        <span className="v-logo-copy">
+            <span>{appName}</span>
+            <span className="v-logo-slogan">تخصص - تعهد - آرامش - امنیت</span>
+        </span>
+    </span>;
 }
 function VisitorInstall() {
     const status = useSyncExternalStore(visitorInstall.subscribe, visitorInstall.snapshot);
@@ -224,7 +231,7 @@ function ProductOfferDetails({ product, scope }: { product: number; scope: (Oper
             <h4>{gift.Scope === 'BASKET' ? 'جایزهٔ خرید سبد' : 'جایزهٔ خرید'}</h4>
             <OfferConditions offer={gift} />
             <ul>{gift.Tiers.map(tier => <li key={tier.MinQuantity}>
-                {gift.Method === 'MULTIPLE' ? 'به‌ازای هر' : 'با خرید حداقل'} {digits.format(tier.MinQuantity)} {gift.PurchaseUnit}،
+                {giftPurchaseQuantityLabel(tier.MinQuantity, tier.MaxQuantity, gift.Method)} {gift.PurchaseUnit}،
                 {' '}{digits.format(tier.GiftQuantity)} {gift.GiftUnit} {gift.GiftProduct} جایزه
             </li>)}</ul>
         </section>)}

@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Commerce;
 
 use App\Services\RequestPermissions;
 
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -13,6 +15,8 @@ use Inertia\Inertia;
 class PricingController
 {
     private const STATUSES = 'DRAFT,PENDING_APPROVAL,APPROVED,CANCELLED';
+
+    private const ITEM_LIMIT = 2500;
 
     public function page(Request $request)
     {
@@ -57,6 +61,93 @@ class PricingController
         return $this->detail($this->actor($request), $document);
     }
 
+    public function importSuppliers(Request $request, int $document): array
+    {
+        $actor = $this->actor($request);
+        $data = $request->validate(['search' => 'nullable|string|max:150']);
+        [$suppliers, $suggested] = $this->sql(fn () => DB::selectResultSets(
+            'EXEC dbo.sp_GetCommercePricingLookups @Actor=?,@Search=?,@SuppliersOnly=1,@DocumentID=?',
+            [$actor, $data['search'] ?? null, $document],
+        ));
+
+        return ['suppliers' => $suppliers, 'suggestedSupplierId' => $suggested[0]->SuggestedSupplierID];
+    }
+
+    public function previewImport(Request $request, int $document): array
+    {
+        $actor = $this->actor($request);
+        $data = $request->validate([
+            'supplierId' => 'required|integer|between:1,2147483647',
+            'revision' => 'required|regex:/\A[0-9a-fA-F]{16}\z/',
+            'rows' => 'required|list|min:1|max:1000',
+            'rows.*' => 'required|array:row,code,sale,consumer',
+            'rows.*.row' => 'required|integer|between:2,1048576|distinct',
+            'rows.*.code' => 'nullable|string|max:80',
+            'rows.*.sale' => 'nullable|string|max:19',
+            'rows.*.consumer' => 'nullable|string|max:19',
+        ]);
+        $rows = $data['rows'];
+        $supplier = (int) $data['supplierId'];
+        [$summary, $checked] = $this->sql(fn () => DB::selectResultSets(
+            'EXEC dbo.sp_ImportCommercePricingDocumentItems ?,?,?,?,?,0',
+            [$actor, $document, $data['revision'], $supplier, json_encode($rows, JSON_THROW_ON_ERROR)],
+        ));
+        $result = $summary[0];
+        $issues = [];
+        $byRow = array_column($checked, null, 'ExcelRow');
+        foreach ($rows as &$row) {
+            $check = $byRow[$row['row']];
+            if ($check->ErrorCode !== null) {
+                $issues[] = ['row' => (int) $row['row'], 'code' => $check->ProductCode, 'reason' => match ($check->ErrorCode) {
+                    'INVALID_CODE' => 'کد کالا خالی یا نامعتبر است.',
+                    'INVALID_SALE' => 'قیمت فروش باید مبلغ صحیح و معتبر به ریال باشد.',
+                    'INVALID_CONSUMER' => 'قیمت مصرف‌کننده باید مبلغ صحیح و معتبر به ریال باشد.',
+                    'DUPLICATE_CODE' => 'کد کالا در فایل تکراری است.',
+                    'NOT_IN_SUPPLIER' => 'این کد در کالاهای تأمین‌کنندهٔ انتخاب‌شده یافت نشد.',
+                    'AMBIGUOUS_CODE' => 'این کد پس از یکسان‌سازی ارقام با بیش از یک کالا تطابق دارد.',
+                    'INACTIVE_PRODUCT' => 'کالا غیرفعال است.',
+                    default => 'اطلاعات کالا تغییر کرده است.',
+                }];
+            } else {
+                $row['expectedProductId'] = (int) $check->ProductID;
+            }
+        }
+        unset($row);
+        $capacityExceeded = (bool) (int) $result->CapacityExceeded;
+        $token = !$issues && !$capacityExceeded ? Crypt::encryptString(json_encode([
+            'purpose' => 'pricing-excel-import', 'actor' => $actor, 'document' => $document,
+            'supplier' => $supplier, 'revision' => $data['revision'], 'rows' => $rows,
+            'until' => now()->addMinutes(15)->timestamp,
+        ], JSON_THROW_ON_ERROR)) : null;
+
+        return [
+            'total' => (int) $result->TotalRows, 'valid' => (int) $result->ValidRows, 'invalid' => (int) $result->InvalidRows,
+            'newProducts' => (int) $result->NewProducts, 'updatedProducts' => (int) $result->UpdatedProducts,
+            'capacityExceeded' => $capacityExceeded, 'issues' => $issues, 'token' => $token,
+        ];
+    }
+
+    public function commitImport(Request $request, int $document): array
+    {
+        $actor = $this->actor($request);
+        $data = $request->validate(['token' => 'required|string|max:2000000']);
+        try {
+            $preview = json_decode(Crypt::decryptString($data['token']), true, flags: JSON_THROW_ON_ERROR);
+        } catch (DecryptException | \JsonException) {
+            $preview = null;
+        }
+        if (!is_array($preview) || ($preview['purpose'] ?? null) !== 'pricing-excel-import'
+            || $preview['actor'] !== $actor || $preview['document'] !== $document || $preview['until'] <= now()->timestamp) {
+            throw ValidationException::withMessages(['pricing' => 'پیش‌نمایش نامعتبر یا منقضی است. فایل را دوباره بررسی کنید.']);
+        }
+
+        $this->sql(fn () => DB::selectOne('EXEC dbo.sp_ImportCommercePricingDocumentItems ?,?,?,?,?,1', [
+            $actor, $document, $preview['revision'], $preview['supplier'], json_encode($preview['rows'], JSON_THROW_ON_ERROR),
+        ]));
+
+        return $this->detail($actor, $document);
+    }
+
     public function save(Request $request, ?int $document = null): array
     {
         $actor = $this->actor($request);
@@ -67,7 +158,7 @@ class PricingController
             'effectiveTo' => 'nullable|date_format:Y-m-d|after_or_equal:effectiveFrom',
             'description' => 'required|string|max:1000', 'reason' => 'nullable|string|max:1000',
             'notes' => 'sometimes|nullable|string|max:1000',
-            'items' => 'present|list|max:500',
+            'items' => 'present|list|max:'.self::ITEM_LIMIT,
             'items.*' => 'required|array:productId,priceType,amount,ruleType,quantityOperator,minQuantity,description,customerTypes',
             'items.*.productId' => 'required|integer|min:1',
             'items.*.priceType' => 'required|in:SALE_BASE,SALE_CONDITIONAL,CONSUMER',
@@ -171,6 +262,8 @@ class PricingController
                 51213 => 'سند تغییر کرده یا این عملیات در وضعیت فعلی مجاز نیست. سند را دوباره باز کنید.',
                 51214 => 'شرط‌های هم‌اولویت یا سند تأییدشدهٔ هم‌تاریخ برای همین کالا وجود دارد.',
                 51215, 8115 => 'مقدار محاسبه‌شده از محدودهٔ مجاز بیشتر است.',
+                51216 => 'تعداد اقلام قیمت سند پس از ورود از سقف ۲۵۰۰ بیشتر می‌شود.',
+                51217 => 'اعتبار کالاها پس از پیش‌نمایش تغییر کرده است. فایل را دوباره بررسی کنید.',
                 default => throw $error,
             };
             throw ValidationException::withMessages(['pricing' => $message]);

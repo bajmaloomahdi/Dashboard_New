@@ -1,13 +1,14 @@
 import { Head, Link } from '@inertiajs/react';
 import { Image, Tag } from 'antd';
 import { useState } from 'react';
+import { giftPurchaseQuantityLabel } from '../../Utils/giftTierQuantity';
 import ShopLayout, { AddToCart, digits, ProductPhoto, type Product as ShopProduct } from './ShopLayout';
 
 type Offer = { RuleID: number; PaymentMethod?: 'CASH' | 'NON_CASH'; RestrictedCustomer: boolean };
 type Gift = Offer & {
     Scope: 'SINGLE' | 'BASKET' | 'GROUP'; Method: 'TIERED' | 'MULTIPLE';
     PurchaseUnit: string; GiftUnit: string; GiftProduct: string;
-    Tiers: { MinQuantity: number; GiftQuantity: number }[];
+    Tiers: { MinQuantity: number; GiftQuantity: number; MaxQuantity?: number | null }[];
 };
 type Discount = Offer & {
     AppliesTo: 'LINE' | 'ORDER'; Method: 'FIXED' | 'PER_UNIT' | 'TIERED' | 'MULTIPLE';
@@ -77,7 +78,7 @@ export default function Product({ product, gifts = [], discounts = [] }: { produ
                             <strong>{gift.Scope === 'BASKET' ? 'جایزه خرید سبد' : 'جایزه خرید'}</strong>
                             <div>{terms(gift)}</div>
                             <ul>{gift.Tiers.map((tier) => <li key={tier.MinQuantity}>
-                                {gift.Method === 'MULTIPLE' ? 'به‌ازای هر' : 'با خرید حداقل'} {number(tier.MinQuantity)} {gift.PurchaseUnit}، {number(tier.GiftQuantity)} {gift.GiftUnit} {gift.GiftProduct} جایزه
+                                {giftPurchaseQuantityLabel(tier.MinQuantity, tier.MaxQuantity, gift.Method)} {gift.PurchaseUnit}، {number(tier.GiftQuantity)} {gift.GiftUnit} {gift.GiftProduct} جایزه
                             </li>)}</ul>
                         </article>)}
                         {discounts.map((discount) => <article className="shop-detail-offer" key={'discount-' + discount.RuleID}>

@@ -1,5 +1,5 @@
 import PreferenceTable from '../../Components/PreferenceTable';
-import { CreationDateFilter, CreationTimeFilter, creationDate, creationTime, emptyCreationFilters, provinceLabels, type RuleProvince } from './RuleDocumentCreation';
+import { DocumentAuditHeader, documentAuditColumns, emptyAuditFilters, provinceLabels, type DocumentAudit, type RuleProvince } from './RuleDocumentCreation';
 import OrderSimulator, { type RulePreview } from './OrderSimulator';
 import { DocumentFilterHeader, emptyDocumentFilters, type DocumentFilterOptions } from './DocumentFilterHeader';
 import { GiftOutlined, PlusOutlined } from '@ant-design/icons';
@@ -16,7 +16,8 @@ import persianFa from 'react-date-object/locales/persian_fa';
 import { FilterHeader, MultiSelectFilterInput, TextFilterInput, filterHeaderCss } from '../../Components/Crm/tableFilters';
 import PageHeader from '../../Components/PageHeader';
 import MainLayout from '../../Layouts/MainLayout';
-import { dateToGregorianISO, gregorianToJalaliDisplay } from '../../Utils/jalali';
+import { dateToGregorianISO, gregorianToJalaliDisplay, toEnglishDigits } from '../../Utils/jalali';
+import { giftPurchaseQuantityLabel } from '../../Utils/giftTierQuantity';
 import { toBool } from '../../Utils/bool';
 import { useRuleEditorGuard } from './useRuleEditorGuard';
 import SupplierRuleSelect, { supplierSelectionForSave, type RuleSupplier } from './SupplierRuleSelect';
@@ -31,8 +32,8 @@ type Status = keyof typeof statuses;
 type Method = keyof typeof methods;
 type Option = { value: number; label: string };
 type Model = { ModelID: number; Title: string; IsActive: boolean; ModelVersionID: number; VersionNumber: number; Method: Method;
-    Tiers: { MinQuantity: number; GiftQuantity: number }[] };
-type GiftDocument = { DocumentID: number; Description: string; StartsOn: string; EndsOn: string | null; Notes?: string; Status: Status; Priorities?: string | null; CreatedAt?: string | null };
+    Tiers: { MinQuantity: number; GiftQuantity: number; MaxQuantity?: number | null }[] };
+type GiftDocument = DocumentAudit & { DocumentID: number; Description: string; StartsOn: string; EndsOn: string | null; Notes?: string; Status: Status; Priorities?: string | null };
 type Rule = { RuleID: number; ModelVersionID: number; ModelTitle: string; VersionNumber: number; Scope: 'SINGLE' | 'BASKET' | 'GROUP'; ProductCategoryID?: number; CategoryName?: string;
     RuleSuppliers?: RuleSupplier[]; RuleProvinces?: RuleProvince[]; RuleBrands: { BrandID: number; Name: string }[]; RuleCategories: { ProductCategoryID: number; DisplayName: string }[];
     PaymentMethod?: string; BrandID?: number; PurchaseUnitID: number; GiftProductID: number | null; GiftProductName: string; GiftUnitID: number;
@@ -48,12 +49,26 @@ type Lookups = {
     units: { ProductID: number; PackagingTypeID: number; Name: string; IsBase: boolean }[];
 };
 type HeaderInput = { description: string; startsOn: string; endsOn?: string; notes?: string };
-type ModelInput = { model?: number; title: string; method: Method; tiers: { min: number; gift: number }[] };
+type ModelTierInput = { min: number; max?: number | null; gift: number };
+type ModelInput = { model?: number; title: string; method: Method; tiers: ModelTierInput[] };
 type RuleInput = { version?: number; scope: 'SINGLE' | 'BASKET'; brands?: number[]; categories?: number[]; suppliers?: number[]; provinces?: number[]; payment?: string; giftSource?: 'SAME' | 'FIXED'; products: Option[]; giftProduct?: Option;
     purchaseUnit?: number; giftUnit?: number; priority: number; active: boolean; types: number[]; activities: number[] };
 const emptyLookups: Lookups = { products: [], categories: [], brands: [], types: [], activities: [], units: [] };
 const required = [{ required: true, message: 'این فیلد الزامی است.' }];
 const number = new Intl.NumberFormat('fa-IR');
+const maxQuantity = 2147483647;
+const quantityRules = [...required, {
+    validator: (_: unknown, value: number | null | undefined) => value == null
+        || (Number.isInteger(value) && value >= 1 && value <= maxQuantity)
+        ? Promise.resolve() : Promise.reject(new Error('یک عدد صحیح مثبت در محدوده مجاز وارد کنید.')),
+}];
+const tierQuantityInput = {
+    formatter: (value: number | string | undefined, info: { userTyping: boolean; input: string }) =>
+        info.userTyping ? info.input : value == null || value === '' ? '' : number.format(Number(value)),
+    parser: (value: string | undefined) => toEnglishDigits(value ?? '').replace(/[,٬\s]/g, '').replace('٫', '.'),
+};
+const tierSummary = (tier: Model['Tiers'][number], method: Method) =>
+    giftPurchaseQuantityLabel(tier.MinQuantity, tier.MaxQuantity, method) + ' خرید ← ' + number.format(tier.GiftQuantity) + ' جایزه';
 const dateLabel = (value?: string | null) => value ? gregorianToJalaliDisplay(value.slice(0, 10)) : '—';
 
 function errorText(error: unknown) {
@@ -94,7 +109,7 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
     const [editor, setEditor] = useState<'header' | 'model' | 'rule'>();
     const [ruleId, setRuleId] = useState<number>();
     const [savedSuppliers, setSavedSuppliers] = useState<RuleSupplier[]>([]);
-    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], ...emptyDocumentFilters, ...emptyCreationFilters, sort: 'id', direction: 'descend' });
+    const [query, setQuery] = useState({ page: 1, size: 20, search: '', statuses: [] as string[], ...emptyDocumentFilters, ...emptyAuditFilters, sort: 'id', direction: 'descend' });
     const [filterOptions, setFilterOptions] = useState<DocumentFilterOptions>(emptyDocumentFilters);
     const [rulePriorities, setRulePriorities] = useState<string[]>([]);
     const [total, setTotal] = useState(0);
@@ -215,7 +230,7 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
     function openModel(selected?: Model) {
         guard.reset(); model.resetFields();
         model.setFieldsValue({ model: selected?.ModelID, title: selected?.Title, method: selected?.Method ?? 'TIERED',
-            tiers: selected?.Tiers.map((tier) => ({ min: tier.MinQuantity, gift: tier.GiftQuantity })) ?? [{ min: 1, gift: 1 }] });
+            tiers: selected?.Tiers.map((tier) => ({ min: tier.MinQuantity, max: tier.MaxQuantity ?? null, gift: tier.GiftQuantity })) ?? [{ min: 1, gift: 1 }] });
         setEditor('model');
     }
 
@@ -242,7 +257,7 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
             ['کالای جایزه', row.GiftProductName],
             ['بسته‌بندی جایزه', row.GiftUnit],
             ['روش مدل', modelVersion ? methods[modelVersion.Method] : '—'],
-            ['پله‌ها و نسبت‌ها', modelVersion?.Tiers.map((tier) => identifier(tier.MinQuantity) + ' خرید ← ' + identifier(tier.GiftQuantity) + ' جایزه').join('، ') ?? '—'],
+            ['پله‌ها و نسبت‌ها', modelVersion?.Tiers.map((tier) => tierSummary(tier, modelVersion.Method)).join('، ') ?? '—'],
         ];
         modal.info({
             centered: true, width: 690, title: 'جزئیات شرایط قانون', okText: 'بستن',
@@ -304,7 +319,7 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
                     <strong>{detail.document.Description}</strong>
                     <Tag>{statuses[detail.document.Status]}</Tag>
                     <span>{dateLabel(detail.document.StartsOn)} تا {dateLabel(detail.document.EndsOn)}</span>
-                    <span>تاریخ ایجاد <bdi>{creationDate(detail.document.CreatedAt)}</bdi> · ساعت ایجاد <bdi>{creationTime(detail.document.CreatedAt)}</bdi></span>
+
                     {detail.document.Notes && <span>{detail.document.Notes}</span>}
                     {draft && <Button disabled={busy} onClick={() => openHeader(detail.document)}>ویرایش سربرگ</Button>}
                 </Space>
@@ -324,6 +339,7 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
                             }),
                         })}>{status === 'APPROVED' ? 'تأیید بخشنامه' : 'ابطال بخشنامه'}</Button>)}
                 </Space></div>
+                <DocumentAuditHeader document={detail.document} />
                 <Table rowKey="RuleID" size="small" scroll={{ x: 760 }} dataSource={detail.rules.filter((row) => !rulePriorities.length || rulePriorities.includes(String(row.Priority)))} columns={[
                     { title: 'مدل', render: (_, row) => row.ModelTitle + ' · نسخهٔ ' + number.format(row.VersionNumber) },
                     { title: 'خرید', render: (_, row) => (row.RuleCategories?.map((item) => item.DisplayName).join('، ') || row.CategoryName || row.Products.map((item) => item.Name).join('، ')) + ' · ' + row.PurchaseUnit },
@@ -350,22 +366,13 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
             </Card> : <Tabs items={[
                 { key: 'documents', label: 'بخشنامه‌ها', children: <Card>
                     {canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={() => openHeader()}>بخشنامه جدید</Button>}
-                    <PreferenceTable<GiftDocument> gridKey="commerce.gifts.documents" rowKey="DocumentID" size="small" loading={loading} scroll={{ x: 1030 }} dataSource={documents} onChange={onGridChange}
+                    <PreferenceTable<GiftDocument> gridKey="commerce.gifts.documents" rowKey="DocumentID" size="small" loading={loading} scroll={{ x: 1830 }} dataSource={documents} onChange={onGridChange}
                         pagination={{ current: query.page, pageSize: query.size, total, showSizeChanger: true }} columns={[
                         { key: 'row', title: 'ردیف', width: 65, render: (_, __, index) => number.format((query.page - 1) * query.size + index + 1) },
                         { key: 'id', sorter: true, title: 'شماره بخشنامه', dataIndex: 'DocumentID', width: 110 },
                             { key: 'description', title: <FilterHeader label="شرح"><TextFilterInput value={query.search} onChange={(search) => setQuery((old) => ({ ...old, search: search.slice(0, 200), page: 1 }))} /></FilterHeader>, dataIndex: 'Description', sorter: true },
                         { key: 'date', title: documentFilter('startDates', 'تاریخ شروع'), dataIndex: 'StartsOn', render: dateLabel, sorter: true },
-                        {
-                            key: 'created', dataIndex: 'CreatedAt', width: 144, sorter: true,
-                            title: <CreationDateFilter value={query} onChange={value => setQuery(old => ({ ...old, ...value, page: 1 }))} />,
-                            render: value => <bdi>{creationDate(value)}</bdi>,
-                        },
-                        {
-                            key: 'createdTime', dataIndex: 'CreatedAt', width: 146, sorter: true,
-                            title: <CreationTimeFilter value={query.createdTime} onChange={createdTime => setQuery(old => ({ ...old, createdTime, page: 1 }))} />,
-                            render: value => <bdi>{creationTime(value)}</bdi>,
-                        },
+                        ...documentAuditColumns<GiftDocument>(query, filters => setQuery(old => ({ ...old, ...filters, page: 1 }))),
                         { key: 'EndsOn', sorter: false, title: documentFilter('endDates', 'تاریخ پایان'), dataIndex: 'EndsOn', render: dateLabel },
                         { key: 'Priorities', sorter: false, title: documentFilter('priorities', 'اولویت قوانین'), dataIndex: 'Priorities',
                             render: (value: string | null) => value ? value.split(',').map((item) => number.format(Number(item))).join('، ') : '—' },
@@ -374,7 +381,7 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
                             render: (status: Status) => <Tag>{statuses[status]}</Tag> },
                         { key: 'actions', title: 'عملیات', render: (_, row) => <Button size="small" disabled={busy} onClick={() => void run(() => loadDocument(row.DocumentID))}>باز کردن</Button> },
                     ]} />
-                    <Button disabled={!query.search && !query.statuses.length && !query.priorities.length && !query.endDates.length && !query.startDates.length && !query.createdFrom && !query.createdThrough && !query.createdTime} onClick={() => setQuery((old) => ({ ...old, search: '', statuses: [], ...emptyDocumentFilters, ...emptyCreationFilters, page: 1 }))}>پاک‌کردن فیلترهای جدول</Button>
+                    <Button disabled={!query.search && !query.statuses.length && !query.priorities.length && !query.endDates.length && !query.startDates.length && !Object.keys(emptyAuditFilters).some(key => query[key as keyof typeof emptyAuditFilters])} onClick={() => setQuery((old) => ({ ...old, search: '', statuses: [], ...emptyDocumentFilters, ...emptyAuditFilters, page: 1 }))}>پاک‌کردن فیلترهای جدول</Button>
                 </Card> },
                 { key: 'preview', label: 'تست جایزه', children: <GiftPreview canSearchParties={canSearchParties} /> },
                 { key: 'models', label: 'مدل‌های جایزه', children: <Card>
@@ -383,7 +390,7 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
                         { title: 'عنوان', dataIndex: 'Title' },
                         { title: 'نسخه', dataIndex: 'VersionNumber', render: (value) => number.format(value) },
                         { title: 'روش', dataIndex: 'Method', render: (value: Method) => methods[value] },
-                        { title: 'نسبت‌ها و پله‌ها', render: (_, row) => row.Tiers.map((item) => number.format(item.MinQuantity) + ' ← ' + number.format(item.GiftQuantity)).join('، ') },
+                        { title: 'نسبت‌ها و پله‌ها', render: (_, row) => row.Tiers.map((item) => tierSummary(item, row.Method)).join('، ') },
                         { title: 'وضعیت', render: (_, row) => toBool(row.IsActive) ? 'فعال' : 'غیرفعال' },
                         { title: 'عملیات', render: (_, row) => canEdit && <Space wrap>
                             <Button size="small" disabled={busy || !toBool(row.IsActive)} onClick={() => openModel(row)}>نسخه جدید</Button>
@@ -411,7 +418,10 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
             <Modal open={editor === 'model'} title="مدل جایزه" centered okText="ذخیره نسخه" cancelText="انصراف"
                 confirmLoading={busy} onOk={() => model.submit()} mask={{ closable: false }} keyboard={false} onCancel={() => void guard.requestClose()}>
                 <Form form={model} layout="vertical" onValuesChange={guard.markChanged} onFinish={(values) => void run(async () => {
-                    await api.post('/models', { ...values, tiers: values.method === 'MULTIPLE' ? values.tiers.slice(0, 1) : values.tiers });
+                    const tiers = values.method === 'MULTIPLE'
+                        ? values.tiers.slice(0, 1).map(({ min, gift }) => ({ min, gift }))
+                        : values.tiers;
+                    await api.post('/models', { ...values, tiers });
                     guard.reset(); setEditor(undefined); setRefresh((value) => value + 1); toast.success('نسخهٔ مدل ذخیره شد.');
                 })}>
                     <Form.Item name="model" hidden><Input /></Form.Item>
@@ -420,13 +430,26 @@ export default function Gifts({ permissions, canSimulate = false, canSearchParti
                         <Select options={Object.entries(methods).map(([value, label]) => ({ value, label }))}
                             onChange={(value) => { if (value === 'MULTIPLE') model.setFieldValue('tiers', model.getFieldValue('tiers').slice(0, 1)); }} />
                     </Form.Item>
-                    <Form.List name="tiers">{(fields, { add, remove }) => <>
+                    <Form.List name="tiers" rules={[{ validator: async (_, tiers: ModelTierInput[] = []) => {
+                        if (model.getFieldValue('method') !== 'TIERED') return;
+                        const ranges = tiers.filter(tier => tier?.min != null && tier?.max != null)
+                            .sort((a, b) => a.min - b.min);
+                        let previousMax = 0;
+                        for (const { min, max } of ranges) {
+                            if (max == null) continue;
+                            if (max < min) throw new Error('تا تعداد نباید از تعداد کمتر باشد.');
+                            if (min <= previousMax) throw new Error('بازه‌های تعداد خرید نباید هم‌پوشانی داشته باشند.');
+                            previousMax = max;
+                        }
+                    } }]}>{(fields, { add, remove }, { errors }) => <>
                         {fields.map(({ key, name }) => <Space key={key} wrap align="baseline">
-                            <Form.Item name={[name, 'min']} label="حداقل خرید" rules={required}><InputNumber min={1} max={2147483647} precision={0} /></Form.Item>
-                            <Form.Item name={[name, 'gift']} label="مقدار جایزه" rules={required}><InputNumber min={1} max={2147483647} precision={0} /></Form.Item>
+                            <Form.Item name={[name, 'min']} label={method === 'TIERED' ? 'از تعداد' : 'حداقل خرید'} rules={quantityRules}><InputNumber {...tierQuantityInput} /></Form.Item>
+                            {method === 'TIERED' && <Form.Item name={[name, 'max']} label="تا تعداد" rules={quantityRules}><InputNumber {...tierQuantityInput} /></Form.Item>}
+                            <Form.Item name={[name, 'gift']} label="تعداد جایزه" rules={quantityRules}><InputNumber {...tierQuantityInput} /></Form.Item>
                             {fields.length > 1 && <Button danger onClick={() => remove(name)}>حذف پله</Button>}
                         </Space>)}
                         {method === 'TIERED' && fields.length < 100 && <Button onClick={() => add()}>افزودن پله</Button>}
+                        <Form.ErrorList errors={errors} />
                     </>}</Form.List>
                 </Form>
             </Modal>

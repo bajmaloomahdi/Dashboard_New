@@ -162,15 +162,19 @@ class GridColumnPreferenceController extends CrmApiController
         ],
         'commerce.discounts.documents' => [
             'permission' => 'COMMERCE_DISCOUNT_VIEW', 'required' => ['id'],
-            'insertBefore' => ['created' => 'EndsOn', 'createdTime' => 'EndsOn'],
+            'insertBefore' => ['created' => 'EndsOn', 'createdTime' => 'EndsOn', 'createdBy' => 'EndsOn',
+                'approved' => 'EndsOn', 'approvedTime' => 'EndsOn', 'approvedBy' => 'EndsOn'],
             'columns' => ['id' => 'شماره بخشنامه', 'description' => 'شرح', 'date' => 'تاریخ شروع', 'created' => 'تاریخ ایجاد',
-                'createdTime' => 'ساعت ایجاد', 'EndsOn' => 'تاریخ پایان', 'Priorities' => 'اولویت قوانین', 'Status' => 'وضعیت', 'actions' => 'عملیات'],
+                'createdTime' => 'ساعت ایجاد', 'createdBy' => 'ایجادکننده', 'approved' => 'تاریخ تأیید', 'approvedTime' => 'ساعت تأیید',
+                'approvedBy' => 'تأییدکننده', 'EndsOn' => 'تاریخ پایان', 'Priorities' => 'اولویت قوانین', 'Status' => 'وضعیت', 'actions' => 'عملیات'],
         ],
         'commerce.gifts.documents' => [
             'permission' => 'COMMERCE_GIFT_VIEW', 'required' => ['id'],
-            'insertBefore' => ['created' => 'EndsOn', 'createdTime' => 'EndsOn'],
+            'insertBefore' => ['created' => 'EndsOn', 'createdTime' => 'EndsOn', 'createdBy' => 'EndsOn',
+                'approved' => 'EndsOn', 'approvedTime' => 'EndsOn', 'approvedBy' => 'EndsOn'],
             'columns' => ['row' => 'ردیف', 'id' => 'شماره بخشنامه', 'description' => 'شرح', 'date' => 'تاریخ شروع', 'created' => 'تاریخ ایجاد',
-                'createdTime' => 'ساعت ایجاد', 'EndsOn' => 'تاریخ پایان', 'Priorities' => 'اولویت قوانین', 'Status' => 'وضعیت', 'actions' => 'عملیات'],
+                'createdTime' => 'ساعت ایجاد', 'createdBy' => 'ایجادکننده', 'approved' => 'تاریخ تأیید', 'approvedTime' => 'ساعت تأیید',
+                'approvedBy' => 'تأییدکننده', 'EndsOn' => 'تاریخ پایان', 'Priorities' => 'اولویت قوانین', 'Status' => 'وضعیت', 'actions' => 'عملیات'],
         ],
         'crm.product-categories' => [
             'permission' => 'CRM_VIEW', 'required' => ['name'],

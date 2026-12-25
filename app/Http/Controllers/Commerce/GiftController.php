@@ -7,6 +7,7 @@ use App\Services\RequestPermissions;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Validator;
 use Inertia\Inertia;
 
 class GiftController
@@ -37,15 +38,35 @@ class GiftController
     public function version(Request $request)
     {
         $this->authorize($request, 'COMMERCE_GIFT_EDIT');
-        $data = $request->validate([
+        $validator = validator($request->all(), [
             'model' => 'nullable|integer|min:1',
             'title' => 'required_without:model|nullable|string|max:200',
             'method' => 'required|in:TIERED,MULTIPLE',
             'tiers' => 'required|list|max:100',
-            'tiers.*' => 'required|array:min,gift',
+            'tiers.*' => 'required|array:min,max,gift',
             'tiers.*.min' => 'required|integer|between:1,2147483647|distinct',
+            'tiers.*.max' => 'required_if:method,TIERED|prohibited_unless:method,TIERED|integer|between:1,2147483647|gte:tiers.*.min',
             'tiers.*.gift' => 'required|integer|between:1,2147483647',
+        ], [
+            'tiers.*.max.required_if' => 'تا تعداد برای هر پله الزامی است.',
+            'tiers.*.max.gte' => 'تا تعداد نباید از تعداد کمتر باشد.',
         ]);
+        $validator->after(function (Validator $validator) use ($request): void {
+            if ($validator->errors()->isNotEmpty() || $request->input('method') !== 'TIERED') {
+                return;
+            }
+
+            $tiers = collect($request->input('tiers'))->sortBy(fn ($tier) => (int) $tier['min']);
+            $previousMax = 0;
+            foreach ($tiers as $index => $tier) {
+                if ((int) $tier['min'] <= $previousMax) {
+                    $validator->errors()->add("tiers.{$index}.min", 'بازه‌های تعداد خرید نباید هم‌پوشانی داشته باشند.');
+                    return;
+                }
+                $previousMax = (int) $tier['max'];
+            }
+        });
+        $data = $validator->validate();
 
         return $this->call($request, 'SaveCommerceGiftModelVersion', [
             $data['model'] ?? null, $data['title'] ?? null, $data['method'], $this->json($data['tiers']),
@@ -78,15 +99,29 @@ class GiftController
             'createdFrom' => 'nullable|date_format:Y-m-d',
             'createdThrough' => 'nullable|date_format:Y-m-d'.($request->filled('createdFrom') ? '|after_or_equal:createdFrom' : ''),
             'createdTime' => 'nullable|date_format:H:i:s',
-            'sort' => 'sometimes|in:id,description,date,created,createdTime', 'direction' => 'sometimes|in:ascend,descend',
+            'createdBySearch' => 'nullable|string|max:200',
+            'approvedFrom' => 'nullable|date_format:Y-m-d',
+            'approvedThrough' => 'nullable|date_format:Y-m-d'.($request->filled('approvedFrom') ? '|after_or_equal:approvedFrom' : ''),
+            'approvedTime' => 'nullable|date_format:H:i:s',
+            'approvedBySearch' => 'nullable|string|max:200',
+            'sort' => 'sometimes|in:id,description,date,created,createdTime,createdBy,approved,approvedTime,approvedBy',
+            'direction' => 'sometimes|in:ascend,descend',
         ]);
+
+        $auditFilters = [];
+        foreach (['createdFrom', 'createdThrough', 'createdTime', 'createdBySearch',
+            'approvedFrom', 'approvedThrough', 'approvedTime', 'approvedBySearch'] as $index => $key) {
+            if (isset($data[$key])) {
+                $auditFilters = array_pad($auditFilters, $index, null);
+                $auditFilters[] = $data[$key];
+            }
+        }
 
         return $this->call($request, 'GetCommerceGiftDocuments', [
             $data['page'] ?? 1, $data['size'] ?? 20, $data['search'] ?? null, $this->json($data['statuses'] ?? []),
             $data['sort'] ?? 'id', (int) (($data['direction'] ?? 'descend') === 'descend'),
             $this->json($data['priorities'] ?? []), $this->json($data['endDates'] ?? []), $this->json($data['startDates'] ?? []),
-            ...((isset($data['createdFrom']) || isset($data['createdThrough']) || isset($data['createdTime']))
-                ? [$data['createdFrom'] ?? null, $data['createdThrough'] ?? null, $data['createdTime'] ?? null] : []),
+            ...$auditFilters,
         ], fn ($sets) => [
             'items' => $sets[0], 'total' => (int) $sets[1][0]->Total,
             'priorities' => array_column($sets[2], 'Priority'),

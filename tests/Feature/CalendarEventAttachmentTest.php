@@ -199,13 +199,54 @@ class CalendarEventAttachmentTest extends TestCase
         }
     }
 
+    public function test_details_deletion_uses_attachment_scope_and_does_not_save_the_event(): void
+    {
+        $owner = $this->user();
+        $eventId = $this->event($owner, ['RecurrenceType' => 'DAILY', 'RecurrenceEndDate' => '2099-09-10']);
+        $secondStart = '2099-09-02 10:00:00';
+        $thirdStart = '2099-09-03 10:00:00';
+        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
+            'event' => json_encode(['StartDateTime' => '2099-09-01 10:00:00', 'EndDateTime' => '2099-09-01 10:30:00']),
+            'files' => [UploadedFile::fake()->createWithContent('series.txt', 'series')],
+        ], ['Accept' => 'application/json'])->assertOk();
+        $series = $this->getJson("/calendar/events/{$eventId}")->assertOk()->json('attachments.0.CalendarEventAttachmentID');
+        $this->assertNotNull($series);
+        foreach ([$secondStart => 'second.txt', $thirdStart => 'third.txt'] as $scope => $filename) {
+            $this->post('/calendar/events/'.$eventId.'/attachments?occurrence='.rawurlencode($scope), [
+                'files' => [UploadedFile::fake()->createWithContent($filename, $filename)],
+            ], ['Accept' => 'application/json'])->assertOk();
+        }
+        $detail = "/calendar/events/{$eventId}";
+        $secondQuery = '?occurrence='.rawurlencode($secondStart);
+        $thirdQuery = '?occurrence='.rawurlencode($thirdStart);
+        $attachments = $this->getJson($detail.$secondQuery)->assertOk()
+            ->assertJsonPath('canDeleteEventAttachments', true)->json('attachments');
+        $second = collect($attachments)->firstWhere('FileName', 'second.txt')['CalendarEventAttachmentID'];
+        $eventBefore = DB::table('CalendarEvents')->where('EventID', $eventId)->first();
+        $physicalPaths = Storage::disk('local')->allFiles();
+
+        $this->deleteJson("{$detail}/attachments/{$second}".$thirdQuery)->assertNotFound();
+        $this->deleteJson("{$detail}/attachments/{$second}".$secondQuery)->assertOk()
+            ->assertJsonCount(1, 'attachments')->assertJsonPath('attachments.0.FileName', 'series.txt');
+        $this->assertDatabaseHas('CalendarEventAttachments', ['CalendarEventAttachmentID' => $second, 'IsActive' => 0]);
+        $this->getJson($detail.$thirdQuery)->assertOk()->assertJsonCount(2, 'attachments');
+
+        $this->deleteJson("{$detail}/attachments/{$series}".$thirdQuery)->assertOk()
+            ->assertJsonCount(1, 'attachments')->assertJsonPath('attachments.0.FileName', 'third.txt');
+        $this->getJson($detail.$secondQuery)->assertOk()->assertJsonCount(0, 'attachments');
+        $this->assertEquals($eventBefore, DB::table('CalendarEvents')->where('EventID', $eventId)->first());
+        Storage::disk('local')->assertExists($physicalPaths);
+    }
+
     public function test_event_editor_without_general_delete_grant_cannot_remove_a_saved_file(): void
     {
         $owner = $this->user(['CALENDAR_VIEW', 'CALENDAR_CREATE', 'CALENDAR_EDIT']);
         $event = $this->event($owner);
         $this->upload($owner, $event, [UploadedFile::fake()->create('keep.pdf', 5)])->assertOk();
-        $file = $this->getJson("/calendar/events/{$event}")->assertOk()->json('attachments.0');
+        $file = $this->getJson("/calendar/events/{$event}")->assertOk()
+            ->assertJsonPath('canDeleteEventAttachments', false)->json('attachments.0');
         $id = (int) $file['CalendarEventAttachmentID'];
+        $this->deleteJson("/calendar/events/{$event}/attachments/{$id}")->assertForbidden();
         $this->post("/calendar/events/save-with-attachments/{$event}", [
             'event' => json_encode(['StartDateTime' => '2099-09-01 10:00:00', 'EndDateTime' => '2099-09-01 10:30:00']),
             'removedAttachmentIds' => [$id],

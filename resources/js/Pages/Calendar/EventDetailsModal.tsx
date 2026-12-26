@@ -1,5 +1,6 @@
 import { requestForm as api } from '../../Utils/formRequest';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { askConfirmation } from '../../Components/Confirmation';
 import {
     Modal,
     Descriptions,
@@ -142,6 +143,9 @@ export default function EventDetailsModal({
     const [event, setEvent] = useState<EventDetail | null>(null);
     const [attendees, setAttendees] = useState<CalendarEventAttendee[]>([]);
     const [attachments, setAttachments] = useState<EventAttachment[]>([]);
+    const [canDeleteAttachments, setCanDeleteAttachments] = useState(false);
+    const [deletingId, setDeletingId] = useState<number | null>(null);
+    const attachmentRequest = useRef<AbortController | null>(null);
     const [links, setLinks] = useState<EventLink[]>([]); // پچِ ۱۳۸
     const [managedByCrm, setManagedByCrm] = useState(false);
     const [myReminder, setMyReminder] = useState<number | string>(NO_REMINDER);
@@ -152,16 +156,19 @@ export default function EventDetailsModal({
     });
     const notify = (type: NotificationType, message: string) => setNotification({ open: true, type, message });
 
-    const reload = () => {
+    const reload = (signal?: AbortSignal) => {
         if (!eventId) return;
         setLoading(true);
         fetch(`/calendar/events/${eventId}${occurrence?.start ? `?occurrence=${encodeURIComponent(occurrence.start.slice(0, 19))}` : ''}`, {
             headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
             credentials: 'same-origin',
+            signal,
         })
             .then((r) => r.json())
             .then((data) => {
+                if (signal?.aborted) return;
                 setEvent(data.event || null);
+                setCanDeleteAttachments(data.canDeleteEventAttachments === true);
                 setManagedByCrm(data.managedByCrm === true);
                 setOccurrenceStatus(data.occurrenceStatus ?? null);
                 setAttendees(data.attendees || []);
@@ -169,13 +176,29 @@ export default function EventDetailsModal({
                 setLinks(data.links || []);
                 setMyReminder(data.reminderOffsetMinutes ?? NO_REMINDER);
             })
-            .finally(() => setLoading(false));
+            .catch(() => {
+                if (!signal?.aborted) {
+                    setEvent(null);
+                    setCanDeleteAttachments(false);
+                }
+            })
+            .finally(() => {
+                if (!signal?.aborted) setLoading(false);
+            });
     };
 
     useEffect(() => {
-        if (open && eventId) reload();
+        const loadController = new AbortController();
+        setCanDeleteAttachments(false);
+        setDeletingId(null);
+        if (open && eventId) reload(loadController.signal);
         setAllOccurrences(false);
         setActiveTab('details');
+        return () => {
+            loadController.abort();
+            attachmentRequest.current?.abort();
+            attachmentRequest.current = null;
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, eventId, occurrence?.start]);
 
@@ -268,6 +291,48 @@ export default function EventDetailsModal({
         return false;
     };
 
+    const deleteAttachment = async (attachment: EventAttachment) => {
+        if (!eventId || attachmentRequest.current) return;
+        const id = Number(attachment.CalendarEventAttachmentID);
+        const controller = new AbortController();
+        attachmentRequest.current = controller;
+        setDeletingId(id);
+        const scope = isRecurringEvent
+            ? (attachment.OriginalStart ? 'این پیوست فقط از همین نوبت حذف می‌شود.' : 'این پیوست از همهٔ نوبت‌های سری حذف می‌شود.')
+            : '';
+        try {
+            const confirmed = await askConfirmation({
+                title: 'حذف پیوست',
+                content: <div dir="rtl">«{attachment.FileName}» حذف شود؟ {scope}</div>,
+                okText: 'حذف',
+                cancelText: 'انصراف',
+                okButtonProps: { danger: true },
+            });
+            if (!confirmed || controller.signal.aborted) return;
+
+            const url = '/calendar/events/' + eventId + '/attachments/' + id;
+            const query = occurrence?.start ? '?occurrence=' + encodeURIComponent(occurrence.start.slice(0, 19)) : '';
+            const result = await api(url + query, 'DELETE', undefined, controller.signal);
+            if (controller.signal.aborted) return;
+            if (result.success) {
+                setAttachments(result.attachments);
+                notify('success', result.message);
+                onChanged();
+            } else {
+                const error = result.errors ? Object.values(result.errors).flat()[0] : null;
+                notify('error', typeof error === 'string' ? error : result.message);
+            }
+        } catch {
+            if (!controller.signal.aborted) notify('error', 'ارتباط با سرور برقرار نشد.');
+        } finally {
+            if (attachmentRequest.current === controller) {
+                attachmentRequest.current = null;
+                setDeletingId(null);
+            }
+        }
+    };
+    const deleteAction = canDeleteAttachments && Number(event?.EventID) === Number(eventId) ? deleteAttachment : undefined;
+
     // پچِ ۱۳۷: موضوع و متن در همان فرمِ «ویرایش» (مجوزِ CALENDAR_EDIT_CONTENT + مدیریتِ همین رویداد)
     const canEditContent = !managedByCrm && canManage && permissions.includes('CALENDAR_EDIT_CONTENT');
     const attachmentsBlock = (
@@ -290,7 +355,8 @@ export default function EventDetailsModal({
                     </div>
             ) : null}
             {attachments.length ? (
-                <EventAttachmentList items={attachments} onSaveDescription={canEditAttachmentDescription ? saveAttachmentNote : undefined} />
+                <EventAttachmentList items={attachments} onSaveDescription={canEditAttachmentDescription ? saveAttachmentNote : undefined}
+                    onDelete={deleteAction} deletingId={deletingId} />
             ) : pendingFiles.length ? null : (
                 <Text type="secondary" style={{ fontSize: 12 }}>ضمیمه‌ای ثبت نشده است.</Text>
             )}
@@ -392,9 +458,9 @@ export default function EventDetailsModal({
                                 <Descriptions.Item label={<><ClockCircleOutlined /> {event.RecurrenceType !== 'NONE' ? 'پایانِ نخستین وقوع' : 'پایان'}</>}>
                                     {dateLabel(event.EndDateTime, Number(event.IsAllDay) === 1)}
                                 </Descriptions.Item>
-                                {attachments.length > 0 && !canViewComments && (
+                                {attachments.length > 0 && (
                                     <Descriptions.Item label="ضمیمه‌ها">
-                                        <EventAttachmentList items={attachments} />
+                                        <EventAttachmentList items={attachments} onDelete={deleteAction} deletingId={deletingId} />
                                     </Descriptions.Item>
                                 )}
                                 {links.filter((link) => link.LinkType === 'CRM_INTERACTION' && link.PartyID).map((link) => (

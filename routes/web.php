@@ -489,6 +489,8 @@ Route::middleware('auth')->group(function () {
     // پچِ ۱۳۷ — ویرایشِ متنِ توضیح، موضوع/متنِ رویداد و توضیحِ ضمیمه
     Route::put('/calendar/events/{id}/comments/{commentId}', [CalendarController::class, 'updateComment'])->whereNumber('id')->whereNumber('commentId')->name('calendar.events.comments.update');
     Route::post('/calendar/events/{id}/content', [CalendarController::class, 'updateContent'])->whereNumber('id')->name('calendar.events.content');
+    Route::delete('/calendar/events/{id}/attachments/{attachmentId}', [CalendarController::class, 'destroyAttachment'])
+        ->whereNumber(['id', 'attachmentId'])->name('calendar.events.attachments.destroy');
     Route::post('/calendar/events/{id}/attachments/{attachmentId}/description', [CalendarController::class, 'attachmentDescription'])
         ->whereNumber('id')->whereNumber('attachmentId')->name('calendar.events.attachments.description');
     Route::get('/calendar/event-attachments/{attachmentId}/download', [CalendarController::class, 'downloadAttachment'])->whereNumber('attachmentId')->name('calendar.event-attachments.download');

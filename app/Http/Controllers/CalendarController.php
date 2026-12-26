@@ -291,6 +291,7 @@ class CalendarController extends Controller
             'attachments'           => $this->eventAttachments($id, $this->activityOccurrence($request, $id)),
             'links'                 => $this->eventLinks($links),
             'managedByCrm'          => $managedByCrm,
+            'canDeleteEventAttachments' => !$managedByCrm && $this->canDeleteEventAttachments($request, $event),
             'occurrenceStatus'      => $occurrenceStatus,
             'seriesStart'           => $seriesStart,
             'projectDeadlineID'     => $this->deadlineProjectId($id),
@@ -883,6 +884,52 @@ class CalendarController extends Controller
         ]);
     }
 
+    private function canDeleteEventAttachments(Request $request, object $event): bool
+    {
+        return (int) ($event->CanManage ?? 0) === 1
+            && $this->userCan('CALENDAR_EDIT')
+            && AttachmentBatch::canDelete($request->user());
+    }
+
+    public function destroyAttachment(Request $request, int $id, int $attachmentId)
+    {
+        $this->authorizeCalendar('CALENDAR_VIEW');
+        $this->authorizeCalendar('CALENDAR_EDIT');
+        AttachmentBatch::authorizeDeletion($request->user());
+        $this->requireCalendarManagedEvent($id);
+        $event = DB::selectOne('EXEC dbo.sp_GetCalendarEvent @EventID = ?, @UserID = ?', [$id, Auth::id()]);
+        abort_unless($event && (int) $event->CanManage === 1 && $this->hasEventDetailAccess($event, managedByCrm: false), 403);
+
+        $occurrence = $this->activityOccurrence($request, $id, $event);
+        $attachments = DB::transaction(function () use ($id, $attachmentId, $occurrence) {
+            $attachment = collect($this->eventAttachments($id, $occurrence))
+                ->firstWhere('CalendarEventAttachmentID', $attachmentId);
+            abort_unless($attachment, 404, 'پیوست در این رویداد یا نوبت یافت نشد.');
+            // The chosen file defines its scope: a series file is shared by every occurrence.
+            $this->deactivateEventAttachments($id, [$attachmentId], $attachment->OriginalStart ?? null);
+
+            return $this->eventAttachments($id, $occurrence);
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => 'پیوست حذف شد.',
+            'attachments' => $attachments,
+        ]);
+    }
+
+    private function deactivateEventAttachments(int $eventId, array $attachmentIds, ?string $originalStart): array
+    {
+        $rows = DB::select(
+            'EXEC dbo.sp_Calendar_DeactivateEventAttachments @EventID = ?, @UserID = ?, @AttachmentIDs = ?, @OriginalStart = ?',
+            [$eventId, Auth::id(), json_encode(array_values($attachmentIds), JSON_THROW_ON_ERROR), $originalStart]
+        );
+        AttachmentBatch::requireSuccess($rows[0] ?? null);
+        AttachmentBatch::afterDeletion('calendar', (int) Auth::id(), $eventId, $attachmentIds);
+
+        return $rows;
+    }
+
     private function recordEventAttachment(int $eventId, array $file, ?string $description, ?string $originalStart): void
     {
         $result = DB::selectOne(
@@ -972,13 +1019,7 @@ class CalendarController extends Controller
                 abort_if($eventId < 1, 422, 'رویداد ذخیره نشد.');
                 $descriptions = [];
                 if ($removedIds) {
-                    $deactivated = DB::select(
-                        'EXEC dbo.sp_Calendar_DeactivateEventAttachments @EventID = ?, @UserID = ?, @AttachmentIDs = ?, @OriginalStart = ?',
-                        [$eventId, Auth::id(), json_encode(array_values($removedIds), JSON_THROW_ON_ERROR), $originalStart]
-                    );
-                    AttachmentBatch::requireSuccess($deactivated[0] ?? null);
-                    $descriptions = array_column($deactivated, 'Description', 'AttachmentID');
-                    AttachmentBatch::afterDeletion('calendar', (int) Auth::id(), $eventId, $removedIds);
+                    $descriptions = array_column($this->deactivateEventAttachments($eventId, $removedIds, $originalStart), 'Description', 'AttachmentID');
                 }
                 foreach ($saved as $file) {
                     $description = $file['description'] ?? null;

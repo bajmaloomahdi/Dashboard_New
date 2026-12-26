@@ -1,4 +1,3 @@
-import { usePage } from '@inertiajs/react';
 import { askConfirmation } from '../../Components/Confirmation';
 import { useEffect, useRef, useState } from 'react';
 import { Modal, Form, Input, Select, Segmented, Switch, Row, Col, Divider, Spin, Upload, Button, Checkbox, ColorPicker, Space, Tooltip, Tag } from 'antd';
@@ -161,6 +160,7 @@ export default function EventFormModal({
     const [newFiles, setNewFiles] = useState<AttachmentDraft[]>([]);
     const [attachmentChanges, setAttachmentChanges] = useState<Partial<Record<number, AttachmentChange>>>({});
     const [canManageAttachments, setCanManageAttachments] = useState(false);
+    const [canDeleteAttachments, setCanDeleteAttachments] = useState(false);
     const isAllDay = Form.useWatch('IsAllDay', form);
     const colorValue = Form.useWatch('Color', form) as string | undefined;
     const selectedUnit = Form.useWatch('OrganizationalUnitID', form);
@@ -197,8 +197,6 @@ export default function EventFormModal({
         delete next[id];
         return next;
     });
-
-    const canDeleteAttachments = Boolean(usePage().props.canDeleteAttachments);
 
     const attachmentActions = (attachment: EventAttachment) => {
         const id = Number(attachment.CalendarEventAttachmentID);
@@ -284,6 +282,7 @@ export default function EventFormModal({
         setDateCalendar(calendarDisplay === 'gregorian' ? 'gregorian' : 'jalali');
         dateValidity.current = {};
         setCanManageAttachments(false);
+        setCanDeleteAttachments(false);
         setAttachmentChanges({});
 
         if (!eventId) {
@@ -381,6 +380,7 @@ export default function EventFormModal({
                 });
                 setExistingFiles(data.attachments || []);
                 setCanManageAttachments(Number(ev.CanManage) === 1 && !data.managedByCrm);
+                setCanDeleteAttachments(data.canDeleteEventAttachments === true);
                 setProjectDeadlineId(data.projectDeadlineID ?? null);
                 setLoadedEventId(eventId);
                 setNewFiles([]);

@@ -312,6 +312,8 @@ class MessageController extends Controller
             // در WorkflowRuntimeController::start() (WORKFLOW_START + سایرِ Validationها) است.
             'canStartWorkflow' => !$isWfTask && in_array('WORKFLOW_START', $wfPermissions, true),
             'canComment' => $canComment,
+            'canDeleteMessageAttachments' => AttachmentBatch::canDelete(Auth::user())
+                && (bool) DB::scalar('EXEC dbo.sp_DeleteMessageAttachment ?, NULL, ?, 1', [$id, $currentUserId]),
         ]);
     }
 
@@ -368,6 +370,26 @@ class MessageController extends Controller
         }
 
         return AttachmentDownload::open('public', $attachment->FilePath, $attachment->FileName);
+    }
+
+    public function destroyAttachment(Request $request, int $id, int $attachmentId)
+    {
+        AttachmentBatch::authorizeDeletion($request->user());
+        $actor = (int) Auth::id();
+        AttachmentBatch::deletePublic('message', $actor, $id, $attachmentId,
+            fn () => DB::selectOne('EXEC dbo.sp_DeleteMessageAttachment ?, ?, ?', [$id, $attachmentId, $actor]));
+
+        return response()->json(['success' => true, 'message' => 'پیوست حذف شد.']);
+    }
+
+    public function destroyCommentAttachment(Request $request, int $id, int $commentId, int $attachmentId)
+    {
+        AttachmentBatch::authorizeDeletion($request->user());
+        $actor = (int) Auth::id();
+        AttachmentBatch::deletePublic('message-comment', $actor, $commentId, $attachmentId,
+            fn () => DB::selectOne('EXEC dbo.sp_DeleteMessageCommentAttachment ?, ?, ?, ?', [$id, $commentId, $attachmentId, $actor]));
+
+        return response()->json(['success' => true, 'message' => 'پیوست حذف شد.']);
     }
 
     public function updateAttachmentDescription(Request $request, int $id, int $attachmentId)

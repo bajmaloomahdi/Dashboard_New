@@ -30,6 +30,7 @@ class CrmInteractionAttachmentTest extends TestCase
     {
         parent::setUp();
         Storage::fake('local');
+        $this->grantPermissionsTo(self::USER_FULL, ['COMMERCE_PRODUCT_FILE_DELETE']);
     }
 
     private function as(int $userId): self

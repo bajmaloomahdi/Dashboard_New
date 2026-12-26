@@ -371,11 +371,16 @@ class CalendarController extends Controller
     }
 
     /** پچِ ۱۳۸ — ثبتِ ارتباط‌ها اگر در درخواست آمده؛ طرف‌حساب/فرد فقط با CRM_VIEW (وگرنه همان قبلی) */
-    private function saveEventLinks(int $eventId, Request $request): void
+    private function saveEventLinks(int $eventId, Request $request, bool $creating = false): void
     {
-        $csv = fn (string $key) => is_array($request->input($key))
-            ? implode(',', array_map('intval', $request->input($key)))
-            : null;
+        $csv = function (string $key) use ($request, $creating): ?string {
+            $ids = $request->input($key);
+            if (!is_array($ids) || ($creating && $ids === [])) {
+                return null;
+            }
+
+            return implode(',', array_map('intval', $ids));
+        };
         $crm = $this->userCan('CRM_VIEW');
         $projects = $csv('LinkedProjectIDs');
         $parties = $crm ? $csv('LinkedPartyIDs') : null;
@@ -923,6 +928,9 @@ class CalendarController extends Controller
             abort_if(in_array($attachmentId, $removedIds, true), 422, 'حذف و جایگزینی یک پیوست در یک درخواست ممکن نیست.');
             $removedIds[] = $attachmentId;
         }
+        if ($removedIds) {
+            AttachmentBatch::authorizeDeletion($request->user());
+        }
         foreach (array_keys($editedDescriptions) as $attachmentId) {
             abort_unless(is_int($attachmentId) && $attachmentId > 0 && $attachmentId <= 2147483647 && !in_array($attachmentId, $removedIds, true), 422, 'شناسهٔ پیوست برای ویرایش توضیح معتبر نیست.');
         }
@@ -970,6 +978,7 @@ class CalendarController extends Controller
                     );
                     AttachmentBatch::requireSuccess($deactivated[0] ?? null);
                     $descriptions = array_column($deactivated, 'Description', 'AttachmentID');
+                    AttachmentBatch::afterDeletion('calendar', (int) Auth::id(), $eventId, $removedIds);
                 }
                 foreach ($saved as $file) {
                     $description = $file['description'] ?? null;
@@ -1116,7 +1125,7 @@ class CalendarController extends Controller
             }
         }
 
-        $this->saveEventLinks($eventId, $request);
+        $this->saveEventLinks($eventId, $request, creating: true);
 
         return response()->json(['success' => true, 'message' => $response['Message'], 'eventId' => $eventId]);
     }

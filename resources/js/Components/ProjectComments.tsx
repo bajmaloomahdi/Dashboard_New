@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { usePage } from '@inertiajs/react';
+import DeleteAttachmentButton from './DeleteAttachmentButton';
 import { Card, Avatar, Typography, Space, Button, Input, List, Empty, Modal, Image } from 'antd';
 import {
     CommentOutlined,
@@ -78,6 +80,7 @@ function formatFileSize(bytes: number): string {
 }
 
 export default function ProjectComments({ projectId, currentUserId, onCount }: ProjectCommentsProps) {
+    const canDeleteAttachments = Boolean(usePage().props.canDeleteAttachments);
     const [edit, setEdit] = useState<{ kind: TimelineItem['kind']; id: number; text: string } | null>(null);
     const [editing, setEditing] = useState(false);
     const [editError, setEditError] = useState('');
@@ -299,6 +302,10 @@ export default function ProjectComments({ projectId, currentUserId, onCount }: P
                                 <div style={{ minWidth: 0 }}>
                                     {item.file.Description && <Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{highlightSearch(item.file.Description, searchTerms)}</Paragraph>}
                                     {editedLabel(item.file)} {editButton(item)}
+                                    {canDeleteAttachments && <DeleteAttachmentButton
+                                        url={'/projects/' + projectId + '/attachments/' + item.id}
+                                        name={item.file.FileName} onDeleted={() => { void load(); }}
+                                        onError={error => showNotification('error', error)} />}
                                 </div>
                                 </div>
                             </List.Item>

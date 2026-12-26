@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Crm;
 
+use App\Services\AttachmentBatch;
 use App\Services\AttachmentDownload;
 
 use App\Services\Crm\CrmMasterDataService;
@@ -684,12 +685,14 @@ class CrmPartyController extends CrmApiController
     }
 
     /** POST crm/party-attachments/{attachmentId}/delete — حذفِ منطقی (IsActive=0)؛ فایلِ فیزیکی باقی می‌ماند. */
-    public function attachmentsDestroy(int $attachmentId)
+    public function attachmentsDestroy(Request $request, int $attachmentId)
     {
         $this->authorizeCrm(self::PERM_MANAGE);
+        AttachmentBatch::authorizeDeletion($request->user());
+        $parent = $request->validate(['partyId' => 'sometimes|integer|min:1|max:2147483647'])['partyId'] ?? null;
 
-        return $this->runCrm(function () use ($attachmentId) {
-            $res = $this->parties->deletePartyAttachment($attachmentId, $this->actorId());
+        return $this->runCrm(function () use ($attachmentId, $parent) {
+            $res = $this->parties->deletePartyAttachment($attachmentId, $this->actorId(), $parent);
 
             return ['message' => $res->Message ?? 'فایل حذف شد.'];
         });

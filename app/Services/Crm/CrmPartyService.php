@@ -306,24 +306,21 @@ class CrmPartyService
             if (!$attachments->has($id)) {
                 throw new CrmValidationException('پیوست متعلق به این تعامل نیست.');
             }
-            $this->deleteInteractionAttachment($id, $userId);
+            $this->deleteInteractionAttachment($id, $userId, $interactionId);
         }
     }
 
     /** حذفِ قطعی: اول ردیف (SP)، بعد فایلِ فیزیکی. */
-    public function deleteInteractionAttachment(int $attachmentId, int $userId): object
+    public function deleteInteractionAttachment(int $attachmentId, int $userId, ?int $interactionId = null): object
     {
-        [$res, $retired] = DB::transaction(function () use ($attachmentId, $userId) {
-            $result = $this->store->deleteInteractionAttachment($attachmentId, $userId);
+        return DB::transaction(function () use ($attachmentId, $userId, $interactionId) {
+            $result = $this->store->deleteInteractionAttachment($attachmentId, $userId, $interactionId);
+            AttachmentBatch::afterDeletion('crm-interaction', $userId, (int) $result->InteractionID, [$attachmentId],
+                CrmInteractionAttachmentFiles::DISK, $result->FilePath ?? null);
+            unset($result->FilePath);
 
-            return [$result, AttachmentBatch::retire(CrmInteractionAttachmentFiles::DISK, $result->FilePath ?? null)];
+            return $result;
         });
-        if ($retired !== null) {
-            DB::afterCommit(fn () => AttachmentBatch::cleanup($retired));
-        }
-        unset($res->FilePath);
-
-        return $res;
     }
 
     /** مسیرِ داخلی فقط برایِ Routeِ دانلود. @return array{path: string, name: string}|null */
@@ -507,9 +504,14 @@ class CrmPartyService
     }
 
     /** حذفِ منطقی (IsActive=0 در SP) — فایلِ فیزیکی رویِ دیسک دست‌نخورده می‌ماند. */
-    public function deletePartyAttachment(int $partyAttachmentId, int $userId): object
+    public function deletePartyAttachment(int $partyAttachmentId, int $userId, ?int $partyId = null): object
     {
-        return $this->store->deletePartyAttachment($partyAttachmentId, $userId);
+        return DB::transaction(function () use ($partyAttachmentId, $userId, $partyId) {
+            $result = $this->store->deletePartyAttachment($partyAttachmentId, $userId, $partyId);
+            AttachmentBatch::afterDeletion('crm-party', $userId, (int) $result->PartyID, [$partyAttachmentId]);
+
+            return $result;
+        });
     }
 
     /** ویرایشِ فقط توضیحِ یک فایل؛ فایلِ هدف همیشه دقیقاً همان PartyAttachmentIDِ داده‌شده است. */

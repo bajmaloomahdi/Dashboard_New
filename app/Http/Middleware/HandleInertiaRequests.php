@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Models\User;
+use App\Services\AttachmentBatch;
 use App\Services\Commerce\ProductAccess;
 use App\Services\Message\UnreadMessages;
 use Illuminate\Http\Request;
@@ -56,6 +57,7 @@ class HandleInertiaRequests extends Middleware
             'auth' => [
                 'user' => $user,
             ],
+            'canDeleteAttachments' => fn () => AttachmentBatch::canDelete($user),
             'idleSession' => $request->attributes->get(\App\Services\IdleSession::ATTRIBUTE),
 
             // منوهای کاربر بر اساس دسترسی

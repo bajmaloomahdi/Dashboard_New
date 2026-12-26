@@ -119,7 +119,7 @@ class CrmInteractionController extends CrmApiController
             'personId.min' => 'فرد مرتبط انتخاب‌شده معتبر نیست.',
         ]);
 
-        return $this->runCrm(function () use ($validated, $multipart) {
+        return $this->runCrm(function () use ($request, $validated, $multipart) {
             $actor = $this->actorId();
             $partyId = (int) $validated['partyId'];
             $personId = (int) $validated['personId'];
@@ -140,6 +140,9 @@ class CrmInteractionController extends CrmApiController
             $files = $multipart['attachments'] ?? [];
             $descriptions = AttachmentBatch::descriptionsFor($files, $multipart['descriptions'] ?? []);
             $removed = array_map('intval', $multipart['removedAttachmentIds'] ?? []);
+            if ($removed) {
+                AttachmentBatch::authorizeDeletion($request->user());
+            }
             $edited = $multipart['editedAttachments'] ?? [];
             if (($removed || $edited) && empty($validated['interactionId'])) {
                 throw new CrmValidationException('تغییر پیوست قبلی فقط هنگام ویرایش تعامل مجاز است.');
@@ -269,12 +272,14 @@ class CrmInteractionController extends CrmApiController
     }
 
     /** POST crm/interaction-attachments/{attachmentId}/delete — حذفِ قطعیِ ردیف و فایل. */
-    public function destroyAttachment(int $attachmentId)
+    public function destroyAttachment(Request $request, int $attachmentId)
     {
         $this->authorizeCrm(self::PERM_MANAGE);
+        AttachmentBatch::authorizeDeletion($request->user());
+        $parent = $request->validate(['interactionId' => 'sometimes|integer|min:1|max:2147483647'])['interactionId'] ?? null;
 
-        return $this->runCrm(function () use ($attachmentId) {
-            $res = $this->parties->deleteInteractionAttachment($attachmentId, $this->actorId());
+        return $this->runCrm(function () use ($attachmentId, $parent) {
+            $res = $this->parties->deleteInteractionAttachment($attachmentId, $this->actorId(), $parent);
 
             return ['message' => $res->Message ?? 'پیوست حذف شد.'];
         });

@@ -1,3 +1,4 @@
+import { usePage } from '@inertiajs/react';
 import { askConfirmation } from '../../Components/Confirmation';
 import { useEffect, useRef, useState } from 'react';
 import { Modal, Form, Input, Select, Segmented, Switch, Row, Col, Divider, Spin, Upload, Button, Checkbox, ColorPicker, Space, Tooltip, Tag } from 'antd';
@@ -197,6 +198,8 @@ export default function EventFormModal({
         return next;
     });
 
+    const canDeleteAttachments = Boolean(usePage().props.canDeleteAttachments);
+
     const attachmentActions = (attachment: EventAttachment) => {
         const id = Number(attachment.CalendarEventAttachmentID);
         const change = attachmentChanges[id];
@@ -230,13 +233,20 @@ export default function EventFormModal({
                     </>
                 ) : (
                     <>
-                        <Button size="small" danger disabled={saving} onClick={confirmRemoval}>حذف</Button>
-                        <Upload disabled={saving || uploadCount >= 10} showUploadList={false} beforeUpload={file => {
-                            setAttachmentChanges(previous => ({ ...previous, [id]: { kind: 'replace', file, description: attachment.Description ?? '' } }));
-                            return Upload.LIST_IGNORE;
-                        }}>
-                            <Button size="small" disabled={saving || uploadCount >= 10}>جایگزینی</Button>
-                        </Upload>
+                        {canDeleteAttachments && <>
+                            <Button size="small" danger disabled={saving} onClick={confirmRemoval}>حذف</Button>
+                            <Upload disabled={saving || uploadCount >= 10} showUploadList={false} beforeUpload={async file => {
+                                if (await askConfirmation({
+                                    title: 'جایگزینی پیوست', content: attachment.FileName,
+                                    okText: 'جایگزینی پس از ذخیره', cancelText: 'انصراف',
+                                })) {
+                                    setAttachmentChanges(previous => ({ ...previous, [id]: { kind: 'replace', file, description: attachment.Description ?? '' } }));
+                                }
+                                return Upload.LIST_IGNORE;
+                            }}>
+                                <Button size="small" disabled={saving || uploadCount >= 10}>جایگزینی</Button>
+                            </Upload>
+                        </>}
                     </>
                 )}
             </Space>
@@ -475,7 +485,7 @@ export default function EventFormModal({
             const content = { Title: (values.Title || '').trim(), Description: (values.Description || '').trim() || null };
             // پچِ ۱۳۸ — ارتباط‌ها (طرف‌حساب/فرد فقط با CRM_VIEW؛ سرور هم همین را کنترل می‌کند)
             const changedLinks = (value: number[] | undefined, type: EventLink['LinkType']) => {
-                if (!isEdit) return value;
+                if (!isEdit) return value?.length ? value : undefined;
                 if (value === undefined) return undefined;
                 const previous = new Set(links.filter((link) => link.LinkType === type).map((link) => Number(link.EntityID)));
                 return previous.size === value.length && value.every((id) => previous.has(Number(id))) ? undefined : value;

@@ -582,9 +582,9 @@ class CrmStore
         );
     }
 
-    public function deletePartyAttachment(int $partyAttachmentId, int $userId): object
+    public function deletePartyAttachment(int $partyAttachmentId, int $userId, ?int $partyId): object
     {
-        return $this->write('EXEC dbo.sp_Crm_DeletePartyAttachment @PartyAttachmentID = ?, @UserID = ?', [$partyAttachmentId, $userId]);
+        return $this->write('EXEC dbo.sp_Crm_DeletePartyAttachment @PartyAttachmentID = ?, @UserID = ?, @PartyID = ?', [$partyAttachmentId, $userId, $partyId]);
     }
 
     public function updatePartyAttachmentDescription(int $partyAttachmentId, ?string $description, int $userId): object
@@ -619,9 +619,9 @@ class CrmStore
     }
 
     /** FilePath در پاسخ برمی‌گردد تا فایل فقط بعد از حذفِ موفقِ ردیف پاک شود. */
-    public function deleteInteractionAttachment(int $attachmentId, int $userId): object
+    public function deleteInteractionAttachment(int $attachmentId, int $userId, ?int $interactionId): object
     {
-        return $this->write('EXEC dbo.sp_Crm_DeleteInteractionAttachment @InteractionAttachmentID = ?, @UserID = ?', [$attachmentId, $userId]);
+        return $this->write('EXEC dbo.sp_Crm_DeleteInteractionAttachment @InteractionAttachmentID = ?, @UserID = ?, @InteractionID = ?', [$attachmentId, $userId, $interactionId]);
     }
 
     /* ---------- برند (CrmBrands) — موجودیتِ مستقل ---------- */

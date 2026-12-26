@@ -159,7 +159,17 @@ class CrmPartyAttachmentTest extends TestCase
         $item = $this->attachments($partyId)[0];
         $path = DB::table('CrmPartyAttachments')->where('PartyAttachmentID', $item['PartyAttachmentID'])->value('FilePath');
 
-        $this->as(self::USER_FULL)->postJson("/crm/party-attachments/{$item['PartyAttachmentID']}/delete")
+        $manager = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($manager, ['CRM_VIEW', 'CRM_MANAGE_PARTIES']);
+        $this->as($manager)->postJson("/crm/party-attachments/{$item['PartyAttachmentID']}/delete", ['partyId' => $partyId])
+            ->assertForbidden();
+
+        $deleter = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($deleter, ['CRM_VIEW', 'CRM_MANAGE_PARTIES', 'COMMERCE_PRODUCT_FILE_DELETE']);
+        $otherParty = $this->party();
+        $this->as($deleter)->postJson("/crm/party-attachments/{$item['PartyAttachmentID']}/delete", ['partyId' => $otherParty])
+            ->assertUnprocessable();
+        $this->as($deleter)->postJson("/crm/party-attachments/{$item['PartyAttachmentID']}/delete", ['partyId' => $partyId])
             ->assertOk()->assertJson(['success' => true]);
 
         $this->assertSame([], $this->attachments($partyId));
@@ -168,7 +178,7 @@ class CrmPartyAttachmentTest extends TestCase
 
         // فایلِ حذف‌شده دیگر دانلود نمی‌شود و حذفِ دوباره خطا می‌دهد
         $this->as(self::USER_FULL)->get($item['DownloadUrl'])->assertNotFound();
-        $this->as(self::USER_FULL)->postJson("/crm/party-attachments/{$item['PartyAttachmentID']}/delete")->assertJson(['success' => false]);
+        $this->as($deleter)->postJson("/crm/party-attachments/{$item['PartyAttachmentID']}/delete")->assertJson(['success' => false]);
     }
 
     public function test_view_and_manage_require_permissions(): void

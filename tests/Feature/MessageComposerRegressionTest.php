@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\Concerns\CreatesWorkflowLetterStaff;
+use Tests\Concerns\CreatesPermissionlessUser;
+use Illuminate\Database\QueryException;
 use Tests\TestCase;
 
 /**
@@ -20,7 +22,7 @@ use Tests\TestCase;
  */
 class MessageComposerRegressionTest extends TestCase
 {
-    use CreatesWorkflowLetterStaff, DatabaseTransactions;
+    use CreatesWorkflowLetterStaff, CreatesPermissionlessUser, DatabaseTransactions;
 
     private const USER_SENDER = 2;
     private const USER_RECIPIENT = 3;
@@ -166,6 +168,72 @@ class MessageComposerRegressionTest extends TestCase
         $this->assertNull(DB::selectOne('EXEC dbo.sp_GetMessageCommentAttachments ?', [$commentId])->Description);
         $this->assertSame(0, (int) DB::selectOne('EXEC dbo.sp_UpdateMessageCommentAttachmentDescription ?, ?, ?, ?, ?, ?',
             [$messageId, 0, $file->MessageCommentAttachmentID, $this->otherId, 'wrong parent', null])->Updated);
+    }
+
+    public function test_registered_attachment_deletion_checks_scope_and_never_queues_shared_files(): void
+    {
+        $this->createWorkflowLetterStaff();
+        $this->grantPermissionsTo($this->otherId, ['COMMERCE_PRODUCT_FILE_DELETE']);
+        $this->grantPermissionsTo($this->managerId, ['COMMERCE_PRODUCT_FILE_DELETE']);
+        $disk = Storage::fake('public');
+        $subject = 'P270 attachment ' . Str::uuid();
+        $this->as($this->starterId)->post('/messages', [
+            'MessageTypeID' => 1, 'msgPriorityID' => 1, 'Subject' => $subject,
+            'RecipientType' => 1, 'RecipientUserIDs' => [$this->otherId],
+            'attachments' => [
+                UploadedFile::fake()->createWithContent('shared.txt', 'shared bytes'),
+                UploadedFile::fake()->createWithContent('keep.txt', 'keep bytes'),
+            ],
+        ])->assertRedirect(route('messages.index'))->assertSessionHasNoErrors();
+        $messageId = (int) DB::table('Messages')->where('Subject', $subject)->soleValue('MessageID');
+        $files = collect(DB::select('EXEC dbo.sp_GetMessageAttachmentsList ?', [$messageId]))->keyBy('FileName');
+        $shared = $files['shared.txt'];
+        $this->as($this->otherId)->post("/messages/{$messageId}/comment", [
+            'Comment' => 'P270 parent',
+            'comment_attachments' => [UploadedFile::fake()->createWithContent('reply.txt', 'reply bytes')],
+            'comment_attachment_descriptions' => [null],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $comment = DB::selectOne('EXEC dbo.sp_GetMessageComments ?', [$messageId]);
+        $file = DB::selectOne('EXEC dbo.sp_GetMessageCommentAttachments ?', [$comment->MessageCommentID]);
+
+        // Recreate a historical alias to the same physical file across attachment tables.
+        DB::table('MessageCommentAttachments')->where('MessageCommentAttachmentID', $file->MessageCommentAttachmentID)->update(['FilePath' => $shared->FilePath]);
+        $url = "/messages/{$messageId}/attachments/{$shared->MessageAttachmentID}";
+        $reply = "/messages/{$messageId}/comments/{$comment->MessageCommentID}/attachments/{$file->MessageCommentAttachmentID}";
+        DB::table('UserRoles')->where('UserID', $this->starterId)->delete();
+        $this->as($this->starterId)->deleteJson($url)->assertForbidden();
+        $this->as($this->managerId)->deleteJson($url)->assertForbidden();
+        $this->as($this->otherId)->deleteJson("/messages/{$messageId}/comments/0/attachments/{$file->MessageCommentAttachmentID}")->assertNotFound();
+
+        DB::beginTransaction();
+        try {
+            $this->deleteJson($url)->assertOk();
+            $this->assertDatabaseMissing('PendingAttachmentUploads', ['FilePath' => $shared->FilePath]);
+            $this->get($reply)->assertOk();
+            $this->deleteJson($reply)->assertOk();
+            $this->assertDatabaseHas('PendingAttachmentUploads', ['FilePath' => $shared->FilePath]);
+            $disk->assertExists([$files['keep.txt']->FilePath, $shared->FilePath]);
+        } finally {
+            DB::rollBack();
+        }
+
+        $disk->assertExists($shared->FilePath);
+        $this->get($url)->assertOk();
+        $this->get($reply)->assertOk();
+        $this->assertDatabaseMissing('PendingAttachmentUploads', ['FilePath' => $shared->FilePath]);
+        $this->deleteJson($reply)->assertOk();
+        $disk->assertExists($shared->FilePath);
+        $this->assertDatabaseHas('MessageComments', ['MessageCommentID' => $comment->MessageCommentID]);
+        $this->deleteJson($url)->assertOk();
+        $disk->assertMissing($shared->FilePath);
+        $disk->assertExists($files['keep.txt']->FilePath);
+        $this->assertDatabaseHas('Messages', ['MessageID' => $messageId]);
+        try {
+            DB::selectOne('EXEC dbo.sp_DeleteMessageAttachment ?, ?, ?', [$messageId, $shared->MessageAttachmentID, $this->starterId]);
+            $this->fail('A SQL call without the delete grant was accepted.');
+        } catch (QueryException $error) {
+            $this->assertSame(51031, (int) $error->errorInfo[1]);
+        }
     }
 
     public function test_forward_retry_succeeds_after_the_task_has_moved_to_its_new_recipient(): void

@@ -1,3 +1,4 @@
+import DeleteAttachmentButton from '../../Components/DeleteAttachmentButton';
 import AttachmentQueue, { attachmentFileSize, type AttachmentDraft } from '../../Components/AttachmentQueue';
 import AttachmentDescription from '../../Components/AttachmentDescription';
 import { requestForm } from '../../Utils/formRequest';
@@ -153,6 +154,7 @@ export default function MessageShow() {
         details,
         copies,
         attachments,
+        canDeleteMessageAttachments,
         statuses,
         users,
         comments,
@@ -919,6 +921,9 @@ export default function MessageShow() {
                                             <a href={url}>{file.FileName}</a>
                                             <Text type="secondary">{attachmentFileSize(Number(file.FileSize))} · {file.FileExtension ?? '—'}</Text>
                                             {image && <a href={url} target="_blank" rel="noopener noreferrer">پیش‌نمایش</a>}
+                                            {canDeleteMessageAttachments && <DeleteAttachmentButton url={url} name={file.FileName}
+                                                onDeleted={() => router.reload({ only: ['comments', 'cartableSeenToken'] })}
+                                                onError={error => showNotification('error', error)} />}
                                         </Space>
                                         <div>{descriptionEditor(file, url)}</div>
                                     </div>;
@@ -1065,15 +1070,19 @@ export default function MessageShow() {
                             {
                                 title: 'دانلود',
                                 key: 'download',
-                                width: 110,
+                                width: canDeleteMessageAttachments ? 210 : 110,
                                 align: 'center',
-                                render: (_, record: Attachment) => (
-                                    <a href={`/messages/${msg.MessageID}/attachments/${record.MessageAttachmentID}`} target="_blank" rel="noopener noreferrer">
-                                        <Button type="primary" ghost icon={<DownloadOutlined />} size="small">
-                                            دانلود
-                                        </Button>
-                                    </a>
-                                ),
+                                render: (_, record: Attachment) => {
+                                    const url = '/messages/' + msg.MessageID + '/attachments/' + record.MessageAttachmentID;
+                                    return <Space wrap>
+                                        <a href={url} target="_blank" rel="noopener noreferrer">
+                                            <Button type="primary" ghost icon={<DownloadOutlined />} size="small">دانلود</Button>
+                                        </a>
+                                        {canDeleteMessageAttachments && <DeleteAttachmentButton url={url} name={record.FileName}
+                                            onDeleted={() => router.reload({ only: ['attachments', 'cartableSeenToken'] })}
+                                            onError={error => showNotification('error', error)} />}
+                                    </Space>;
+                                },
                             },
                         ]}
                     />

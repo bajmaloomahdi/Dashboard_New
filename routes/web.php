@@ -393,6 +393,10 @@ Route::middleware('auth')->group(function () {
     Route::post('messages/{id}/copy', [MessageController::class, 'addCopy'])->name('messages.copy');
     Route::get('messages/{id}/attachments/{attachmentId}', [MessageController::class, 'downloadAttachment'])->name('messages.attachments.show');
     Route::get('messages/{id}/comments/{commentId}/attachments/{attachmentId}', [MessageController::class, 'downloadCommentAttachment'])->name('messages.comment-attachments.show');
+    Route::delete('messages/{id}/attachments/{attachmentId}', [MessageController::class, 'destroyAttachment'])
+        ->whereNumber(['id', 'attachmentId'])->name('messages.attachments.destroy');
+    Route::delete('messages/{id}/comments/{commentId}/attachments/{attachmentId}', [MessageController::class, 'destroyCommentAttachment'])
+        ->whereNumber(['id', 'commentId', 'attachmentId'])->name('messages.comment-attachments.destroy');
     Route::put('messages/{id}/attachments/{attachmentId}/description', [MessageController::class, 'updateAttachmentDescription'])
         ->whereNumber(['id', 'attachmentId'])->name('messages.attachments.description');
     Route::put('messages/{id}/comments/{commentId}/attachments/{attachmentId}/description', [MessageController::class, 'updateCommentAttachmentDescription'])
@@ -457,6 +461,8 @@ Route::middleware('auth')->group(function () {
     Route::post('/projects/{id}/comments', [ProjectsController::class, 'addComment'])->name('projects.comments.store');
     Route::put('/projects/{id}/activity/{kind}/{itemId}', [ProjectsController::class, 'updateCommentOrAttachment'])
         ->whereIn('kind', ['comment', 'file'])->whereNumber(['id', 'itemId'])->name('projects.activity.update');
+    Route::delete('/projects/{id}/attachments/{attachmentId}', [ProjectsController::class, 'destroyAttachment'])
+        ->whereNumber(['id', 'attachmentId'])->name('projects.attachments.destroy');
     Route::get('/projects/{id}/attachments/{attachmentId}', [ProjectsController::class, 'downloadAttachment'])->name('projects.attachments.show');
 
 

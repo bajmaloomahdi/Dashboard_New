@@ -1,3 +1,4 @@
+import { usePage } from '@inertiajs/react';
 import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import { Confirmation } from '../../../Components/Confirmation';
 import { newestFirst } from '../../../Utils/newestFirst';
@@ -83,6 +84,7 @@ const fileIcon = (ext: string | null) => {
  * دانلود همیشه با نامِ اصلیِ فایل و از Routeِ دارایِ دسترسی؛ حذف منطقی است (فایل رویِ سرور می‌ماند).
  */
 export default function PartyAttachmentsPanel({ partyId, items: initialItems, canManage }: PartyAttachmentsPanelProps) {
+    const canDeleteAttachments = canManage && Boolean(usePage().props.canDeleteAttachments);
     const [files, setFiles] = useState<PartyAttachment[]>(initialItems || []);
     const [uploading, setUploading] = useState(false);
     const [busyId, setBusyId] = useState<number | null>(null);
@@ -124,7 +126,7 @@ export default function PartyAttachmentsPanel({ partyId, items: initialItems, ca
 
     const handleDelete = async (attachmentId: number) => {
         setBusyId(attachmentId);
-        const res = await crmApi(`/crm/party-attachments/${attachmentId}/delete`, 'POST');
+        const res = await crmApi(`/crm/party-attachments/${attachmentId}/delete`, 'POST', { partyId });
         setBusyId(null);
         notify(res.success ? 'success' : 'error', res.message);
         if (res.success) setFiles((list) => list.filter((f) => f.PartyAttachmentID !== attachmentId));
@@ -229,9 +231,9 @@ export default function PartyAttachmentsPanel({ partyId, items: initialItems, ca
                                             <Tooltip title="ویرایشِ توضیحات">
                                                 <Button type="primary" size="small" shape="circle" icon={<EditOutlined />} onClick={() => startEdit(f)} />
                                             </Tooltip>
-                                            <Confirmation title="این فایل حذف شود؟" onConfirm={() => handleDelete(f.PartyAttachmentID)} okText="بله" cancelText="خیر">
+                                            {canDeleteAttachments && <Confirmation title="این فایل حذف شود؟" onConfirm={() => handleDelete(f.PartyAttachmentID)} okText="بله" cancelText="خیر">
                                                 <Button danger type="primary" size="small" shape="circle" loading={busyId === f.PartyAttachmentID} icon={<DeleteOutlined />} />
-                                            </Confirmation>
+                                            </Confirmation>}
                                         </>
                                     ) : null}
                                 </Space>

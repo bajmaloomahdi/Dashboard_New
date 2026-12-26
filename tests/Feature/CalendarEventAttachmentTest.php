@@ -20,7 +20,7 @@ class CalendarEventAttachmentTest extends TestCase
 {
     use CreatesPermissionlessUser, DatabaseTransactions;
 
-    private const CAL = ['CALENDAR_VIEW', 'CALENDAR_CREATE', 'CALENDAR_EDIT', 'CALENDAR_DELETE', 'CALENDAR_CREATE_FOR_OTHERS'];
+    private const CAL = ['CALENDAR_VIEW', 'CALENDAR_CREATE', 'CALENDAR_EDIT', 'CALENDAR_DELETE', 'CALENDAR_CREATE_FOR_OTHERS', 'COMMERCE_PRODUCT_FILE_DELETE'];
 
     protected function setUp(): void
     {
@@ -197,6 +197,21 @@ class CalendarEventAttachmentTest extends TestCase
         foreach ([$eventId, $otherId] as $id) {
             $this->actingAs(User::find($owner))->getJson("/calendar/events/{$id}")->assertOk()->assertJsonCount(1, 'attachments');
         }
+    }
+
+    public function test_event_editor_without_general_delete_grant_cannot_remove_a_saved_file(): void
+    {
+        $owner = $this->user(['CALENDAR_VIEW', 'CALENDAR_CREATE', 'CALENDAR_EDIT']);
+        $event = $this->event($owner);
+        $this->upload($owner, $event, [UploadedFile::fake()->create('keep.pdf', 5)])->assertOk();
+        $file = $this->getJson("/calendar/events/{$event}")->assertOk()->json('attachments.0');
+        $id = (int) $file['CalendarEventAttachmentID'];
+        $this->post("/calendar/events/save-with-attachments/{$event}", [
+            'event' => json_encode(['StartDateTime' => '2099-09-01 10:00:00', 'EndDateTime' => '2099-09-01 10:30:00']),
+            'removedAttachmentIds' => [$id],
+        ], ['Accept' => 'application/json'])->assertForbidden();
+        $this->assertSame(0, (int) DB::selectOne('EXEC dbo.sp_Calendar_DeactivateEventAttachments ?, ?, ?', [$event, $owner, "[{$id}]"])->Success);
+        $this->get($file['DownloadUrl'])->assertOk();
     }
 
     public function test_failure_to_insert_replacement_rolls_back_deactivation_and_event_edit(): void

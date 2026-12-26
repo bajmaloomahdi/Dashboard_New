@@ -240,6 +240,17 @@ class ProjectsController extends Controller
         return response()->json(['comments' => $comments, 'attachments' => $attachments]);
     }
 
+    public function destroyAttachment(Request $request, int $id, int $attachmentId)
+    {
+        AttachmentBatch::authorizeDeletion($request->user());
+        abort_unless($this->isActiveMember($id), 403, 'به این پروژه دسترسی ندارید.');
+        $actor = (int) Auth::id();
+        AttachmentBatch::deletePublic('project', $actor, $id, $attachmentId,
+            fn () => DB::selectOne('EXEC dbo.sp_DeleteProjectAttachment ?, ?, ?', [$id, $attachmentId, $actor]));
+
+        return response()->json(['success' => true, 'message' => 'پیوست حذف شد.']);
+    }
+
     /**
      * نمایش/دانلود یک ضمیمه‌ی پروژه — از طریق خود PHP سرو می‌شود (نه لینک مستقیم nginx/storage)
      * تا هم مشکل symlink بین کانتینرها دور زده شود و هم فقط اعضای پروژه دسترسی داشته باشند.

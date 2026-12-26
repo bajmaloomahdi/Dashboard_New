@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Database\QueryException;
@@ -11,6 +13,49 @@ use Illuminate\Validation\ValidationException;
 
 final class AttachmentBatch
 {
+    public const DELETE_PERMISSION = 'COMMERCE_PRODUCT_FILE_DELETE';
+
+    public static function canDelete(?User $user): bool
+    {
+        return $user && $user->IsActive && ! $user->IsLocked
+            && in_array(self::DELETE_PERMISSION, array_column(RequestPermissions::rows((int) $user->getAuthIdentifier()), 'PermissionCode'), true);
+    }
+
+    public static function authorizeDeletion(?User $user): void
+    {
+        abort_unless(self::canDelete($user), 403, 'مجوز حذف پیوست وجود ندارد.');
+    }
+
+    public static function afterDeletion(string $scope, int $actor, int $parent, array $attachmentIds, ?string $disk = null, ?string $path = null): void
+    {
+        $retired = $disk !== null ? self::retire($disk, $path) : null;
+        if ($retired !== null) {
+            self::requestCleanup($retired);
+        }
+        DB::afterCommit(function () use ($scope, $actor, $parent, $attachmentIds, $retired) {
+            Log::info('Attachment deleted', ['scope' => $scope, 'actor' => $actor, 'parent' => $parent, 'attachments' => $attachmentIds]);
+            if ($retired !== null) {
+                self::cleanup($retired, alreadyScheduled: true);
+            }
+        });
+    }
+
+    public static function deletePublic(string $scope, int $actor, int $parent, int $attachmentId, callable $delete): void
+    {
+        try {
+            DB::transaction(function () use ($scope, $actor, $parent, $attachmentId, $delete) {
+                $result = $delete();
+                abort_unless((int) ($result->Success ?? 0) === 1, 404, 'پیوست یافت نشد.');
+                self::afterDeletion($scope, $actor, $parent, [$attachmentId], 'public', $result->FilePath ?? null);
+            });
+        } catch (QueryException $error) {
+            if ((int) ($error->errorInfo[1] ?? 0) === 51031) {
+                abort(403, 'مجوز حذف این پیوست وجود ندارد.');
+            }
+            throw $error;
+        }
+    }
+
     public static function store(array $files, string $directory, callable $write, array $descriptions = []): mixed
     {
         $prepared = [];
@@ -127,6 +172,8 @@ final class AttachmentBatch
                 $disk = Storage::disk($row->DiskName);
                 if ($disk->delete($row->FilePath) || !$disk->exists($row->FilePath)) {
                     DB::statement('EXEC dbo.sp_CompleteAttachmentCleanup @Owner = ?, @UploadID = ?', [$owner, $row->UploadID]);
+                } else {
+                    Log::warning('Attachment cleanup failed and will be retried', ['upload' => $row->UploadID]);
                 }
             }
         } catch (\Throwable $error) {

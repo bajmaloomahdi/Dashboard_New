@@ -5,7 +5,9 @@ namespace Tests\Feature;
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
-use Tests\Concerns\CreatesCrmTitle;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Tests\Concerns\CreatesCrmRelatedPerson;
 use Tests\Concerns\CreatesPermissionlessUser;
 use Tests\TestCase;
 
@@ -15,7 +17,7 @@ use Tests\TestCase;
  */
 class CalendarEventLinksTest extends TestCase
 {
-    use CreatesCrmTitle, CreatesPermissionlessUser, DatabaseTransactions;
+    use CreatesCrmRelatedPerson, CreatesPermissionlessUser, DatabaseTransactions;
 
     private const RESPONSIBLE = 2;
     private const MEMBER = 3;
@@ -154,8 +156,8 @@ class CalendarEventLinksTest extends TestCase
         $member = $this->createUserWithoutRoles();
         $this->grantPermissionsTo($member, ['CALENDAR_VIEW']);
         $projectId = $this->project($member);
-        $personId = (int) $this->actingAs(User::find(self::RESPONSIBLE))->postJson('/crm/persons', ['titleId' => $this->crmTitleId(), 'lastName' => 'فردِ رویداد ' . bin2hex(random_bytes(3))])
-            ->assertOk()->json('personId');
+        $this->actingAs(User::find(self::RESPONSIBLE));
+        $personId = $this->createCrmRelatedPerson(self::PARTY);
         $eventId = (int) $this->actingAs(User::find(self::RESPONSIBLE))->postJson('/calendar/events', [
             'Title' => 'جلسهٔ پروژه', 'StartDateTime' => '2099-05-01 10:00:00', 'EndDateTime' => '2099-05-01 11:00:00', 'RecurrenceType' => 'NONE',
             'LinkedProjectIDs' => [$projectId], 'LinkedPartyIDs' => [self::PARTY], 'LinkedPersonIDs' => [$personId],
@@ -181,6 +183,40 @@ class CalendarEventLinksTest extends TestCase
         $this->actingAs(User::find(self::RESPONSIBLE))->putJson("/calendar/events/{$eventId}", $times + ['LinkedProjectIDs' => []])->assertOk();
         $this->assertSame(collect(["PARTY:" . self::PARTY, "PERSON:{$personId}"])->sort()->values()->all(), $this->links(self::RESPONSIBLE, $eventId));
         $this->assertNotContains($eventId, array_map(fn ($e) => (int) $e['EventID'], $this->projectEventIds(self::RESPONSIBLE, $projectId)->json('events')));
+    }
+
+    public function test_optional_event_links_support_empty_single_and_valid_joint_selections(): void
+    {
+        $this->actingAs(User::find(self::RESPONSIBLE));
+        $party = (int) $this->postJson('/crm/parties', [
+            'partyNature' => 'LEGAL', 'officialName' => 'P270 party ' . bin2hex(random_bytes(6)),
+        ])->assertOk()->json('partyId');
+        $person = $this->createCrmRelatedPerson($party);
+        $unrelated = $this->createCrmRelatedPerson(self::PARTY);
+        $times = ['StartDateTime' => '2099-05-01 10:00:00', 'EndDateTime' => '2099-05-01 11:00:00'];
+        foreach ([
+            [[], [], []],
+            [[$party], [], ["PARTY:{$party}"]],
+            [[], [$person], ["PERSON:{$person}"]],
+        ] as [$parties, $people, $links]) {
+            $id = (int) $this->postJson('/calendar/events', $times + [
+                'Title' => 'P270 optional', 'LinkedPartyIDs' => $parties, 'LinkedPersonIDs' => $people,
+            ])->assertOk()->json('eventId');
+            $this->putJson("/calendar/events/{$id}", $times)->assertOk();
+            $this->assertSame($links, $this->links(self::RESPONSIBLE, $id));
+        }
+
+        $event = (int) $this->postJson('/calendar/events', $times + [
+            'Title' => 'P270 joint', 'RecurrenceType' => 'DAILY', 'RecurrenceEndDate' => '2099-05-03',
+            'LinkedPartyIDs' => [$party], 'LinkedPersonIDs' => [$person],
+        ])->assertOk()->json('eventId');
+        $this->putJson("/calendar/events/{$event}", $times + ['LinkedPersonIDs' => [$unrelated]])->assertUnprocessable();
+        $this->putJson("/calendar/events/{$event}/occurrence", $times + ['OriginalStart' => $times['StartDateTime']])->assertOk();
+        $this->assertSame(["PARTY:{$party}", "PERSON:{$person}"], $this->links(self::RESPONSIBLE, $event));
+        $this->putJson("/calendar/events/{$event}", $times + ['LinkedPartyIDs' => []])->assertOk();
+        $this->assertSame(["PERSON:{$person}"], $this->links(self::RESPONSIBLE, $event));
+        $this->putJson("/calendar/events/{$event}", $times + ['LinkedPersonIDs' => []])->assertOk();
+        $this->assertSame([], $this->links(self::RESPONSIBLE, $event));
     }
 
     public function test_crm_links_need_crm_view_and_projects_must_be_visible(): void
@@ -216,6 +252,37 @@ class CalendarEventLinksTest extends TestCase
         $projectId = (int) DB::table('Projects')->where('ProjectTitle', $title)->soleValue('ProjectID');
         $eventId = (int) DB::table('ProjectDeadlineEvents')->where('ProjectID', $projectId)->soleValue('EventID');
         $this->assertSame(["PARTY:{$partyId}", "PROJECT:{$projectId}"], $this->links(self::RESPONSIBLE, $eventId));
+    }
+
+    public function test_project_member_with_attachment_grant_can_remove_another_members_file(): void
+    {
+        $disk = Storage::fake('public');
+        $member = $this->createUserWithoutRoles();
+        $outsider = $this->createUserWithoutRoles();
+        $this->grantPermissionsTo($member, ['COMMERCE_PRODUCT_FILE_DELETE']);
+        $this->grantPermissionsTo($outsider, ['COMMERCE_PRODUCT_FILE_DELETE']);
+        $project = $this->project($member);
+        $otherProject = $this->project($member);
+
+        $this->actingAs(User::find(self::RESPONSIBLE))->post("/projects/{$project}/comments", [
+            'Comment' => 'P270 project comment',
+            'attachments' => [
+                UploadedFile::fake()->createWithContent('remove.txt', 'remove'),
+                UploadedFile::fake()->createWithContent('keep.txt', 'keep'),
+            ],
+        ], ['Accept' => 'application/json'])->assertOk();
+        $rows = collect(DB::select('EXEC dbo.sp_GetProjectAttachmentsList ?', [$project]))->keyBy('FileName');
+        $id = $rows['remove.txt']->ProjectAttachmentID;
+        $uri = "/projects/{$project}/attachments/{$id}";
+        $this->actingAs(User::find($outsider))->deleteJson($uri)->assertForbidden();
+        $this->actingAs(User::find($member))->deleteJson("/projects/{$otherProject}/attachments/{$id}")->assertNotFound();
+        $this->deleteJson($uri)->assertOk();
+        $this->get($uri)->assertNotFound();
+        $this->getJson("/projects/{$project}/comments")->assertOk()
+            ->assertJsonCount(1, 'comments')->assertJsonCount(1, 'attachments')
+            ->assertJsonPath('attachments.0.FileName', 'keep.txt');
+        $disk->assertExists($rows['keep.txt']->FilePath);
+        $disk->assertMissing($rows['remove.txt']->FilePath);
     }
 
     public function test_party_autocomplete_is_bounded_and_requires_crm_view(): void

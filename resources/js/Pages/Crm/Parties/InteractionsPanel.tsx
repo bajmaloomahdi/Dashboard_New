@@ -1,3 +1,5 @@
+import { usePage } from '@inertiajs/react';
+import { askConfirmation } from '../../../Components/Confirmation';
 import AttachmentQueue, { appendAttachmentDrafts, type AttachmentDraft } from '../../../Components/AttachmentQueue';
 import PartyTabActions from '../../../Components/Crm/PartyTabActions';
 import type { JSX } from 'react';
@@ -177,6 +179,7 @@ export const formatSize = (bytes: number | string) => {
  * دکمه‌هایِ «انجام شد/لغو» (فقط برایِ تعاملِ برنامه‌ریزی‌شده) انجام می‌شود.
  */
 export default function InteractionsPanel({ partyId, personId, items: initialItems, relatedPersons = [], relatedPartyIds = [], users, interactionTypes, canManage, canDelete = false }: InteractionsPanelProps) {
+    const canDeleteAttachments = canManage && Boolean(usePage().props.canDeleteAttachments);
     const isPersonMode = partyId === undefined && personId !== undefined;
     const [items, setItems] = useState<Interaction[]>(initialItems || []);
     const [typeFilter, setTypeFilter] = useState<number | null>(null);
@@ -825,9 +828,13 @@ export default function InteractionsPanel({ partyId, personId, items: initialIte
                                         <Tooltip title="بازگرداندن">
                                             <Button type="text" size="small" icon={<UndoOutlined />} disabled={saving} onClick={() => setRemovedIds((ids) => ids.filter((x) => x !== a.InteractionAttachmentID))} />
                                         </Tooltip>
-                                    ) : (
+                                    ) : canDeleteAttachments && (
                                         <Tooltip title="حذفِ پیوست (با ذخیره اعمال می‌شود)">
-                                            <Button type="text" size="small" danger icon={<DeleteOutlined />} disabled={saving} onClick={() => setRemovedIds((ids) => [...ids, a.InteractionAttachmentID])} />
+                                            <Button type="text" size="small" danger icon={<DeleteOutlined />} disabled={saving} onClick={async () => {
+                                                if (await askConfirmation({ title: 'حذف پیوست', content: a.FileName, okText: 'حذف پس از ذخیره', cancelText: 'انصراف' })) {
+                                                    setRemovedIds((ids) => [...ids, a.InteractionAttachmentID]);
+                                                }
+                                            }} />
                                         </Tooltip>
                                     )}
                                 </div>

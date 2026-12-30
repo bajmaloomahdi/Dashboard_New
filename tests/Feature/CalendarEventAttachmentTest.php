@@ -205,12 +205,11 @@ class CalendarEventAttachmentTest extends TestCase
         $eventId = $this->event($owner, ['RecurrenceType' => 'DAILY', 'RecurrenceEndDate' => '2099-09-10']);
         $secondStart = '2099-09-02 10:00:00';
         $thirdStart = '2099-09-03 10:00:00';
-        $this->post("/calendar/events/save-with-attachments/{$eventId}", [
-            'event' => json_encode(['StartDateTime' => '2099-09-01 10:00:00', 'EndDateTime' => '2099-09-01 10:30:00']),
-            'files' => [UploadedFile::fake()->createWithContent('series.txt', 'series')],
-        ], ['Accept' => 'application/json'])->assertOk();
-        $series = $this->getJson("/calendar/events/{$eventId}")->assertOk()->json('attachments.0.CalendarEventAttachmentID');
-        $this->assertNotNull($series);
+        $series = DB::table('CalendarEventAttachments')->insertGetId([
+            'EventID' => $eventId, 'FileName' => 'series.txt', 'FileSize' => 6,
+            'FilePath' => 'archive/series.txt', 'UserID_InsertFirst' => $owner,
+        ], 'CalendarEventAttachmentID');
+        Storage::disk('local')->put('archive/series.txt', 'series');
         foreach ([$secondStart => 'second.txt', $thirdStart => 'third.txt'] as $scope => $filename) {
             $this->post('/calendar/events/'.$eventId.'/attachments?occurrence='.rawurlencode($scope), [
                 'files' => [UploadedFile::fake()->createWithContent($filename, $filename)],
@@ -227,13 +226,15 @@ class CalendarEventAttachmentTest extends TestCase
 
         $this->deleteJson("{$detail}/attachments/{$second}".$thirdQuery)->assertNotFound();
         $this->deleteJson("{$detail}/attachments/{$second}".$secondQuery)->assertOk()
-            ->assertJsonCount(1, 'attachments')->assertJsonPath('attachments.0.FileName', 'series.txt');
+            ->assertJsonCount(0, 'attachments');
         $this->assertDatabaseHas('CalendarEventAttachments', ['CalendarEventAttachmentID' => $second, 'IsActive' => 0]);
-        $this->getJson($detail.$thirdQuery)->assertOk()->assertJsonCount(2, 'attachments');
+        $thirdDetail = $this->getJson($detail.$thirdQuery)->assertOk()
+            ->assertJsonCount(1, 'attachments')
+            ->assertJsonPath('sharedSeriesActivity.attachments.0.CalendarEventAttachmentID', (string) $series);
 
-        $this->deleteJson("{$detail}/attachments/{$series}".$thirdQuery)->assertOk()
-            ->assertJsonCount(1, 'attachments')->assertJsonPath('attachments.0.FileName', 'third.txt');
-        $this->getJson($detail.$secondQuery)->assertOk()->assertJsonCount(0, 'attachments');
+        $this->get($thirdDetail->json('sharedSeriesActivity.attachments.0.DownloadUrl'))->assertOk();
+        $this->deleteJson("{$detail}/attachments/{$series}".$thirdQuery)->assertNotFound();
+        $this->assertDatabaseHas('CalendarEventAttachments', ['CalendarEventAttachmentID' => $series, 'IsActive' => 1]);
         $this->assertEquals($eventBefore, DB::table('CalendarEvents')->where('EventID', $eventId)->first());
         Storage::disk('local')->assertExists($physicalPaths);
     }
@@ -295,13 +296,16 @@ class CalendarEventAttachmentTest extends TestCase
     {
         $owner = $this->user();
         $eventId = $this->event($owner, ['RecurrenceType' => 'DAILY', 'RecurrenceEndDate' => '2099-09-10']);
-        $this->upload($owner, $eventId, [UploadedFile::fake()->create('first-day.pdf', 10)])->assertOk();
+        $this->post("/calendar/events/{$eventId}/attachments?occurrence=2099-09-01T10:00:00", [
+            'files' => [UploadedFile::fake()->create('first-day.pdf', 10)],
+        ], ['Accept' => 'application/json'])->assertOk();
         $this->post("/calendar/events/save-with-attachments/{$eventId}", [
             'event' => json_encode([
                 'StartDateTime' => '2099-09-02 11:00:00',
                 'EndDateTime' => '2099-09-02 11:30:00',
                 'OriginalStart' => '2099-09-02 10:00:00',
             ]),
+            'attachmentOccurrence' => '2099-09-02 10:00:00',
             'files' => [UploadedFile::fake()->create('agenda.pdf', 10)],
         ], ['Accept' => 'application/json'])->assertOk();
 
@@ -313,6 +317,7 @@ class CalendarEventAttachmentTest extends TestCase
         $edit = ['StartDateTime' => '2099-09-03 11:00:00', 'EndDateTime' => '2099-09-03 11:30:00'];
         $this->post("/calendar/events/save-with-attachments/{$eventId}", [
             'event' => json_encode($edit + ['OriginalStart' => '2099-09-03 10:00:00']),
+            'attachmentOccurrence' => '2099-09-03 10:00:00',
             'removedAttachmentIds' => [$occurrenceAttachment],
         ], ['Accept' => 'application/json'])->assertUnprocessable();
         $this->post("/calendar/events/save-with-attachments/{$eventId}", [
@@ -321,11 +326,52 @@ class CalendarEventAttachmentTest extends TestCase
         ], ['Accept' => 'application/json'])->assertUnprocessable();
         $this->post("/calendar/events/save-with-attachments/{$eventId}", [
             'event' => json_encode(['StartDateTime' => '2099-09-02 11:00:00', 'EndDateTime' => '2099-09-02 11:30:00', 'OriginalStart' => '2099-09-02 10:00:00']),
+            'attachmentOccurrence' => '2099-09-02 10:00:00',
             'removedAttachmentIds' => [$occurrenceAttachment],
         ], ['Accept' => 'application/json'])->assertOk();
         $this->getJson("/calendar/events/{$eventId}?occurrence=2099-09-02T10:00:00")->assertOk()->assertJsonCount(0, 'attachments');
         $this->getJson("/calendar/events/{$eventId}?occurrence=2099-09-01T10:00:00")->assertOk()
             ->assertJsonPath('attachments.0.FileName', 'first-day.pdf');
+    }
+
+    public function test_comments_search_and_mutations_are_isolated_by_original_start(): void
+    {
+        $owner = $this->user([...self::CAL, 'CALENDAR_COMMENT_VIEW', 'CALENDAR_COMMENT_ADD', 'CALENDAR_COMMENT_EDIT']);
+        $eventId = $this->event($owner, ['RecurrenceType' => 'DAILY', 'RecurrenceEndDate' => '2099-09-03']);
+        $detail = "/calendar/events/{$eventId}";
+        $query = fn ($day) => '?occurrence=2099-09-0'.$day.'T10:00:00';
+        $legacy = DB::table('CalendarEventComments')->insertGetId([
+            'EventID' => $eventId, 'CommentText' => 'legacyseriesonly', 'UserID_InsertFirst' => $owner,
+        ], 'CommentID');
+
+        $this->postJson($detail.'/comments', ['Text' => 'missing scope'])->assertUnprocessable();
+        $this->postJson($detail.'/comments'.$query(4), ['Text' => 'invalid day'])->assertUnprocessable();
+        $comments = [];
+        foreach ([1, 2, 3] as $day) {
+            $comments[$day] = $this->postJson($detail.'/comments'.$query($day), ['Text' => 'termday'.$day])
+                ->assertOk()->assertJsonCount(1, 'comments')->json('comments.0.CommentID');
+        }
+        $this->getJson($detail.$query(2))->assertOk()->assertJsonPath('sharedSeriesActivity.comments.0.CommentID', (string) $legacy);
+        $this->deleteJson($detail.'/comments/'.$legacy.$query(2))->assertUnprocessable();
+        $this->putJson($detail.'/comments/'.$comments[1].$query(2), ['Text' => 'wrong occurrence'])->assertUnprocessable();
+        $this->deleteJson($detail.'/comments/'.$comments[2].$query(1))->assertUnprocessable();
+        $this->putJson($detail.'/comments/'.$comments[2].$query(2), ['Text' => 'editedterm'])
+            ->assertOk()->assertJsonPath('comments.0.CommentText', 'editedterm');
+
+        $occurrences = array_map(fn ($d) => ['EventID' => $eventId, 'OriginalStart' => "2099-09-0{$d} 10:00:00"], [1, 2, 3]);
+        $this->postJson('/calendar/search-comments', ['q' => 'editedterm', 'occurrences' => $occurrences])
+            ->assertOk()->assertJsonPath('matches', [$eventId.'|2099-09-02 10:00:00']);
+        $this->postJson('/calendar/search-comments', ['q' => 'legacyseriesonly', 'occurrences' => $occurrences])
+            ->assertOk()->assertJsonPath('matches', []);
+
+        $viewer = $this->user(['CALENDAR_VIEW', 'CALENDAR_VIEW_OTHERS', 'CALENDAR_COMMENT_VIEW']);
+        $this->actingAs(User::find($viewer))->deleteJson($detail.'/comments/'.$comments[2].$query(2))->assertForbidden();
+        $this->actingAs(User::find($owner))->deleteJson($detail.'/comments/'.$comments[2].$query(2))
+            ->assertOk()->assertJsonCount(0, 'comments');
+        $this->getJson($detail.'/comments'.$query(1))->assertOk()->assertJsonPath('comments.0.CommentText', 'termday1');
+        $this->getJson($detail.'/comments'.$query(3))->assertOk()->assertJsonPath('comments.0.CommentText', 'termday3');
+        $this->assertDatabaseHas('CalendarEventComments', ['CommentID' => $comments[2], 'IsActive' => 0]);
+        $this->assertDatabaseHas('CalendarEventComments', ['CommentID' => $legacy, 'IsActive' => 1, 'OriginalStart' => null]);
     }
 
     public function test_blocked_types_and_too_many_files_are_rejected_without_partial_saves(): void

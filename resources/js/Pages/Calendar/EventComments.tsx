@@ -1,14 +1,15 @@
 import { newestFirst } from '../../Utils/newestFirst';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Avatar, Button, Empty, Input, Spin, Tabs, Typography } from 'antd';
-import { EditOutlined, SendOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EditOutlined, SendOutlined } from '@ant-design/icons';
 import type React from 'react';
+import { askConfirmation } from '../../Components/Confirmation';
+import { requestForm } from '../../Utils/formRequest';
 import { gregorianToJalaliDateTimeDisplay } from '../../Utils/jalali';
 
 const { Text } = Typography;
 
-/** توضیحِ رویداد (پچِ ۱۲۹) — نویسنده و زمان را سرور ثبت می‌کند؛ ویرایش/حذف ندارد */
-interface EventComment {
+export interface EventComment {
     CommentID: number | string;
     CommentText: string;
     UserID: number | string;
@@ -19,13 +20,23 @@ interface EventComment {
     EditedByName?: string | null;
 }
 
+export function SeriesCommentArchive({ comments }: { comments: EventComment[] }) {
+    return newestFirst(comments, comment => comment.CreatedAt, comment => comment.CommentID).map(comment => (
+        <div key={comment.CommentID} style={{ marginBlock: 10 }}>
+            <Text strong>{comment.UserName || 'کاربر'}</Text>{' '}
+            <Text type="secondary" dir="ltr">{gregorianToJalaliDateTimeDisplay(comment.CreatedAt)}</Text>
+            <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{comment.CommentText}</div>
+        </div>
+    ));
+}
+
 function getXsrfToken(): string {
     const m = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
     return m ? decodeURIComponent(m[1]) : '';
 }
 
 /** فهرستِ توضیحاتِ رویداد + ثبتِ توضیحِ تازه (اگر canAdd) + ویرایشِ متن (اگر canEdit — پچِ ۱۳۷) */
-export function EventComments({ eventId, occurrenceStart, canAdd, canEdit = false, onCount, attachments }: { eventId: number; occurrenceStart?: string; canAdd: boolean; canEdit?: boolean; onCount?: (n: number) => void; attachments?: ReactNode }) {
+export function EventComments({ eventId, occurrenceStart, canAdd, canEdit = false, onCount, onChanged, attachments }: { eventId: number; occurrenceStart?: string; canAdd: boolean; canEdit?: boolean; onCount?: (n: number) => void; onChanged?: () => void; attachments?: ReactNode }) {
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editText, setEditText] = useState('');
     const [editSaving, setEditSaving] = useState(false);
@@ -33,6 +44,8 @@ export function EventComments({ eventId, occurrenceStart, canAdd, canEdit = fals
     const [loading, setLoading] = useState(false);
     const [text, setText] = useState('');
     const [saving, setSaving] = useState(false);
+    const [deletingId, setDeletingId] = useState<string | null>(null);
+    const occurrenceQuery = occurrenceStart ? '?occurrence=' + encodeURIComponent(occurrenceStart) : '';
     const [error, setError] = useState<string | null>(null);
 
     const apply = (list: EventComment[]) => {
@@ -73,6 +86,7 @@ export function EventComments({ eventId, occurrenceStart, canAdd, canEdit = fals
             if (res.ok && data.success) {
                 apply(data.comments || []);
                 setEditingId(null);
+                onChanged?.();
             } else {
                 setError((data.errors && (Object.values(data.errors).flat()[0] as string)) || data.message || 'ویرایشِ توضیح ممکن نشد.');
             }
@@ -96,11 +110,37 @@ export function EventComments({ eventId, occurrenceStart, canAdd, canEdit = fals
             if (res.ok && data.success) {
                 apply(data.comments || []);
                 setText('');
+                onChanged?.();
             } else {
                 setError((data.errors && (Object.values(data.errors).flat()[0] as string)) || data.message || 'ثبتِ توضیح ممکن نشد.');
             }
         } finally {
             setSaving(false);
+        }
+    };
+
+    const remove = async (commentId: string) => {
+        if (deletingId || !await askConfirmation({
+            title: 'حذف توضیح',
+            content: occurrenceStart ? 'توضیح از همین نوبت حذف شود؟' : 'توضیح حذف شود؟',
+            okText: 'حذف',
+            cancelText: 'انصراف',
+            okButtonProps: { danger: true },
+        })) return;
+        setDeletingId(commentId);
+        setError(null);
+        try {
+            const result = await requestForm('/calendar/events/' + eventId + '/comments/' + commentId + occurrenceQuery, 'DELETE');
+            if (!result.success) {
+                setError(result.message);
+                return;
+            }
+            apply(result.comments || []);
+            onChanged?.();
+        } catch {
+            setError('ارتباط با سرور برقرار نشد.');
+        } finally {
+            setDeletingId(null);
         }
     };
 
@@ -141,6 +181,7 @@ export function EventComments({ eventId, occurrenceStart, canAdd, canEdit = fals
                                     <Text strong>{c.UserName || 'کاربر'}</Text>
                                     <Text type="secondary" style={{ fontSize: 12 }} dir="ltr">{gregorianToJalaliDateTimeDisplay(c.CreatedAt)}</Text>
                                     {canEdit && editingId !== String(c.CommentID) ? (
+                                        <>
                                         <Button
                                             type="text"
                                             size="small"
@@ -153,6 +194,12 @@ export function EventComments({ eventId, occurrenceStart, canAdd, canEdit = fals
                                         >
                                             ویرایش
                                         </Button>
+                                        <Button type="text" size="small" danger icon={<DeleteOutlined />}
+                                            loading={deletingId === String(c.CommentID)} disabled={deletingId !== null || editSaving}
+                                            onClick={() => void remove(String(c.CommentID))}>
+                                            حذف توضیح
+                                        </Button>
+                                        </>
                                     ) : null}
                                 </div>
                                 {editingId === String(c.CommentID) ? (
@@ -194,6 +241,7 @@ export function EventDetailTabs({
     onTabChange,
     attachments,
     attachmentCount = 0,
+    onCommentsChanged,
     children,
 }: {
     eventId: number;
@@ -207,6 +255,7 @@ export function EventDetailTabs({
     /** ضمائمِ رویداد (فهرست + افزودن) — بالایِ تبِ «توضیحات و ضمائم» */
     attachments?: React.ReactNode;
     attachmentCount?: number;
+    onCommentsChanged?: () => void;
     children: React.ReactNode;
 }) {
     const [count, setCount] = useState<number | null>(null);
@@ -227,7 +276,7 @@ export function EventDetailTabs({
                     forceRender: true, // تعدادِ توضیحات از همان ابتدا رویِ عنوانِ تب
                     children: (
                         <EventComments key={occurrenceStart ?? eventId} eventId={eventId} occurrenceStart={occurrenceStart}
-                            canAdd={canAdd} canEdit={canEditComments} onCount={setCount} attachments={attachments} />
+                            canAdd={canAdd} canEdit={canEditComments} onCount={setCount} onChanged={onCommentsChanged} attachments={attachments} />
                     ),
                 },
             ]}

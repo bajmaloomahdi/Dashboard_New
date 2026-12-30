@@ -3,6 +3,7 @@ import { Alert, Button, Card, Pagination, Space, Spin, Tag, message } from 'antd
 import { router } from '@inertiajs/react';
 import AgendaFilters from '../Calendar/AgendaFilters';
 import { matchesSearch } from '../Calendar/calendarUtils';
+import { commentOccurrenceKey, useCommentMatches } from '../Calendar/occurrenceCommentSearch';
 import AgendaView from '../Calendar/AgendaView';
 import EventDetailsModal from '../Calendar/EventDetailsModal';
 import type { CalendarEvent, CalendarPermission } from '../../Types';
@@ -32,7 +33,7 @@ export default function ProjectEventsTab({ projectId, endpoint, currentUserId = 
     const projectMode = projectId !== undefined;
     const eventsUrl = endpoint ?? `/projects/${projectId}/events`;
     const [summary, setSummary] = useState<{
-        events: CalendarEvent[]; commentCounts?: Record<number, number> | null; permissions?: CalendarPermission[]; currentUserId?: number;
+        events: CalendarEvent[]; commentCounts?: Record<string, number> | null; permissions?: CalendarPermission[]; currentUserId?: number;
         interactions?: ProjectInteraction[] | null; canManageInteractions?: boolean; canDeleteInteractions?: boolean;
     } | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -88,12 +89,14 @@ export default function ProjectEventsTab({ projectId, endpoint, currentUserId = 
 
     const agendaStart = agendaFrom ? new Date(agendaFrom + 'T00:00:00') : range.from;
     const tokens = normalizeForSearch(agendaQuery).split(' ').filter(Boolean);
+    const [commentRevision, setCommentRevision] = useState(0);
+    const commentMatches = useCommentMatches(agendaQuery, summary?.events ?? null, undefined, commentRevision);
     const visibleEvents = (summary?.events ?? []).filter((event) =>
         (!agendaFrom || event.EndDateTime.slice(0, 10) >= agendaFrom)
         && agendaStatuses.includes(event.Status === 'TENTATIVE' ? 'CONFIRMED' : event.Status)
         && (projectMode && Number(event.IsBusyOnly) === 1
             ? tokens.every(token => 'مشغول'.includes(token))
-            : matchesSearch(event, agendaQuery)),
+            : matchesSearch(event, agendaQuery) || commentMatches.has(commentOccurrenceKey(event))),
     );
     const visibleInteractions = (summary?.interactions ?? []).filter(item => {
         const status = item.Status === 'PLANNED' ? 'CONFIRMED' : item.Status === 'CANCELED' ? 'CANCELLED' : item.Status;
@@ -191,7 +194,10 @@ export default function ProjectEventsTab({ projectId, endpoint, currentUserId = 
                     }
                     router.visit(`/calendar?${params}`);
                 }}
-                onChanged={load}
+                onChanged={() => {
+                    setCommentRevision(revision => revision + 1);
+                    void load();
+                }}
             />
         </Card>
     );

@@ -14,6 +14,7 @@ import {
     Segmented,
     Divider,
     Checkbox,
+    Collapse,
 } from 'antd';
 import {
     EditOutlined,
@@ -35,7 +36,7 @@ import type { CalendarEventAttendee, CalendarPermission, ReminderOption } from '
 import { parseDT, previousResponseText, recurrenceSummary } from './calendarUtils';
 import EventAttachmentList, { EventAttachment, saveEventAttachmentDescription, uploadEventAttachments } from './EventAttachments';
 import AttachmentQueue, { type AttachmentDraft } from '../../Components/AttachmentQueue';
-import { EventDetailTabs } from './EventComments';
+import { EventDetailTabs, SeriesCommentArchive, type EventComment } from './EventComments';
 import type { EventLink } from './EventLinksFields';
 
 const { Text, Paragraph } = Typography;
@@ -143,6 +144,8 @@ export default function EventDetailsModal({
     const [event, setEvent] = useState<EventDetail | null>(null);
     const [attendees, setAttendees] = useState<CalendarEventAttendee[]>([]);
     const [attachments, setAttachments] = useState<EventAttachment[]>([]);
+    const [activityStart, setActivityStart] = useState<string>();
+    const [seriesArchive, setSeriesArchive] = useState<{ comments: EventComment[]; attachments: EventAttachment[] } | null>(null);
     const [canDeleteAttachments, setCanDeleteAttachments] = useState(false);
     const [deletingId, setDeletingId] = useState<number | null>(null);
     const attachmentRequest = useRef<AbortController | null>(null);
@@ -173,6 +176,8 @@ export default function EventDetailsModal({
                 setOccurrenceStatus(data.occurrenceStatus ?? null);
                 setAttendees(data.attendees || []);
                 setAttachments(data.attachments || []);
+                setActivityStart(data.activityOriginalStart ?? undefined);
+                setSeriesArchive(data.sharedSeriesActivity ?? null);
                 setLinks(data.links || []);
                 setMyReminder(data.reminderOffsetMinutes ?? NO_REMINDER);
             })
@@ -191,6 +196,9 @@ export default function EventDetailsModal({
         const loadController = new AbortController();
         setCanDeleteAttachments(false);
         setDeletingId(null);
+        setEvent(null);
+        setActivityStart(undefined);
+        setSeriesArchive(null);
         if (open && eventId) reload(loadController.signal);
         setAllOccurrences(false);
         setActiveTab('details');
@@ -268,7 +276,7 @@ export default function EventDetailsModal({
     const uploadPending = async () => {
         if (!eventId || !pendingFiles.length) return;
         setUploading(true);
-        const res = await uploadEventAttachments(eventId, pendingFiles, occurrence?.start.slice(0, 19));
+        const res = await uploadEventAttachments(eventId, pendingFiles, activityStart);
         setUploading(false);
         if (res.success) {
             notify('success', res.message || 'فایل ضمیمه شد.');
@@ -281,7 +289,7 @@ export default function EventDetailsModal({
     };
     const saveAttachmentNote = async (attachmentId: number, description: string) => {
         if (!eventId) return false;
-        const res = await saveEventAttachmentDescription(eventId, attachmentId, description, occurrence?.start.slice(0, 19));
+        const res = await saveEventAttachmentDescription(eventId, attachmentId, description, activityStart);
         if (res.success) {
             if (res.attachments) setAttachments(res.attachments);
             notify('success', res.message || 'توضیحِ ضمیمه ثبت شد.');
@@ -297,9 +305,7 @@ export default function EventDetailsModal({
         const controller = new AbortController();
         attachmentRequest.current = controller;
         setDeletingId(id);
-        const scope = isRecurringEvent
-            ? (attachment.OriginalStart ? 'این پیوست فقط از همین نوبت حذف می‌شود.' : 'این پیوست از همهٔ نوبت‌های سری حذف می‌شود.')
-            : '';
+        const scope = isRecurringEvent ? 'این پیوست فقط از همین نوبت حذف می‌شود.' : '';
         try {
             const confirmed = await askConfirmation({
                 title: 'حذف پیوست',
@@ -311,7 +317,7 @@ export default function EventDetailsModal({
             if (!confirmed || controller.signal.aborted) return;
 
             const url = '/calendar/events/' + eventId + '/attachments/' + id;
-            const query = occurrence?.start ? '?occurrence=' + encodeURIComponent(occurrence.start.slice(0, 19)) : '';
+            const query = activityStart ? '?occurrence=' + encodeURIComponent(activityStart) : '';
             const result = await api(url + query, 'DELETE', undefined, controller.signal);
             if (controller.signal.aborted) return;
             if (result.success) {
@@ -395,12 +401,13 @@ export default function EventDetailsModal({
                         <EventDetailTabs
                             onTabChange={setActiveTab}
                             eventId={Number(event.EventID)}
-                            occurrenceStart={occurrence?.start.slice(0, 19)}
+                            occurrenceStart={activityStart}
                             canView={canViewComments}
                             canAdd={permissions.includes('CALENDAR_COMMENT_ADD')}
                             canEditComments={permissions.includes('CALENDAR_COMMENT_EDIT')}
                             attachments={attachmentsBlock}
                             attachmentCount={attachments.length}
+                            onCommentsChanged={onChanged}
                         >
                         <div>
                             <Space wrap style={{ marginBottom: 12 }}>
@@ -560,6 +567,17 @@ export default function EventDetailsModal({
                                         />
                                     </div>
                                 </>
+                            )}
+
+                            {seriesArchive && (seriesArchive.comments.length > 0 || seriesArchive.attachments.length > 0) && (
+                                <Collapse style={{ marginTop: 12 }} items={[{
+                                    key: 'series-archive',
+                                    label: 'سوابق مشترک سری',
+                                    children: <>
+                                        <EventAttachmentList items={seriesArchive.attachments} />
+                                        <SeriesCommentArchive comments={seriesArchive.comments} />
+                                    </>,
+                                }]} />
                             )}
 
                             {!canManage && !relatedToEvent && (

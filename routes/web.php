@@ -487,6 +487,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/calendar/events/{id}/comments', [CalendarController::class, 'comments'])->whereNumber('id')->name('calendar.events.comments.index');
     Route::post('/calendar/events/{id}/comments', [CalendarController::class, 'storeComment'])->whereNumber('id')->name('calendar.events.comments.store');
     // پچِ ۱۳۷ — ویرایشِ متنِ توضیح، موضوع/متنِ رویداد و توضیحِ ضمیمه
+    Route::delete('/calendar/events/{id}/comments/{commentId}', [CalendarController::class, 'destroyComment'])->whereNumber('id')->whereNumber('commentId')->name('calendar.events.comments.destroy');
     Route::put('/calendar/events/{id}/comments/{commentId}', [CalendarController::class, 'updateComment'])->whereNumber('id')->whereNumber('commentId')->name('calendar.events.comments.update');
     Route::post('/calendar/events/{id}/content', [CalendarController::class, 'updateContent'])->whereNumber('id')->name('calendar.events.content');
     Route::delete('/calendar/events/{id}/attachments/{attachmentId}', [CalendarController::class, 'destroyAttachment'])

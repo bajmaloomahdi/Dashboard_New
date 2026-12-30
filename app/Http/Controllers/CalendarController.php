@@ -265,7 +265,15 @@ class CalendarController extends Controller
         }
 
         $seriesStart = $event->StartDateTime;
-        if ($occurrenceStart && ($event->RecurrenceType ?? 'NONE') !== 'NONE') {
+        $seriesSchedule = [
+            'start' => $event->StartDateTime,
+            'end' => $event->EndDateTime,
+            'allDay' => (bool) $event->IsAllDay,
+            'color' => $event->Color,
+        ];
+        $activityStart = $this->activityOccurrence($request, $id, $event);
+        if ($activityStart !== null) {
+            $occurrenceStart = $activityStart;
             $original = Carbon::parse($occurrenceStart);
             $edit = $this->occurrenceEdits([$id])[$id][$original->toDateTimeString()] ?? null;
             if ($edit) {
@@ -288,12 +296,18 @@ class CalendarController extends Controller
             'event'                 => $event,
             'attendees'             => $attendees,
             'reminderOffsetMinutes' => $reminder,
-            'attachments'           => $this->eventAttachments($id, $this->activityOccurrence($request, $id)),
+            'attachments'           => $this->eventAttachments($id, $activityStart),
+            'activityOriginalStart' => $activityStart,
+            'sharedSeriesActivity'  => $activityStart !== null ? [
+                'attachments' => $this->eventAttachments($id, legacySeriesOnly: true),
+                'comments' => $this->userCan('CALENDAR_COMMENT_VIEW') ? $this->eventComments($id, legacySeriesOnly: true) : [],
+            ] : null,
             'links'                 => $this->eventLinks($links),
             'managedByCrm'          => $managedByCrm,
             'canDeleteEventAttachments' => !$managedByCrm && $this->canDeleteEventAttachments($request, $event),
             'occurrenceStatus'      => $occurrenceStatus,
             'seriesStart'           => $seriesStart,
+            'seriesSchedule'        => $seriesSchedule,
             'projectDeadlineID'     => $this->deadlineProjectId($id),
         ]);
     }
@@ -301,15 +315,28 @@ class CalendarController extends Controller
     // ================= ضمیمه‌هایِ رویداد (پچِ ۱۱۷) =================
 
     /** ضمیمه‌هایِ فعالِ رویداد با آدرسِ دانلود (مسیرِ فیزیکی هرگز به مرورگر نمی‌رود) */
-    private function activityOccurrence(Request $request, int $id, ?object $event = null): ?string
+    private function activityOccurrence(Request $request, int $id, ?object $event = null, bool $required = false, string $field = 'occurrence'): ?string
     {
-        $start = $request->validate(['occurrence' => 'nullable|date'])['occurrence'] ?? null;
+        $start = $request->validate([$field => 'nullable|date'])[$field] ?? null;
         $event ??= DB::selectOne('EXEC dbo.sp_GetCalendarEvent @EventID = ?, @UserID = ?', [$id, Auth::id()]);
-        if (!$event || ($event->RecurrenceType ?? 'NONE') === 'NONE') {
+        abort_unless($event, 404, 'رویداد یافت نشد.');
+        if (($event->RecurrenceType ?? 'NONE') === 'NONE') {
+            abort_if($required && $start !== null, 422, 'این رویداد تکرارشونده نیست.');
             return null;
         }
 
-        $key = Carbon::parse($start ?? $event->StartDateTime);
+        abort_if($required && $start === null, 422, 'کلید وقوع رویداد الزامی است.');
+        if ($start === null) {
+            $master = Carbon::parse($event->StartDateTime);
+            $first = JalaliRecurrence::next($master, $event->RecurrenceType, (int) $event->RecurrenceInterval,
+                $master, $event->RecurrenceEndDate ? Carbon::parse($event->RecurrenceEndDate)->endOfDay() : null,
+                true, JalaliRecurrence::parseWeekDays($event->RecurrenceWeekDays ?? null));
+            abort_unless($first, 422, 'این سری وقوع قابل انتخاب ندارد.');
+
+            return $first->toDateTimeString();
+        }
+
+        $key = Carbon::parse($start);
         $originalStart = $key->toDateTimeString();
         abort_unless(collect($this->expandRecurrence($event, $key, $key))
             ->contains(fn ($row) => $row->StartDateTime === $originalStart), 422, 'نوبت انتخاب‌شده در این سری وجود ندارد.');
@@ -317,14 +344,22 @@ class CalendarController extends Controller
         return $originalStart;
     }
 
-    private function eventAttachments(int $eventId, ?string $originalStart = null): array
+    private function eventAttachments(int $eventId, ?string $originalStart = null, bool $legacySeriesOnly = false): array
     {
         $files = app(CalendarAttachmentFiles::class);
 
-        return array_map(fn ($row) => $files->present($row), DB::select('EXEC sp_Calendar_GetEventAttachments @EventID = ?, @OriginalStart = ?', [$eventId, $originalStart]));
+        return array_map(fn ($row) => $files->present($row), DB::select(
+            'EXEC dbo.sp_Calendar_GetEventAttachments @EventID = ?, @OriginalStart = ?, @LegacySeriesOnly = ?',
+            [$eventId, $originalStart, (int) $legacySeriesOnly],
+        ));
     }
 
-    /** همان قاعدهٔ «جزئیاتِ رویداد» (show): مرتبط، CALENDAR_VIEW_OTHERS یا اشتراکِ READ؛ خصوصی فقط شرکت‌کنندگان؛ FREEBUSY نه */
+    private function eventComments(int $eventId, ?string $originalStart = null, bool $legacySeriesOnly = false): array
+    {
+        return DB::select('EXEC dbo.sp_Calendar_GetEventComments @EventID = ?, @OriginalStart = ?, @LegacySeriesOnly = ?',
+            [$eventId, $originalStart, (int) $legacySeriesOnly]);
+    }
+
     private function canViewEventDetails(int $eventId): bool
     {
         $event = DB::select('EXEC sp_GetCalendarEvent @EventID = ?, @UserID = ?', [$eventId, Auth::id()])[0] ?? null;
@@ -463,11 +498,14 @@ class CalendarController extends Controller
                 $title = 'رویداد · '.$event->Title;
                 $files[] = ['name' => $title, 'description' => $event->Description, 'source' => 'رویداد'];
                 if ($this->userCan('CALENDAR_COMMENT_VIEW')) {
-                    foreach (DB::select('EXEC dbo.sp_Calendar_GetEventComments ?', [$eventId]) as $comment) {
+                    foreach ($this->eventComments($eventId) as $comment) {
                         $files[] = ['name' => $title, 'description' => $comment->CommentText, 'source' => 'توضیح رویداد'];
                     }
                 }
                 foreach (DB::select('EXEC dbo.sp_Calendar_GetSharedAttachmentMetadata ?', [$eventId]) as $file) {
+                    if (($event->RecurrenceType ?? 'NONE') !== 'NONE' && $file->OriginalStart === null) {
+                        continue;
+                    }
                     $files[] = [
                         'name' => $file->FileName, 'description' => $file->Description, 'source' => $title,
                         'occurrence' => $file->OriginalStart,
@@ -575,13 +613,20 @@ class CalendarController extends Controller
         }
         $commentCounts = null;
         if ($this->userCan('CALENDAR_COMMENT_VIEW')) {
-            $commentCounts = [];
-            $commentEventIds = collect($events)->reject(fn ($event) => data_get($event, 'IsBusyOnly'))
-                ->pluck('EventID')->map(fn ($eventId) => (int) $eventId)->unique();
-            foreach ($commentEventIds as $eventId) {
-                if ($this->canViewEventDetails($eventId)) {
-                    $commentCounts[$eventId] = count(DB::select('EXEC dbo.sp_Calendar_GetEventComments @EventID = ?', [$eventId]));
+            $occurrences = [];
+            foreach ($events as $event) {
+                if ((int) ($event->IsBusyOnly ?? 0) === 1) {
+                    continue;
                 }
+                $occurrences[] = [
+                    'EventID' => (int) $event->EventID,
+                    'OriginalStart' => ($event->RecurrenceType ?? 'NONE') !== 'NONE'
+                        ? ($event->OriginalOccurrenceStart ?? $event->StartDateTime) : null,
+                ];
+            }
+            $commentCounts = [];
+            foreach ($this->occurrenceCommentActivity($occurrences) as $row) {
+                $commentCounts[$this->commentOccurrenceKey((int) $row->EventID, $row->OriginalStart)] = (int) $row->CommentCount;
             }
         }
 
@@ -647,61 +692,70 @@ class CalendarController extends Controller
             return response()->json(['success' => false, 'message' => 'دسترسی مجاز نیست.'], 403);
         }
 
-        return response()->json(['success' => true, 'comments' => DB::select('EXEC dbo.sp_Calendar_GetEventComments @EventID = ?, @OriginalStart = ?', [$id, $this->activityOccurrence($request, $id)])]);
+        return response()->json(['success' => true, 'comments' => $this->eventComments($id, $this->activityOccurrence($request, $id))]);
     }
 
-    /**
-     * POST /calendar/search-comments — از میانِ رویدادهایی که مرورگر برایِ کاربر نشان می‌دهد (ids)، آن‌هایی که همهٔ
-     * کلمه‌هایِ جست‌وجو در «موضوع + متن + توضیحاتِ» آن‌ها هست. بدونِ CALENDAR_COMMENT_VIEW خالی؛ هر نتیجه با همان
-     * دسترسیِ جزئیاتِ رویداد (رویدادِ خصوصیِ دیگران یا بی‌دسترسی برنمی‌گردد). یکسان‌سازیِ فارسی همانِ جست‌وجویِ مرورگر.
-     */
+    private function commentOccurrenceKey(int $eventId, ?string $originalStart): string
+    {
+        return $eventId.'|'.($originalStart ?? '');
+    }
+
+    private function occurrenceCommentActivity(array $occurrences, bool $includeText = false): array
+    {
+        return $occurrences ? DB::select(
+            'EXEC dbo.sp_Calendar_GetOccurrenceCommentActivity @UserID = ?, @Occurrences = ?, @IncludeText = ?',
+            [Auth::id(), json_encode($occurrences, JSON_THROW_ON_ERROR), (int) $includeText],
+        ) : [];
+    }
+
+    /** Search comments only in the event occurrences displayed by the caller. */
     public function searchComments(Request $request)
     {
         $this->authorizeCalendar('CALENDAR_VIEW');
         $validated = $request->validate([
             'q' => 'required|string|max:200',
-            'ids' => 'required|array|max:3000',
+            'occurrences' => 'required_without:ids|array|max:3000',
+            'ids' => 'required_without:occurrences|array|max:3000',
             'ids.*' => 'integer|min:1',
+            'occurrences.*.EventID' => 'required|integer|min:1',
+            'occurrences.*.OriginalStart' => 'nullable|date',
         ]);
+        $legacyRequest = !isset($validated['occurrences']);
         if (!$this->userCan('CALENDAR_COMMENT_VIEW')) {
-            return response()->json(['ids' => []]);
-        }
-        $normalizer = new PersianNormalizer();
-        $tokens = $normalizer->tokenize($normalizer->normalize($validated['q']));
-        $ids = array_values(array_unique(array_map('intval', $validated['ids'])));
-        if (!$tokens || !$ids) {
-            return response()->json(['ids' => []]);
+            return response()->json($legacyRequest ? ['ids' => []] : ['matches' => []]);
         }
 
-        $rows = DB::select(
-            'SELECT C.EventID, C.CommentText, E.Title, E.Description
-             FROM dbo.CalendarEventComments C
-             INNER JOIN dbo.CalendarEvents E ON E.EventID = C.EventID
-             WHERE C.IsActive = 1 AND E.IsActive = 1
-               AND C.EventID IN (SELECT TRY_CAST(value AS BIGINT) FROM STRING_SPLIT(?, \',\'))',
-            [implode(',', $ids)],
-        );
+        $normalizer = new PersianNormalizer();
+        $tokens = $normalizer->tokenize($normalizer->normalize($validated['q']));
+        $occurrences = array_map(static fn ($row) => [
+            'EventID' => (int) $row['EventID'],
+            'OriginalStart' => isset($row['OriginalStart']) ? Carbon::parse($row['OriginalStart'])->toDateTimeString() : null,
+        ], $validated['occurrences'] ?? array_map(
+            // Clients without original occurrence keys can search only non-recurring events.
+            static fn ($id) => ['EventID' => $id],
+            $validated['ids'],
+        ));
         $texts = [];
-        foreach ($rows as $r) {
-            $id = (int) $r->EventID;
-            $texts[$id] ??= [(string) $r->Title, (string) ($r->Description ?? '')];
-            $texts[$id][] = (string) $r->CommentText;
+        foreach ($this->occurrenceCommentActivity($occurrences, includeText: true) as $row) {
+            $key = $this->commentOccurrenceKey((int) $row->EventID, $row->OriginalStart);
+            $texts[$key] ??= [(string) $row->Title, (string) ($row->Description ?? '')];
+            $texts[$key][] = (string) $row->CommentText;
         }
 
         $matched = [];
-        foreach ($texts as $id => $parts) {
+        foreach ($texts as $key => $parts) {
             $haystack = $normalizer->normalize(implode(' ', $parts));
             foreach ($tokens as $token) {
                 if (!str_contains($haystack, $token)) {
                     continue 2;
                 }
             }
-            if ($this->canViewEventDetails($id)) {
-                $matched[] = $id;
-            }
+            $matched[] = $key;
         }
 
-        return response()->json(['ids' => $matched]);
+        return response()->json($legacyRequest
+            ? ['ids' => array_map(static fn ($key) => (int) strstr($key, '|', true), $matched)]
+            : ['matches' => $matched]);
     }
 
     /** POST /calendar/events/{id}/comments — CALENDAR_COMMENT_ADD + دسترسی به جزئیاتِ همان رویداد؛ نویسنده و زمان خودکار */
@@ -716,7 +770,8 @@ class CalendarController extends Controller
             return response()->json(['success' => false, 'message' => 'دسترسی مجاز نیست.'], 403);
         }
 
-        $res = (array) (DB::select('EXEC dbo.sp_Calendar_AddEventComment @EventID = ?, @CommentText = ?, @UserID = ?, @OriginalStart = ?', [$id, $validated['Text'], Auth::id(), $this->activityOccurrence($request, $id)])[0] ?? []);
+        $occurrence = $this->activityOccurrence($request, $id, required: true);
+        $res = (array) (DB::select('EXEC dbo.sp_Calendar_AddEventComment @EventID = ?, @CommentText = ?, @UserID = ?, @OriginalStart = ?', [$id, $validated['Text'], Auth::id(), $occurrence])[0] ?? []);
         if (empty($res['Success'])) {
             return response()->json(['success' => false, 'message' => $res['Message'] ?? 'خطا در ثبتِ توضیح'], 422);
         }
@@ -725,7 +780,7 @@ class CalendarController extends Controller
         return response()->json([
             'success'  => true,
             'message'  => $res['Message'],
-            'comments' => DB::select('EXEC dbo.sp_Calendar_GetEventComments @EventID = ?, @OriginalStart = ?', [$id, $this->activityOccurrence($request, $id)]),
+            'comments' => $this->eventComments($id, $occurrence),
         ]);
     }
 
@@ -740,15 +795,16 @@ class CalendarController extends Controller
             abort(403, 'شما دسترسیِ لازم را ندارید.');
         }
         $validated = $request->validate(['Description' => 'nullable|string|max:500'], ['Description.max' => 'توضیحِ ضمیمه حداکثر ۵۰۰ کاراکتر است.']);
+        $occurrence = $this->activityOccurrence($request, $id, required: true);
         $res = (array) (DB::select(
             'EXEC dbo.sp_Calendar_UpdateEventAttachmentDescription @CalendarEventAttachmentID = ?, @EventID = ?, @Description = ?, @UserID = ?, @OriginalStart = ?',
-            [$attachmentId, $id, $validated['Description'] ?? null, Auth::id(), $this->activityOccurrence($request, $id)],
+            [$attachmentId, $id, $validated['Description'] ?? null, Auth::id(), $occurrence],
         )[0] ?? []);
         if (empty($res['Success'])) {
             return response()->json(['success' => false, 'message' => $res['Message'] ?? 'ثبتِ توضیحِ ضمیمه ناموفق بود.'], 422);
         }
 
-        return response()->json(['success' => true, 'message' => $res['Message'], 'attachments' => $this->eventAttachments($id, $this->activityOccurrence($request, $id))]);
+        return response()->json(['success' => true, 'message' => $res['Message'], 'attachments' => $this->eventAttachments($id, $occurrence)]);
     }
 
     /**
@@ -813,15 +869,32 @@ class CalendarController extends Controller
         if (!$this->canViewEventDetails($id)) {
             return response()->json(['success' => false, 'message' => 'دسترسی مجاز نیست.'], 403);
         }
+        $occurrence = $this->activityOccurrence($request, $id, required: true);
         $res = (array) (DB::select(
             'EXEC dbo.sp_Calendar_UpdateEventComment @CommentID = ?, @EventID = ?, @CommentText = ?, @UserID = ?, @OriginalStart = ?',
-            [$commentId, $id, $validated['Text'], Auth::id(), $this->activityOccurrence($request, $id)],
+            [$commentId, $id, $validated['Text'], Auth::id(), $occurrence],
         )[0] ?? []);
         if (empty($res['Success'])) {
             return response()->json(['success' => false, 'message' => $res['Message'] ?? 'ویرایشِ توضیح ناموفق بود.'], 422);
         }
 
-        return response()->json(['success' => true, 'message' => $res['Message'], 'comments' => DB::select('EXEC dbo.sp_Calendar_GetEventComments @EventID = ?, @OriginalStart = ?', [$id, $this->activityOccurrence($request, $id)])]);
+        return response()->json(['success' => true, 'message' => $res['Message'], 'comments' => $this->eventComments($id, $occurrence)]);
+    }
+
+    public function destroyComment(Request $request, int $id, int $commentId)
+    {
+        $this->authorizeCalendar('CALENDAR_COMMENT_EDIT');
+        abort_unless($this->canViewEventDetails($id), 403, 'دسترسی مجاز نیست.');
+        $occurrence = $this->activityOccurrence($request, $id, required: true);
+        $result = DB::selectOne(
+            'EXEC dbo.sp_Calendar_DeleteEventComment @CommentID = ?, @EventID = ?, @UserID = ?, @OriginalStart = ?',
+            [$commentId, $id, Auth::id(), $occurrence],
+        );
+        abort_unless($result?->Success, 422, $result?->Message ?? 'حذف توضیح ممکن نشد.');
+
+        return response()->json([
+            'success' => true, 'message' => $result->Message, 'comments' => $this->eventComments($id, $occurrence),
+        ]);
     }
 
     public function storeAttachments(Request $request, int $id)
@@ -854,7 +927,7 @@ class CalendarController extends Controller
         foreach ($files as $file) {
             $store->validate($file);
         }
-        $originalStart = $this->activityOccurrence($request, $id, $event);
+        $originalStart = $this->activityOccurrence($request, $id, $event, required: true);
         $saved = [];
         try {
             foreach ($files as $key => $file) {
@@ -880,7 +953,7 @@ class CalendarController extends Controller
         return response()->json([
             'success' => true,
             'message' => count($files) > 1 ? count($files) . ' فایل ضمیمه شد.' : 'فایل ضمیمه شد.',
-            'attachments' => $this->eventAttachments($id, $this->activityOccurrence($request, $id)),
+            'attachments' => $this->eventAttachments($id, $originalStart),
         ]);
     }
 
@@ -900,13 +973,12 @@ class CalendarController extends Controller
         $event = DB::selectOne('EXEC dbo.sp_GetCalendarEvent @EventID = ?, @UserID = ?', [$id, Auth::id()]);
         abort_unless($event && (int) $event->CanManage === 1 && $this->hasEventDetailAccess($event, managedByCrm: false), 403);
 
-        $occurrence = $this->activityOccurrence($request, $id, $event);
+        $occurrence = $this->activityOccurrence($request, $id, $event, required: true);
         $attachments = DB::transaction(function () use ($id, $attachmentId, $occurrence) {
             $attachment = collect($this->eventAttachments($id, $occurrence))
                 ->firstWhere('CalendarEventAttachmentID', $attachmentId);
             abort_unless($attachment, 404, 'پیوست در این رویداد یا نوبت یافت نشد.');
-            // The chosen file defines its scope: a series file is shared by every occurrence.
-            $this->deactivateEventAttachments($id, [$attachmentId], $attachment->OriginalStart ?? null);
+            $this->deactivateEventAttachments($id, [$attachmentId], $occurrence);
 
             return $this->eventAttachments($id, $occurrence);
         });
@@ -951,6 +1023,7 @@ class CalendarController extends Controller
 
         $input = $request->validate([
             'event' => 'required|json',
+            'attachmentOccurrence' => 'nullable|date',
             'files' => 'sometimes|array|max:' . CalendarAttachmentFiles::MAX_FILES,
             'files.*' => 'required|file',
             'descriptions' => 'sometimes|array|max:10',
@@ -987,8 +1060,10 @@ class CalendarController extends Controller
         abort_unless($files || $removedIds || $editedDescriptions, 422, 'هیچ تغییری برای پیوست‌ها ارسال نشده است.');
         $payload = json_decode($input['event'], true);
         abort_unless(is_array($payload) && !array_is_list($payload), 422, 'اطلاعات رویداد معتبر نیست.');
+        $attachmentStart = $id !== null
+            ? $this->activityOccurrence($request, $id, $event, required: true, field: 'attachmentOccurrence') : null;
         $request->merge($payload);
-        $originalStart = $id !== null && isset($payload['OriginalStart'])
+        $scheduleOccurrence = $id !== null && isset($payload['OriginalStart'])
             ? Carbon::parse($request->validate(['OriginalStart' => 'required|date'])['OriginalStart'])->toDateTimeString()
             : null;
 
@@ -1005,10 +1080,10 @@ class CalendarController extends Controller
             foreach ($replacements as $attachmentId => $file) {
                 $saved[] = $store->store($file, $id) + ['replaces' => $attachmentId];
             }
-            [$response, $eventId] = DB::transaction(function () use ($request, $id, $originalStart, $saved, $removedIds, $replacementDescriptions, $editedDescriptions) {
+            [$response, $eventId] = DB::transaction(function () use ($request, $id, $scheduleOccurrence, $attachmentStart, $saved, $removedIds, $replacementDescriptions, $editedDescriptions) {
                 $response = match (true) {
                     $id === null => $this->store($request),
-                    $originalStart !== null => $this->updateOccurrence($request, $id),
+                    $scheduleOccurrence !== null => $this->updateOccurrence($request, $id),
                     default => $this->update($request, $id),
                 };
                 $data = $response->getData(true);
@@ -1017,6 +1092,8 @@ class CalendarController extends Controller
                 }
                 $eventId = $id ?? (int) ($data['eventId'] ?? 0);
                 abort_if($eventId < 1, 422, 'رویداد ذخیره نشد.');
+                $originalStart = $id === null
+                    ? $this->activityOccurrence($request, $eventId, field: 'attachmentOccurrence') : $attachmentStart;
                 $descriptions = [];
                 if ($removedIds) {
                     $descriptions = array_column($this->deactivateEventAttachments($eventId, $removedIds, $originalStart), 'Description', 'AttachmentID');

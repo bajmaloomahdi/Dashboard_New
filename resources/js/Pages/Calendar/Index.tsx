@@ -25,6 +25,7 @@ import EventDetailsModal from './EventDetailsModal';
 import InvitationsDrawer, { fetchPendingInvitations } from './InvitationsDrawer';
 import ShareCalendarModal from './ShareCalendarModal';
 import type { CalendarEvent, CalendarPermission, ReminderOption } from '../../Types';
+import { commentOccurrenceKey, useCommentMatches } from './occurrenceCommentSearch';
 import {
     addDays,
     buildWeekDays,
@@ -134,47 +135,6 @@ const rangeQuery = (from: Date, to: Date) => `from=${toApiDate(from)}&to=${toApi
 
 async function fetchEvents(from: Date, to: Date, userId: number): Promise<CalendarEvent[]> {
     return (await fetchCalendar(`/calendar/events?${rangeQuery(from, to)}&userId=${userId}`)).events;
-}
-
-/**
- * جست‌وجو در «توضیحات»ِ رویدادها: موضوع و متن در مرورگر جست‌وجو می‌شوند؛ رویدادهایی که فقط با توضیحاتشان پیدا می‌شوند
- * را سرور برمی‌گرداند (از میانِ همان رویدادهایِ قابلِ دیدن، با دسترسیِ دیدنِ توضیحات).
- */
-function useCommentMatches(query: string, candidates: CalendarEvent[] | null, colorNames: Record<string, string>): Set<number> {
-    const [hits, setHits] = useState<Set<number>>(() => new Set());
-    const q = query.trim();
-    const ids = useMemo(
-        () => (q && candidates ? Array.from(new Set(candidates.filter((ev) => !matchesSearch(ev, q, colorNames)).map((ev) => Number(ev.EventID)))).slice(0, 3000) : []),
-        [q, candidates, colorNames],
-    );
-    const idsKey = ids.join(',');
-    useEffect(() => {
-        if (!q || !ids.length) {
-            setHits(new Set());
-            return;
-        }
-        let cancelled = false;
-        const t = window.setTimeout(async () => {
-            try {
-                const res = await fetch('/calendar/search-comments', {
-                    method: 'POST',
-                    headers: { 'X-XSRF-TOKEN': xsrf(), 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json', Accept: 'application/json' },
-                    credentials: 'same-origin',
-                    body: JSON.stringify({ q, ids }),
-                });
-                const data = res.ok ? await res.json() : { ids: [] };
-                if (!cancelled) setHits(new Set((data.ids || []).map(Number)));
-            } catch {
-                if (!cancelled) setHits(new Set());
-            }
-        }, 300);
-        return () => {
-            cancelled = true;
-            window.clearTimeout(t);
-        };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [q, idsKey]);
-    return hits;
 }
 
 async function moveEventApi(eventId: number, start: Date, end: Date): Promise<{ ok: boolean; message: string }> {
@@ -494,15 +454,16 @@ export default function CalendarIndex() {
         [visibleEvents, agendaStatuses],
     );
     // جست‌وجو در موضوع، متن و توضیحاتِ رویداد (توضیحات از سرور)
-    const agendaCommentHits = useCommentMatches(view === 'agenda' ? agendaQuery : '', agendaByStatus, colorNames);
+    const [commentRevision, setCommentRevision] = useState(0);
+    const agendaCommentHits = useCommentMatches(view === 'agenda' ? agendaQuery : '', agendaByStatus, colorNames, commentRevision);
     const agendaEvents = useMemo(
-        () => agendaByStatus.filter((ev) => matchesSearch(ev, agendaQuery, colorNames) || agendaCommentHits.has(Number(ev.EventID))),
+        () => agendaByStatus.filter((ev) => matchesSearch(ev, agendaQuery, colorNames) || agendaCommentHits.has(commentOccurrenceKey(ev))),
         [agendaByStatus, agendaQuery, agendaCommentHits, colorNames],
     );
     const searchPool = useMemo(() => (searching && searchEvents ? applyFilters(searchEvents, filters, '') : null), [searching, searchEvents, filters]);
-    const searchCommentHits = useCommentMatches(searching ? query : '', searchPool, colorNames);
+    const searchCommentHits = useCommentMatches(searching ? query : '', searchPool, colorNames, commentRevision);
     const searchResults = useMemo(
-        () => (searchPool ? searchPool.filter((ev) => matchesSearch(ev, query, colorNames) || searchCommentHits.has(Number(ev.EventID))) : []),
+        () => (searchPool ? searchPool.filter((ev) => matchesSearch(ev, query, colorNames) || searchCommentHits.has(commentOccurrenceKey(ev))) : []),
         [searchPool, query, searchCommentHits, colorNames],
     );
 
@@ -517,6 +478,7 @@ export default function CalendarIndex() {
     }, [visibleEvents]);
 
     const refreshAll = () => {
+        setCommentRevision(revision => revision + 1);
         loadEvents();
         if (searchEvents !== null) setSearchEvents(null);
         if (can('CALENDAR_VIEW')) refreshInvitesCount(); // پاسخ از پنجرهٔ جزئیات هم شمارهٔ دعوت‌ها را به‌روز کند

@@ -154,13 +154,17 @@ export default function EventFormModal({
     const submitting = useRef(false);
     const [loadingDetail, setLoadingDetail] = useState(false);
     const [loadedEventId, setLoadedEventId] = useState<typeof eventId>(null);
-    const seriesAnchor = useRef<string | null>(null);
+    const originalSchedule = useRef<{
+        series: { start: string; end: string; allDay: boolean; color: string };
+        shown: { start: string; end: string; allDay: boolean; color: string; title: string; description: string | null };
+    } | null>(null);
     const loadedRecurrenceType = useRef('NONE');
     const [existingFiles, setExistingFiles] = useState<EventAttachment[]>([]);
     const [newFiles, setNewFiles] = useState<AttachmentDraft[]>([]);
     const [attachmentChanges, setAttachmentChanges] = useState<Partial<Record<number, AttachmentChange>>>({});
     const [canManageAttachments, setCanManageAttachments] = useState(false);
     const [canDeleteAttachments, setCanDeleteAttachments] = useState(false);
+    const [attachmentOccurrence, setAttachmentOccurrence] = useState<string | null>(null);
     const isAllDay = Form.useWatch('IsAllDay', form);
     const colorValue = Form.useWatch('Color', form) as string | undefined;
     const selectedUnit = Form.useWatch('OrganizationalUnitID', form);
@@ -283,6 +287,7 @@ export default function EventFormModal({
         dateValidity.current = {};
         setCanManageAttachments(false);
         setCanDeleteAttachments(false);
+        setAttachmentOccurrence(null);
         setAttachmentChanges({});
 
         if (!eventId) {
@@ -325,6 +330,7 @@ export default function EventFormModal({
 
         const abort = new AbortController();
         setLoadedEventId(null);
+        originalSchedule.current = null;
         loadedRecurrenceType.current = 'NONE';
         setLoadingDetail(true);
         fetch(`/calendar/events/${eventId}${occurrence ? "?occurrence=" + encodeURIComponent(occurrence.start) : ""}`, {
@@ -339,7 +345,13 @@ export default function EventFormModal({
             .then((data) => {
                 if (abort.signal.aborted) return;
                 const ev = data.event as CalendarEvent;
-                seriesAnchor.current = data.seriesStart ?? ev.StartDateTime;
+                originalSchedule.current = {
+                    series: data.seriesSchedule,
+                    shown: {
+                        start: ev.StartDateTime, end: ev.EndDateTime, allDay: Boolean(Number(ev.IsAllDay)),
+                        color: ev.Color, title: ev.Title, description: ev.Description,
+                    },
+                };
                 loadedRecurrenceType.current = String(ev.RecurrenceType ?? 'NONE').trim().toUpperCase() || 'NONE';
                 if (Number(ev?.CanManage) !== 1) throw new Error('Event cannot be edited');
                 const evLinks: EventLink[] = data.links || [];
@@ -379,6 +391,7 @@ export default function EventFormModal({
                     ),
                 });
                 setExistingFiles(data.attachments || []);
+                setAttachmentOccurrence(data.activityOriginalStart ?? null);
                 setCanManageAttachments(Number(ev.CanManage) === 1 && !data.managedByCrm);
                 setCanDeleteAttachments(data.canDeleteEventAttachments === true);
                 setProjectDeadlineId(data.projectDeadlineID ?? null);
@@ -446,10 +459,17 @@ export default function EventFormModal({
                 setSaving(false);
                 return;
             }
-            if (isEdit && occurrence && !singleOccurrence && seriesAnchor.current) {
-                const delta = parseServerDateTime(seriesAnchor.current).getTime() - parseServerDateTime(occurrence.start).getTime();
-                startDate = new Date(startDate.getTime() + delta);
-                endDate = new Date(endDate.getTime() + delta);
+            let allDay = !!values.IsAllDay;
+            let color = values.Color;
+            const schedule = originalSchedule.current;
+            const applyToSeries = isEdit && loadedRecurrenceType.current !== 'NONE' && !singleOccurrence;
+            if (applyToSeries && schedule?.series) {
+                const relativeToSeries = (chosen: Date, shown: string, anchor: string) =>
+                    new Date(parseServerDateTime(anchor).getTime() + (chosen.getTime() - parseServerDateTime(shown).getTime()));
+                startDate = relativeToSeries(startDate, schedule.shown.start, schedule.series.start);
+                endDate = relativeToSeries(endDate, schedule.shown.end, schedule.series.end);
+                if (allDay === schedule.shown.allDay) allDay = schedule.series.allDay;
+                if (color === schedule.shown.color) color = schedule.series.color;
             }
             // شروعِ گذشته (مثلاً اشتباه در ساعت): یادآوری برایش ارسال نمی‌شود — اول تأیید
             const startsInPast = values.IsAllDay ? endDate < new Date() : startDate < new Date();
@@ -465,7 +485,7 @@ export default function EventFormModal({
                     return;
                 }
             }
-            if (values.RecurrenceType !== 'NONE' && values.RecurrenceEndDate && values.StartDate && values.RecurrenceEndDate < values.StartDate) {
+            if (!singleOccurrence && values.RecurrenceType !== 'NONE' && values.RecurrenceEndDate && values.RecurrenceEndDate < toApiDateTime(startDate).slice(0, 10)) {
                 showNotification('error', 'پایانِ تکرار نمی‌تواند پیش از تاریخِ شروعِ رویداد باشد.');
                 setSaving(false);
                 return;
@@ -499,12 +519,15 @@ export default function EventFormModal({
             };
             const payload = isEdit
                 ? {
-                      ...(canEditContent ? content : {}),
+                      ...(canEditContent ? {
+                          ...(!applyToSeries || content.Title !== schedule?.shown.title ? { Title: content.Title } : {}),
+                          ...(!applyToSeries || content.Description !== (schedule?.shown.description?.trim() || null) ? { Description: content.Description } : {}),
+                      } : {}),
                       ...linkPayload,
                       StartDateTime: toApiDateTime(startDate),
                       EndDateTime: toApiDateTime(endDate),
-                      IsAllDay: !!values.IsAllDay,
-                      Color: values.Color,
+                      IsAllDay: allDay,
+                      Color: color,
                       // رویدادِ تکرارشونده: وضعیتِ هر وقوع جداگانه از پنجرهٔ جزئیات تغییر می‌کند (پچِ ۱۲۷)، نه برایِ کلِ سری
                       ...(values.RecurrenceType && values.RecurrenceType !== 'NONE' ? {} : { Status: values.Status }),
                   }
@@ -538,7 +561,7 @@ export default function EventFormModal({
                 showNotification('error', 'تغییر پیوندها فقط برای کل سری امکان‌پذیر است.');
                 return;
             }
-            const occurrenceStart = singleOccurrence ? occurrence?.start ?? seriesAnchor.current : null;
+            const occurrenceStart = singleOccurrence ? attachmentOccurrence : null;
             if (singleOccurrence && !occurrenceStart) {
                 showNotification('error', 'نوبت رویداد مشخص نیست.');
                 return;
@@ -546,15 +569,9 @@ export default function EventFormModal({
             let attachmentRequest: FormData | undefined;
             if (newFiles.length || pendingChanges.length) {
                 if (!canChangeAttachments) return;
-                const scope = occurrenceStart?.replace('T', ' ').slice(0, 19) ?? null;
-                const wrongScope = pendingChanges.some(({ id }) =>
-                    (existingFiles.find(attachment => Number(attachment.CalendarEventAttachmentID) === id)?.OriginalStart ?? null) !== scope);
-                if (wrongScope) {
-                    showNotification('error', 'برای تغییر پیوست کل سری، «ویرایش همهٔ نوبت‌ها» و برای پیوست این نوبت، «فقط همین نوبت» را انتخاب کنید.');
-                    return;
-                }
                 const multipart = new FormData();
                 multipart.append('event', JSON.stringify(occurrenceStart ? { ...payload, OriginalStart: occurrenceStart } : payload));
+                if (attachmentOccurrence) multipart.append('attachmentOccurrence', attachmentOccurrence);
                 appendAttachmentDrafts(multipart, newFiles, 'files');
                 for (const { id, change } of pendingChanges) {
                     if (change.kind === 'remove') multipart.append('removedAttachmentIds[]', String(id));
